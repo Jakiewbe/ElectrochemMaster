@@ -1,0 +1,63 @@
+{
+  "oracle": "Synthetic LAND CEX 6V and 5V full-scale (32256 counts) voltage range conversion vectors",
+  "files": [
+    {
+      "fileName": "synthetic-6v-range.cex",
+      "officialRange": "6V/1000uA&10mA",
+      "voltageRangeV": 6,
+      "headerHex": "101109880100040000000000000000000000000000000000060000000ad7233a00000000000000000000000000000000",
+      "segments": [
+        {
+          "markerOffset": 48,
+          "markerHex": "ccccffff220000000005000000000000",
+          "records": [
+            {
+              "sourceIndex": 0,
+              "recordHex": "01000000004000000000000000000000",
+              "voltageV": 3.0476190476190474
+            },
+            {
+              "sourceIndex": 1,
+              "recordHex": "0a000000803500000000000000000000",
+              "voltageV": 2.5476190476190474
+            },
+            {
+              "sourceIndex": 2,
+              "recordHex": "14000000002a00000000000000000000",
+              "voltageV": 2.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "fileName": "synthetic-5v-range.cex",
+      "officialRange": "5V/1000uA&10mA",
+      "voltageRangeV": 5,
+      "headerHex": "101109880100040000000000000000000000000000000000050000000ad7233a00000000000000000000000000000000",
+      "segments": [
+        {
+          "markerOffset": 48,
+          "markerHex": "ccccffff220000000005000000000000",
+          "records": [
+            {
+              "sourceIndex": 0,
+              "recordHex": "01000000004b00000000000000000000",
+              "voltageV": 2.9761904761904763
+            },
+            {
+              "sourceIndex": 1,
+              "recordHex": "0a000000333200000000000000000000",
+              "voltageV": 1.992032490079365
+            },
+            {
+              "sourceIndex": 2,
+              "recordHex": "14000000cd1900000000000000000000",
+              "voltageV": 1.0238405257936508
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

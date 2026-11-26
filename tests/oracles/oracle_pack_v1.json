@@ -1,0 +1,289 @@
+{
+  "oraclePackVersion": "1.1.0",
+  "inputs": {
+    "hash": {
+      "jcs": {
+        "decomposedText": "é",
+        "bigintDecimal": "9007199254740993"
+      },
+      "sourceRows": [
+        {
+          "sourceFileHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "channelId": "6",
+          "sourceStream": "ndax:data.ndc:main",
+          "sourceSheet": null,
+          "sourceRowIndex": "1",
+          "sourceRecordSequence": "1"
+        },
+        {
+          "sourceFileHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "channelId": "6",
+          "sourceStream": "ndax:data.ndc:main",
+          "sourceSheet": null,
+          "sourceRowIndex": "2",
+          "sourceRecordSequence": "2"
+        }
+      ],
+      "canonicalRows": [
+        {
+          "sourceIndex": 0,
+          "scientific": {
+            "analysisStepId": "rest-1",
+            "canonicalStepType": "rest",
+            "chargeCapacityAh": null,
+            "currentA": 0,
+            "dischargeCapacityAh": null,
+            "elapsedTimeTicks": "2",
+            "netCapacityAh": null,
+            "recordSequence": "2",
+            "stepElapsedTimeTicks": "2",
+            "temperatureC": null,
+            "timeResolutionNs": "1000000000",
+            "vendorStepId": "1",
+            "vendorStepType": "Rest",
+            "voltageV": 3.125
+          }
+        },
+        {
+          "sourceIndex": 1,
+          "scientific": {
+            "analysisStepId": "pulse-1",
+            "canonicalStepType": "discharge",
+            "chargeCapacityAh": null,
+            "currentA": -0.25,
+            "dischargeCapacityAh": null,
+            "elapsedTimeTicks": "1000",
+            "netCapacityAh": null,
+            "recordSequence": "1",
+            "stepElapsedTimeTicks": "0",
+            "temperatureC": null,
+            "timeResolutionNs": "1000000",
+            "vendorStepId": "2",
+            "vendorStepType": "CC_DChg",
+            "voltageV": 3
+          }
+        }
+      ]
+    },
+    "gitt": {
+      "activeMaterialEquivalentThicknessCm": 0.0005,
+      "activeMassG": 0.00039269908169872416,
+      "electrodeDiameterCm": 1,
+      "pulseDurationS": 100,
+      "deltaEsV": 0.02,
+      "voltageNoiseFloorV": 1e-7,
+      "fitWindowS": [1, 25],
+      "pulseCurrentA": 1e-6,
+      "qrefAh": 1,
+      "preRestPotentialV": 3,
+      "postRestPotentialV": 3.02,
+      "restTimesS": [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+      "pulsePoints": [
+        { "timeS": 0, "voltageV": 3.005 },
+        { "timeS": 1, "voltageV": 3.016283791670955 },
+        { "timeS": 4, "voltageV": 3.02756758334191 },
+        { "timeS": 9, "voltageV": 3.038851375012865 },
+        { "timeS": 16, "voltageV": 3.0501351666838203 },
+        { "timeS": 25, "voltageV": 3.0614189583547753 },
+        { "timeS": 36, "voltageV": 3.0727027500257306 },
+        { "timeS": 49, "voltageV": 3.0839865416966857 },
+        { "timeS": 64, "voltageV": 3.095270333367641 },
+        { "timeS": 81, "voltageV": 3.106554125038596 },
+        { "timeS": 100, "voltageV": 3.117837916709551 }
+      ]
+    },
+  "dcr": {
+      "transitionTimeNs": "300000000000",
+      "baseline": {
+      "voltageV": 3,
+        "currentA": 0
+      },
+      "restOffsetsNs": [
+      "-30000000000",
+      "-15000000000",
+      "-5000000000",
+      "-1000000000",
+        "0"
+      ],
+      "pulsePoints": [
+        {
+          "offsetNs": "0",
+      "voltageV": 2.95,
+      "currentA": -0.001
+        },
+        {
+          "offsetNs": "5000000000",
+      "voltageV": 2.9,
+      "currentA": -0.002
+        },
+        {
+          "offsetNs": "10000000000",
+      "voltageV": 2.85,
+      "currentA": -0.002
+        },
+        {
+          "offsetNs": "30000000000",
+      "voltageV": 2.8,
+      "currentA": -0.002
+        }
+      ],
+      "requests": [
+        { "kind": "first_sample", "label": "DCR_first_sample" },
+        { "kind": "exact_time", "label": "DCR_1s", "offsetNs": "1000000000" },
+        { "kind": "exact_time", "label": "DCR_5s", "offsetNs": "5000000000" },
+        { "kind": "exact_time", "label": "DCR_10s", "offsetNs": "10000000000" },
+        { "kind": "exact_time", "label": "DCR_30s", "offsetNs": "30000000000" }
+      ]
+    },
+    "soc": {
+      "socBasis": {
+        "qrefAh": 2,
+        "initialSocPct": 50
+      },
+      "rows": [
+        {
+          "rowId": "soc-1",
+          "elapsedNs": "0",
+          "stepElapsedNs": "0",
+          "recordSequence": "1",
+          "currentA": 0,
+          "analysisStepId": "charge-1",
+          "stepType": "charge"
+        },
+        {
+          "rowId": "soc-2",
+          "elapsedNs": "10000000000",
+          "stepElapsedNs": "10000000000",
+          "recordSequence": "2",
+          "currentA": 2,
+          "analysisStepId": "charge-1",
+          "stepType": "charge"
+        },
+        {
+          "rowId": "soc-3",
+          "elapsedNs": "10000000000",
+          "stepElapsedNs": "0",
+          "recordSequence": "3",
+          "currentA": -1,
+          "analysisStepId": "discharge-1",
+          "stepType": "discharge"
+        },
+        {
+          "rowId": "soc-4",
+          "elapsedNs": "10000000000",
+          "stepElapsedNs": "0",
+          "recordSequence": "4",
+          "currentA": -9,
+          "analysisStepId": "discharge-1",
+          "stepType": "discharge"
+        },
+        {
+          "rowId": "soc-5",
+          "elapsedNs": "20000000000",
+          "stepElapsedNs": "10000000000",
+          "recordSequence": "5",
+          "currentA": -1,
+          "analysisStepId": "discharge-1",
+          "stepType": "discharge"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "oraclePackVersion": "1.1.0",
+    "hash": {
+      "canonical": "{\"a\":[3,null,\"\u00e9\"],\"b\":0,\"big\":\"9007199254740993\",\"nested\":{\"\u4f2a\":true}}",
+      "sha256": "f20f730482aa27a43a2520a2ac7dea4a1295be17ff40fb0ec8fc45d215e782a6",
+      "rowIds": [
+        "06e03939d21bc54ffc5dc39c726ce08e1bea7d528aabb0d89298b207653deec3",
+        "e547a9e204936e5cef20c0145fb1afd772cba6291a68cc4cbc249253c8fa9b8b"
+      ],
+      "canonicalDatasetHash": "05af634ac3794baa930fea4b7c5a14db0467c35d8af0e5ea6df64c00540b0ca9"
+    },
+    "gitt": {
+      "fitPointCount": 5,
+      "slopeVPerSqrtS": 0.01128379167095508,
+      "interceptV": 3.0050000000000003,
+      "rSquared": 1,
+      "metricValueCm2PerS": 1.0000000000000004e-10,
+      "predictedDeltaEAtTauV": 0.11283791670955079,
+      "observedDeltaEAtTauV": 0.11283791670955123,
+      "endpointConsistencyRelativeError": 3.9356381507216576e-15,
+      "dimensionlessPulseTime": 0.040000000000000015,
+      "dimensionlessFitTime": 0.010000000000000004
+    },
+    "dcr": {
+      "DCR_first_sample": {
+        "calculationState": "computed",
+        "actualOffsetNs": "0",
+        "deltaVoltageV": -0.04999999999999982,
+        "deltaCurrentA": -0.001,
+        "resistanceOhm": 49.99999999999982
+      },
+      "DCR_1s": {
+        "calculationState": "not_computable",
+        "resistanceOhm": null
+      },
+      "DCR_5s": {
+        "calculationState": "computed",
+        "actualOffsetNs": "5000000000",
+        "deltaVoltageV": -0.10000000000000009,
+        "deltaCurrentA": -0.002,
+        "resistanceOhm": 50.00000000000004
+      },
+      "DCR_10s": {
+        "calculationState": "computed",
+        "actualOffsetNs": "10000000000",
+        "deltaVoltageV": -0.1499999999999999,
+        "deltaCurrentA": -0.002,
+        "resistanceOhm": 74.99999999999996
+      },
+      "DCR_30s": {
+        "calculationState": "computed",
+        "actualOffsetNs": "30000000000",
+        "deltaVoltageV": -0.20000000000000018,
+        "deltaCurrentA": -0.002,
+        "resistanceOhm": 100.00000000000009
+      }
+    },
+    "soc": {
+      "incrementsAh": [
+        0,
+        0.002777777777777778,
+        0,
+        0,
+        -0.013888888888888888
+      ],
+      "cumulativeNetCapacityAh": [
+        0,
+        0.002777777777777778,
+        0.002777777777777778,
+        0.002777777777777778,
+        -0.01111111111111111
+      ],
+      "totalNetCapacityAh": -0.01111111111111111,
+      "diagnosticCandidateNetCapacityAh": -0.01111111111111111,
+      "totalThroughputAh": 0.016666666666666666,
+      "skippedBoundaryCount": 1,
+      "boundaryGapCount": 0,
+      "duplicateTickCount": 1,
+      "integratedDurationS": 20,
+      "expectedActivityDurationS": 20,
+      "activityTimeCoverageFraction": 1,
+      "socPct": [
+        50,
+        50.138888888888886,
+        50.138888888888886,
+        50.138888888888886,
+        49.44444444444444
+      ],
+      "dodPct": [
+        50,
+        49.861111111111114,
+        49.861111111111114,
+        49.861111111111114,
+        50.55555555555556
+      ]
+    }
+  }
+}
