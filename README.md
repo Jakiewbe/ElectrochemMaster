@@ -1,16 +1,38 @@
-# ElectrochemMaster
+<div align="center">
+  <img src="./docs/images/hero-banner.svg" alt="ElectrochemMaster — Unified Electrochemical Analysis Workbench" width="100%" />
 
-**电化学交流阻抗 (EIS) · 弛豫时间分布 (DRT) · 脉冲扩散动力学 (GITT / DCR) · 恒流充放电 (CC) 一体化桌面分析工作台**
+  <br />
 
-![Version](https://img.shields.io/badge/version-0.4.0-0ea5e9)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-2563eb)
-![Stack](https://img.shields.io/badge/stack-Tauri%20v2%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20TypeScript-0f766e)
-![License](https://img.shields.io/badge/license-MIT-16a34a)
+  <p>
+    <img src="https://img.shields.io/badge/Version-0.4.0-0ea5e9?style=flat-square" alt="Version 0.4.0" />
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-2563eb?style=flat-square" alt="Platform Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/Stack-Tauri%20v2%20%C2%B7%20Rust%20%C2%B7%20React%2019-0f766e?style=flat-square" alt="Stack" />
+    <a href="./docs/GITT_DCR_AUDIT.md"><img src="https://img.shields.io/badge/Oracle%20Verified-%E2%89%A4%201e--14-059669?style=flat-square" alt="Math Oracle Verified" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" alt="MIT License" /></a>
+  </p>
 
-**ElectrochemMaster** 是一款面向电池与电化学界面动力学研究的离线原生桌面科学工作台。软件基于 **Tauri v2 + Rust (`eismaster-core`) + React 19 / TypeScript** 构建，将原本分散在辰华（CHI）、ZView、MATLAB DRTtools、新威（Neware）/ 蓝电（LAND）上位机、Excel 与 OriginPro 之间的多表征数据处理链路整合到同一套确定性科学计算底座中，支持从仪器原始二进制文件直读、质量审计、非线性拟合到出版级 `.xlsx` 数据工作簿与原生可编辑 **OriginPro (`.opju`)** 工程的一键交付。
+  <p>
+    <strong>面向电池与电化学界面动力学研究的离线原生桌面科学工作台</strong><br />
+    <sub>将分散于辰华 (CHI)、ZView、MATLAB DRTtools、新威 (Neware) / 蓝电 (LAND)、Excel 与 OriginPro 的数据处理链路收敛至同一套确定性计算底座</sub>
+  </p>
+
+  <p>
+    <a href="#界面与功能预览">界面预览</a> ·
+    <a href="#核心特性概览">核心特性</a> ·
+    <a href="#数据流与模块架构">架构总览</a> ·
+    <a href="#四大工作台功能详解">工作台详解</a> ·
+    <a href="#核心算法与数学口径">数学口径</a> ·
+    <a href="#环境要求与快速上手">快速上手</a> ·
+    <a href="./docs/GITT_DCR_AUDIT.md">算法审计报告</a>
+  </p>
+</div>
+
+| 仪器二进制零中转直读 | Rust + TS 双核确定性精算 | 出版级可编辑工程一键交付 |
+| :--- | :--- | :--- |
+| 原生直读辰华 `.bin`（`IMP` / `CP` / `ISTEP`）、新威 `.ndax`、蓝电 `.cex` 及 `.txt` / `.csv`，免除手工导出文本与跨表拼接。 | Rust `eismaster-core` 驱动 CNLS 等效电路拟合、Lin-KK 检验与免 MATLAB 原生 DRT；TypeScript 脉冲核经独立 Oracle 机器精度校验（误差 $\le 10^{-14}$ ）。 | 内建隔离 Python 3.11 桥接环境，本机直出多图层可编辑 **OriginPro `.opju`**（含期刊版式、3D 瀑布图、2D 云图与拟合方程标注）及溯源 `.xlsx`。 |
 
 <p align="center">
-  <img src="./docs/images/eis-workbench.png" alt="ElectrochemMaster EIS & DRT Workbench" width="98%" />
+  <img src="./docs/images/eis-workbench.png" alt="ElectrochemMaster EIS & DRT Workbench" width="100%" />
 </p>
 
 ---
