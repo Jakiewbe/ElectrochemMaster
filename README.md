@@ -9,6 +9,42 @@
 
 **ElectrochemMaster** 是一款面向电池与电化学界面动力学研究的离线原生桌面科学工作台。软件基于 **Tauri v2 + Rust (`eismaster-core`) + React 19 / TypeScript** 构建，将原本分散在辰华（CHI）、ZView、MATLAB DRTtools、新威（Neware）/ 蓝电（LAND）上位机、Excel 与 OriginPro 之间的多表征数据处理链路整合到同一套确定性科学计算底座中，支持从仪器原始二进制文件直读、质量审计、非线性拟合到出版级 `.xlsx` 数据工作簿与原生可编辑 **OriginPro (`.opju`)** 工程的一键交付。
 
+<p align="center">
+  <img src="./docs/images/eis-workbench.png" alt="ElectrochemMaster EIS & DRT Workbench" width="98%" />
+</p>
+
+---
+
+## 界面与功能预览
+
+### 1. 脉冲扩散动力学分析 (`GITT`)
+支持新威 `.ndax` 与蓝电 `.cex` 原始二进制直读、单文件独立活性物质质量溯源、Weppner–Huggins 端点法与短时 $\tau^{1/2}$ 线性回归双口径对比，并可交互勾选曲线显隐、独显（Solo）与选择性同步导出。
+
+<p align="center">
+  <img src="./docs/images/pulse-gitt-workbench.png" alt="ElectrochemMaster GITT Workbench" width="98%" />
+</p>
+
+### 2. 直流内阻时间–电压与演变对比 (`DCR`)
+自动识别单脉冲阶跃与两电流终止电压差分协议，默认剔除首段开路静置以对齐多测试仪放电零点（可一键切换原始总时间或脉冲区局部放大），同步绘制多样品 $E\text{–}t$ 曲线与 DCR 演变趋势。
+
+<p align="center">
+  <img src="./docs/images/dcr-workbench.png" alt="ElectrochemMaster DCR Workbench" width="98%" />
+</p>
+
+### 3. 恒流充放电分段自动拼接与微分容量 (`CHI CC`)
+自动过滤同目录阻抗谱并按样品与充放电方向串联辰华分段 `CP` / `ISTEP` 记录，支持比容量归一化与 $\mathrm{d}Q/\mathrm{d}V$ 微分容量峰位分析。
+
+<p align="center">
+  <img src="./docs/images/cc-workbench.png" alt="ElectrochemMaster CHI CC Workbench" width="98%" />
+</p>
+
+### 4. 跨表征共电位动力学联合 (`Cross-Modal`)
+自动关联会话内的原位/准原位 EIS 拟合阻抗（$R_{\mathrm{s}}, R_{\mathrm{SEI}}, R_{\mathrm{ct}}$）、GITT 表观扩散系数 $D_{\text{app}}(E)$ 与恒流充放电（CC）电位曲线，在同一电位坐标轴下直观揭示界面电荷转移与体相扩散的协同演变。
+
+<p align="center">
+  <img src="./docs/images/cross-modal-workbench.png" alt="ElectrochemMaster Cross-Modal Kinetics Workbench" width="98%" />
+</p>
+
 ---
 
 ## 核心特性概览
@@ -154,7 +190,7 @@ ElectrochemMaster/
 ├── matlab_bridge/            # 外部 MATLAB DRTtools 批处理桥接脚本
 ├── matlab-DRTtools-local/    # 内置 DRTtools 参考实现（MIT License）
 ├── tests/                    # 独立 Python 第一性原理参考 Oracle、打包校验与性能压力测试
-├── docs/                     # GITT / DCR 底层数学公式与数值精度审计报告
+├── docs/                     # 算法数学审计报告与界面展示配图 (docs/images/)
 └── scripts/                  # Tauri 构建、隔离 Python 运行时预置与 GUI 启动自检脚本
 ```
 
