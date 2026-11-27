@@ -1,11 +1,11 @@
 # GITT & DCR Underlying Algorithm Audit Report
 
-- **Audit Date**: 2026-11-20
-- **Scope**: `ElectrochemMaster` v0.4.0 (`src/science/gitt/*`, `src/science/dcr/*`, `src/science/material.ts`, `src/science/soc.ts`, `src/adapters/neware/*`, `src/adapters/land/*`)
+- **Audit Date**: 2026-11-20 (v0.4.0 baseline) · 2026-11-27 (v0.5.0 multi-chemistry addendum)
+- **Scope**: `ElectrochemMaster` v0.4.0 – v0.5.0 (`src/science/gitt/*`, `src/science/dcr/*`, `src/science/material.ts`, `src/science/materialPresets.ts`, `src/science/soc.ts`, `src/adapters/neware/*`, `src/adapters/land/*`, `src/adapters/biologic/*`, `src/adapters/tabular/*`)
 - **Verification Basis**:
   1. Direct line-by-line inspection of all GITT, DCR, geometry, material, SOC, and adapter implementations.
-  2. Independent dependency-free Python oracle (`tests/oracles/reference_oracles.py`) cross-checked against `tests/oracles/oracle_pack_v1.json` (`oraclePackVersion: 1.1.0`).
-  3. Full Vitest suite (`npm run test:run`, including `tests/oracles/oracle_pack.test.ts`, `src/science/gitt/analyze.test.ts`, and `src/science/dcr/analyze.test.ts`).
+  2. Independent dependency-free Python oracles (`tests/oracles/reference_oracles.py` + `tests/oracles/multi_chemistry_oracle.py`) cross-checked against `tests/oracles/oracle_pack_v1.json` (`oraclePackVersion: 1.1.0`) and multi-chemistry regression fixtures.
+  3. Full Vitest suite (`npm run test:run`, including `tests/oracles/oracle_pack.test.ts`, `tests/oracles/multi_chemistry_oracle.test.ts`, `src/science/gitt/analyze.test.ts`, and `src/science/dcr/analyze.test.ts`).
 
 ---
 
@@ -44,3 +44,15 @@ Two deliberate **modeling / policy choices** are documented in Section 3 below f
    - When `molarVolumeAuthority === 'derived_from_density'`, `geometry.ts` verifies $\lvert V_m - M/\rho \rvert / (M/\rho)$ against `2%` (`valid`) / `5%` (`review`) / `>5%` (`rejected`), and requires positive density provenance. This cleanly prevents silent unit mismatches between `molarMassGPerMol`, `densityGPerCm3`, and `molarVolumeCm3PerMol`.
 3. **GITT $t_0$ pulse-start anchor & duplicate-tick aggregation**:
    - Both `pulse_first_loaded` and `first_positive_time` modes are explicitly tested in `src/science/gitt/endpointSelection.test.ts`, and rest-end extrapolation sensitivity is audited via Theil–Sen regression in `src/science/gitt/restSensitivity.test.ts`.
+
+---
+
+## 4. v0.5.0 Multi-Chemistry & Protocol Extension Addendum
+
+1. **Independent Multi-Chemistry Python Oracle (`tests/oracles/multi_chemistry_oracle.py`)**:
+   - Verified machine-precision parity (`multi_chemistry_oracle.test.ts`) across single-side and double-side planar equivalent thickness ( $L = \frac{m}{N_{\text{sides}} \thinspace \rho A}$ ), spherical particle characteristic diffusion length ( $L = R_p / 3$ ), two-phase plateau diagnostics, model-free companion polarization metrics ( $\Delta E_{iR}$ , $\eta_{\text{diff}}$ ), nanosecond-tolerance single-pulse DCIR, and bidirectional HPPC pairing.
+2. **Transition Boundary & Sampling Robustness**:
+   - **Mixed `t=0` tick separation (`src/science/gitt/aggregation.ts`)**: `aggregatePulseUniqueTicks` inspects any duplicate `stepElapsedTimeTicks === 0n` tick group and strips residual zero-current/unloaded samples before computing $V(t_0^+)$ .
+   - **Unknown transition latency worst-case bound (`src/science/dcr/analyze.ts`)**: When step-boundary transition latency is unknown, candidate timing targets accept `gap <= 2 * tol` upfront and require `selectExactTimePoint` to satisfy `<= tol` simultaneously against both `firstPulse` and `lastPreRest` bounds.
+   - **Per-step LAND CEX current range inference (`src/adapters/neware/normalize.ts`)**: Resolves range codes per `analysisStepId` (preventing pooled-step underestimation on legacy saved mixed-range differential DCR files) alongside isolated `0x33` glitch filtering in `src/adapters/land/cex.ts`.
+   - **Sparse rest-tail & short-pulse adaptation (`src/science/gitt/rest.ts`, `src/app/analyze.ts`)**: Falls back to a minimum two-tick rest tail when sampling intervals are sparse (recording `restEndActualTailSpanS`), and assigns adaptive unrounded early $\sqrt{t}$ regression windows `clamp(0.25 * tau, 5, 64)` s for short non-CFx pulses.
