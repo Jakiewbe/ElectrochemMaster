@@ -1,5 +1,19 @@
-import type { MaterialPresetV1, SocBasisV1 } from '../../science/contracts';
-import { createCf1MaterialPreset } from '../../science/material';
+import type {
+  DiffusionGeometryModeV1,
+  ElectrodeRoleV1,
+  MaterialFamilyV1,
+  MaterialPresetV1,
+  MobileIonSpeciesV1,
+  SocBasisV1,
+} from '../../science/contracts';
+import {
+  type BuiltinMaterialProfileIdV1,
+  createPresetFromProfileId,
+  getMaterialProfileById,
+  inferMaterialProfileFromText,
+  listBuiltinMaterialProfiles,
+  resolveMobileIon,
+} from '../../science/materialPresets';
 import type { NewareCanonicalDataset } from '../../adapters/neware/normalize';
 
 /**
@@ -12,12 +26,13 @@ export const MINIMAL_EXPERIMENT_RECIPE_VERSION = '1.1.0' as const;
 
 export type MinimalRecipeAnalysisKindV1 = 'dcr' | 'gitt';
 
+export type RecipeMaterialProfileIdV1 = BuiltinMaterialProfileIdV1;
+
 /**
- * `mod_cf1_reference` means the CF1 constants are a fixed comparative
- * normalization, not a claim that they are the measured modified-sample density or
- * stoichiometry.  The resulting GITT metric remains model-limited.
+ * Retained for backward compatibility with CFx callers; widened to cover all
+ * built-in material profiles.
  */
-export type CfxRecipeMaterialProfileIdV1 = 'cf1' | 'mod_cf1_reference';
+export type CfxRecipeMaterialProfileIdV1 = RecipeMaterialProfileIdV1;
 
 export type MaterialRecognitionConfidenceV1 =
   | 'confirmed'
@@ -26,7 +41,7 @@ export type MaterialRecognitionConfidenceV1 =
   | 'unknown';
 
 export type RecipeMaterialSelectionV1 = {
-  profileId: CfxRecipeMaterialProfileIdV1 | null;
+  profileId: RecipeMaterialProfileIdV1 | null;
   confidence?: MaterialRecognitionConfidenceV1;
   /** Evidence shown in the confirmation prompt, for example a file name. */
   evidence?: string[];
@@ -53,7 +68,7 @@ export type RecipeActiveMassInputV1 = {
   userOverrideMassMg?: number | null;
 };
 
-export type RecipeGeometryInputModeV1 = 'diameter' | 'area';
+export type RecipeGeometryInputModeV1 = 'diameter' | 'area' | 'spherical_particle';
 
 export type RecipeGeometryInputV1 = {
   inputMode?: RecipeGeometryInputModeV1;
@@ -61,6 +76,12 @@ export type RecipeGeometryInputV1 = {
   electrodeDiameterMm?: number | null;
   /** Direct single-face geometric area, never BET area. */
   electrodeAreaCm2?: number | null;
+  /** Single-side (1) or double-side (2) coated electrode; applies to planar mode. */
+  coatedSides?: 1 | 2;
+  /** Active-material particle radius in μm; required in spherical particle mode. */
+  particleRadiusUm?: number | null;
+  /** Diffusion geometry model selection. */
+  diffusionGeometryMode?: DiffusionGeometryModeV1;
 };
 
 export type RecipeMaterialPhysicalParametersV1 = {
@@ -68,6 +89,12 @@ export type RecipeMaterialPhysicalParametersV1 = {
   densityGPerCm3?: number | null;
   /** A null value means "use the material-profile default". */
   molarMassGPerMol?: number | null;
+  /** A null value means "use the material-profile default". */
+  theoreticalSpecificCapacityMahPerG?: number | null;
+  /** Optional mobile ion override (primarily for custom materials). */
+  mobileIon?: MobileIonSpeciesV1;
+  /** Optional custom display name override. */
+  customDisplayName?: string | null;
 };
 
 export type RecipeSocInputV1 = {
@@ -79,15 +106,20 @@ export type RecipeSocInputV1 = {
   datasetStartsAtFreshCell?: boolean;
 };
 
+export type RecipeCellConfigurationV1 = 'half_cell' | 'three_electrode' | 'full_cell';
+export type RecipeProtocolOverrideV1 = 'auto' | 'gitt' | 'dcr' | 'hppc';
+
 export type MinimalExperimentRecipeInputV1 = {
   analysisKind: MinimalRecipeAnalysisKindV1;
   material?: RecipeMaterialSelectionV1;
   activeMass?: RecipeActiveMassInputV1;
   geometry?: RecipeGeometryInputV1;
   materialParametersByProfileId?: Partial<
-    Record<CfxRecipeMaterialProfileIdV1, RecipeMaterialPhysicalParametersV1>
+    Record<RecipeMaterialProfileIdV1, RecipeMaterialPhysicalParametersV1>
   >;
   soc?: RecipeSocInputV1;
+  cellConfiguration?: RecipeCellConfigurationV1;
+  protocolOverride?: RecipeProtocolOverrideV1;
 };
 
 export type MinimalRecipeQuestionIdV1 =
@@ -95,9 +127,11 @@ export type MinimalRecipeQuestionIdV1 =
   | 'confirm_active_mass_source'
   | 'electrode_diameter_mm'
   | 'electrode_area_cm2'
+  | 'particle_radius_um'
   | 'active_mass_mg'
   | 'material_density_g_per_cm3'
   | 'material_molar_mass_g_per_mol'
+  | 'material_theoretical_capacity_mah_per_g'
   | 'initial_soc_pct';
 
 export type MinimalRecipeQuestionV1 = {
@@ -119,8 +153,14 @@ export type MinimalRecipeBlockingCodeV1 =
   | 'electrode_diameter_invalid'
   | 'electrode_area_required'
   | 'electrode_area_invalid'
+  | 'particle_radius_required'
+  | 'particle_radius_invalid'
+  | 'coated_sides_invalid'
   | 'material_density_invalid'
-  | 'material_molar_mass_invalid';
+  | 'material_molar_mass_invalid'
+  | 'material_theoretical_capacity_invalid'
+  | 'custom_material_density_required'
+  | 'custom_material_molar_mass_required';
 
 export type MinimalRecipeBlockingV1 = {
   code: MinimalRecipeBlockingCodeV1;
@@ -135,12 +175,18 @@ export type MinimalRecipeAutoResolvedIdV1 =
   | 'neware_metadata_mass_corroborated_by_filename'
   | 'active_mass_source_confirmed'
   | 'active_mass_user_override'
+  | 'active_mass_skipped_in_spherical_mode'
   | 'cf1_density_reference_2_25_g_per_cm3'
+  | 'material_density_default'
   | 'material_density_user_override'
   | 'material_molar_mass_user_override'
   | 'cf1_theoretical_capacity_865_mah_per_g'
+  | 'material_theoretical_capacity_default'
+  | 'material_theoretical_capacity_user_override'
   | 'electrode_diameter_project_value'
   | 'electrode_area_project_value'
+  | 'particle_radius_project_value'
+  | 'coated_sides_double'
   | 'fresh_cell_initial_soc_100_pct'
   | 'provided_initial_soc';
 
@@ -150,12 +196,19 @@ export type MinimalRecipeAutoResolvedV1 = {
   value: string | number | null;
 };
 
+export type MaterialInterpretationBoundaryV1 =
+  | 'solid_state_chemical_diffusivity'
+  | 'model_dependent_apparent_transport'
+  | 'comparative_index_only';
+
 export type ResolvedRecipeMaterialV1 = {
-  profileId: CfxRecipeMaterialProfileIdV1;
+  profileId: RecipeMaterialProfileIdV1;
   preset: MaterialPresetV1;
   /** `true` for modified CFx samples normalized to the CF1 reference constants. */
   comparativeReferenceOnly: boolean;
-  interpretationBoundary: 'comparative_index_only';
+  interpretationBoundary: MaterialInterpretationBoundaryV1;
+  mobileIon: MobileIonSpeciesV1;
+  electrodeRole: ElectrodeRoleV1;
 };
 
 export type MinimalRecipeResolvedFactsV1 = {
@@ -172,6 +225,11 @@ export type MinimalRecipeResolvedFactsV1 = {
     initialSocSource: SocBasisV1['initialSocSource'];
     available: boolean;
   };
+  diffusionGeometryMode?: DiffusionGeometryModeV1 | null;
+  coatedSides?: 1 | 2 | null;
+  particleRadiusUm?: number | null;
+  cellConfiguration?: RecipeCellConfigurationV1 | null;
+  protocolOverride?: RecipeProtocolOverrideV1 | null;
 };
 
 export type MinimalExperimentRecipeResultV1 = {
@@ -198,9 +256,9 @@ function finiteSoc(value: number | null | undefined): value is number {
 }
 
 function isKnownMaterialProfile(
-  value: CfxRecipeMaterialProfileIdV1 | null | undefined,
-): value is CfxRecipeMaterialProfileIdV1 {
-  return value === 'cf1' || value === 'mod_cf1_reference';
+  value: RecipeMaterialProfileIdV1 | null | undefined,
+): value is RecipeMaterialProfileIdV1 {
+  return typeof value === 'string' && getMaterialProfileById(value) !== null;
 }
 
 function materialPrompt(): MinimalRecipeQuestionV1 {
@@ -208,43 +266,35 @@ function materialPrompt(): MinimalRecipeQuestionV1 {
     id: 'confirm_material_profile',
     required: true,
     title: '确认材料 profile',
-    prompt: '软件无法仅凭文件名可靠区分本征 CF₁ 与改性样品。请确认本批材料比较口径；不会要求填写密度、不确定度或仪器分辨率。',
-    choices: [
-      {
-        value: 'cf1',
-        label: 'CF₁ / CFₓ',
-        detail: '采用项目 CF₁ 参考常数：密度 2.25 g/cm³、理论容量 865 mAh/g。',
-      },
-      {
-        value: 'mod_cf1_reference',
-        label: '改性 CFₓ（参考归一化）',
-        detail: '采用 CF₁ 参考归一化，仅用于同协议表观比较，不将其称为样品实测物性。',
-      },
-    ],
+    prompt: '软件无法仅凭文件名可靠区分材料体系。请确认本批材料体系；不会要求填写不确定度或仪器分辨率。',
+    choices: listBuiltinMaterialProfiles().map((profile) => ({
+      value: profile.profileId,
+      label: profile.shortLabel,
+      detail: profile.notes,
+    })),
   };
 }
 
-function createResolvedMaterial(profileId: CfxRecipeMaterialProfileIdV1): ResolvedRecipeMaterialV1 {
-  const cf1 = createCf1MaterialPreset();
-  if (profileId === 'cf1') {
-    return {
-      profileId,
-      preset: cf1,
-      comparativeReferenceOnly: false,
-      interpretationBoundary: 'comparative_index_only',
-    };
+function interpretationBoundaryForFamily(
+  family: MaterialFamilyV1,
+): MaterialInterpretationBoundaryV1 {
+  if (family === 'cfx_conversion') return 'comparative_index_only';
+  if (family === 'layered_insertion') {
+    return 'solid_state_chemical_diffusivity';
   }
+  return 'model_dependent_apparent_transport';
+}
 
+function createResolvedMaterial(profileId: RecipeMaterialProfileIdV1): ResolvedRecipeMaterialV1 {
+  const preset = createPresetFromProfileId(profileId);
+  const comparativeReferenceOnly = profileId === 'mod_cf1_reference';
   return {
     profileId,
-    preset: {
-      ...cf1,
-      materialPresetId: 'MOD_CF1_REFERENCE_NORMALIZATION_V1',
-      displayName: 'Modified CFx (CF1 reference normalization; comparative only)',
-      presetVersion: '1.0.0',
-    },
-    comparativeReferenceOnly: true,
-    interpretationBoundary: 'comparative_index_only',
+    preset,
+    comparativeReferenceOnly,
+    interpretationBoundary: interpretationBoundaryForFamily(preset.materialFamily),
+    mobileIon: resolveMobileIon(preset),
+    electrodeRole: preset.electrodeRole ?? 'unspecified',
   };
 }
 
@@ -257,8 +307,14 @@ function applyMaterialPhysicalParameters(
 ): ResolvedRecipeMaterialV1 {
   const densityOverride = parameters?.densityGPerCm3 ?? null;
   const molarMassOverride = parameters?.molarMassGPerMol ?? null;
+  const theoreticalCapacityOverride = parameters?.theoreticalSpecificCapacityMahPerG ?? null;
+  const mobileIonOverride = parameters?.mobileIon;
+  const customDisplayName = parameters?.customDisplayName ?? null;
   let densityGPerCm3 = material.preset.densityGPerCm3;
   let molarMassGPerMol = material.preset.molarMassGPerMol;
+  let theoreticalSpecificCapacityMahPerG = material.preset.theoreticalSpecificCapacityMahPerG;
+  let mobileIon = material.mobileIon;
+  let displayName = material.preset.displayName;
   let userOverridden = false;
 
   if (densityOverride !== null) {
@@ -309,12 +365,51 @@ function applyMaterialPhysicalParameters(
     }
   }
 
-  if (densityGPerCm3 === null || !positiveFinite(densityGPerCm3)) return material;
+  if (theoreticalCapacityOverride !== null) {
+    if (!positiveFinite(theoreticalCapacityOverride)) {
+      questions.push({
+        id: 'material_theoretical_capacity_mah_per_g',
+        required: true,
+        title: '理论比容量',
+        prompt: '理论比容量必须是大于 0 的 mAh/g 数值；清空可恢复材料默认值。',
+      });
+      blocking.push({
+        code: 'material_theoretical_capacity_invalid',
+        message: '理论比容量无效，无法计算理论容量 Qref。',
+        questionId: 'material_theoretical_capacity_mah_per_g',
+      });
+    } else {
+      theoreticalSpecificCapacityMahPerG = theoreticalCapacityOverride;
+      userOverridden = true;
+      autoResolved.push({
+        id: 'material_theoretical_capacity_user_override',
+        label: '用户设置的理论比容量',
+        value: theoreticalCapacityOverride,
+      });
+    }
+  }
+
+  if (mobileIonOverride !== undefined) {
+    mobileIon = mobileIonOverride;
+    userOverridden = true;
+  }
+
+  if (customDisplayName !== null && customDisplayName.trim() !== '') {
+    displayName = customDisplayName.trim();
+    userOverridden = true;
+  }
+
+  const nextMolarVolume =
+    densityGPerCm3 !== null && positiveFinite(densityGPerCm3) && positiveFinite(molarMassGPerMol)
+      ? molarMassGPerMol / densityGPerCm3
+      : material.preset.molarVolumeCm3PerMol;
 
   return {
     ...material,
+    mobileIon,
     preset: {
       ...material.preset,
+      displayName,
       molarMassGPerMol,
       densityGPerCm3,
       densitySource: densityOverride === null
@@ -323,8 +418,10 @@ function applyMaterialPhysicalParameters(
       densityMethod: densityOverride === null ? material.preset.densityMethod : null,
       densityStandardUncertainty:
         densityOverride === null ? material.preset.densityStandardUncertainty : null,
-      molarVolumeCm3PerMol: molarMassGPerMol / densityGPerCm3,
+      molarVolumeCm3PerMol: nextMolarVolume,
       molarVolumeAuthority: 'derived_from_density',
+      theoreticalSpecificCapacityMahPerG,
+      mobileIon,
       userOverridden: material.preset.userOverridden || userOverridden,
     },
   };
@@ -539,7 +636,7 @@ function resolveSoc(
 }
 
 /**
- * Produces the smallest honest configuration for a CFx Neware analysis.
+ * Produces the smallest honest configuration for a multi-chemistry Neware analysis.
  * DCR has no material, geometry, SOC, uncertainty, or resolution question.
  * GITT asks only for facts that cannot be safely inferred from the file.
  */
@@ -572,9 +669,24 @@ export function buildMinimalExperimentRecipe(
         geometryInputMode: null,
         qrefAh: null,
         soc: { requested: false, initialSocPct: null, initialSocSource: 'unknown', available: false },
+        diffusionGeometryMode: null,
+        coatedSides: null,
+        particleRadiusUm: null,
+        cellConfiguration: input.cellConfiguration ?? null,
+        protocolOverride: input.protocolOverride ?? null,
       },
     };
   }
+
+  const requestedInputMode = input.geometry?.inputMode;
+  const diffusionGeometryMode: DiffusionGeometryModeV1 =
+    input.geometry?.diffusionGeometryMode === 'spherical_particle' ||
+    requestedInputMode === 'spherical_particle'
+      ? 'spherical_particle'
+      : 'planar_equivalent';
+  const geometryInputMode: RecipeGeometryInputModeV1 =
+    requestedInputMode ??
+    (diffusionGeometryMode === 'spherical_particle' ? 'spherical_particle' : 'diameter');
 
   const materialSelection = input.material;
   const suppliedProfileId = materialSelection?.profileId ?? null;
@@ -585,7 +697,7 @@ export function buildMinimalExperimentRecipe(
     questions.push(materialPrompt());
     blocking.push({
       code: 'material_profile_confirmation_required',
-      message: '材料 profile 不确定，无法选择正确的 CF₁ 比较口径。',
+      message: '材料 profile 不确定，无法选择正确的材料物理常数与模型边界。',
       questionId: 'confirm_material_profile',
     });
   } else {
@@ -598,6 +710,57 @@ export function buildMinimalExperimentRecipe(
       blocking,
       autoResolved,
     );
+    if (profileId === 'custom') {
+      const hasUserDensity = positiveFinite(physicalParameters?.densityGPerCm3);
+      const hasUserMolarMass = positiveFinite(physicalParameters?.molarMassGPerMol);
+      const hasUserCapacity = positiveFinite(physicalParameters?.theoreticalSpecificCapacityMahPerG);
+      material = {
+        ...material,
+        preset: {
+          ...material.preset,
+          densityGPerCm3: hasUserDensity ? material.preset.densityGPerCm3 : null,
+          densitySource: hasUserDensity ? material.preset.densitySource : null,
+          densityMethod: hasUserDensity ? material.preset.densityMethod : null,
+          theoreticalSpecificCapacityMahPerG: hasUserCapacity
+            ? material.preset.theoreticalSpecificCapacityMahPerG
+            : null,
+        },
+      };
+      if (diffusionGeometryMode === 'planar_equivalent') {
+        if (
+          (physicalParameters?.densityGPerCm3 === null || physicalParameters?.densityGPerCm3 === undefined) &&
+          !blocking.some((b) => b.code === 'material_density_invalid')
+        ) {
+          questions.push({
+            id: 'material_density_g_per_cm3',
+            required: true,
+            title: '材料密度',
+            prompt: '自定义材料在平面等效模式下需要实填材料密度（g/cm³），禁止使用示例值。',
+          });
+          blocking.push({
+            code: 'custom_material_density_required',
+            message: '自定义材料在平面等效模式下需要实填材料晶体/骨架密度（g/cm³）。',
+            questionId: 'material_density_g_per_cm3',
+          });
+        }
+        if (
+          (physicalParameters?.molarMassGPerMol === null || physicalParameters?.molarMassGPerMol === undefined) &&
+          !blocking.some((b) => b.code === 'material_molar_mass_invalid')
+        ) {
+          questions.push({
+            id: 'material_molar_mass_g_per_mol',
+            required: true,
+            title: '材料摩尔质量',
+            prompt: '自定义材料在平面等效模式下需要实填材料摩尔质量（g/mol）。',
+          });
+          blocking.push({
+            code: 'custom_material_molar_mass_required',
+            message: '自定义材料在平面等效模式下需要实填材料摩尔质量（g/mol）。',
+            questionId: 'material_molar_mass_g_per_mol',
+          });
+        }
+      }
+    }
     if (confidence === 'inferred') {
       autoResolved.push({
         id: 'material_profile_inferred',
@@ -605,27 +768,143 @@ export function buildMinimalExperimentRecipe(
         value: profileId,
       });
     }
-    if (physicalParameters?.densityGPerCm3 === null || physicalParameters?.densityGPerCm3 === undefined) {
-      autoResolved.push({
-        id: 'cf1_density_reference_2_25_g_per_cm3',
-        label: 'CF₁ 参考密度',
-        value: 2.25,
-      });
+    const isCfxProfile = profileId === 'cf1' || profileId === 'mod_cf1_reference';
+    if (
+      profileId !== 'custom' &&
+      (physicalParameters?.densityGPerCm3 === null || physicalParameters?.densityGPerCm3 === undefined)
+    ) {
+      if (isCfxProfile) {
+        autoResolved.push({
+          id: 'cf1_density_reference_2_25_g_per_cm3',
+          label: 'CF₁ 参考密度',
+          value: 2.25,
+        });
+      } else if (material.preset.densityGPerCm3 !== null) {
+        autoResolved.push({
+          id: 'material_density_default',
+          label: `${material.preset.displayName} 默认密度`,
+          value: material.preset.densityGPerCm3,
+        });
+      }
     }
-    autoResolved.push({
-      id: 'cf1_theoretical_capacity_865_mah_per_g',
-      label: 'CF₁ 理论比容量',
-      value: 865,
-    });
+    if (
+      profileId !== 'custom' &&
+      (physicalParameters?.theoreticalSpecificCapacityMahPerG === null ||
+        physicalParameters?.theoreticalSpecificCapacityMahPerG === undefined)
+    ) {
+      if (isCfxProfile) {
+        autoResolved.push({
+          id: 'cf1_theoretical_capacity_865_mah_per_g',
+          label: 'CF₁ 理论比容量',
+          value: 865,
+        });
+      } else if (material.preset.theoreticalSpecificCapacityMahPerG !== null) {
+        autoResolved.push({
+          id: 'material_theoretical_capacity_default',
+          label: `${material.preset.displayName} 理论比容量`,
+          value: material.preset.theoreticalSpecificCapacityMahPerG,
+        });
+      }
+    }
   }
 
-  const activeMass = resolveActiveMass(input.activeMass, questions, blocking, autoResolved);
-  const geometryInputMode = input.geometry?.inputMode ?? 'diameter';
+  const rawCoatedSides = input.geometry?.coatedSides;
+  let coatedSides: 1 | 2 = 1;
+  if (rawCoatedSides !== undefined && rawCoatedSides !== 1 && rawCoatedSides !== 2) {
+    blocking.push({
+      code: 'coated_sides_invalid',
+      message: '极片涂布面数必须是 1（单面）或 2（双面）。',
+      questionId: null,
+    });
+  } else if (rawCoatedSides === 2) {
+    coatedSides = 2;
+    if (diffusionGeometryMode === 'planar_equivalent') {
+      autoResolved.push({
+        id: 'coated_sides_double',
+        label: '极片涂布面数',
+        value: 2,
+      });
+    }
+  }
+
+  const massQuestions: MinimalRecipeQuestionV1[] = [];
+  const massBlocking: MinimalRecipeBlockingV1[] = [];
+  const massAutoResolved: MinimalRecipeAutoResolvedV1[] = [];
+  let activeMass = resolveActiveMass(
+    input.activeMass,
+    massQuestions,
+    massBlocking,
+    massAutoResolved,
+  );
+  if (
+    diffusionGeometryMode === 'spherical_particle' &&
+    massBlocking.length === 1 &&
+    massBlocking[0].code === 'active_mass_metadata_missing'
+  ) {
+    // In spherical-particle mode L = r / 3 depends only on particle radius, so missing mass
+    // must not block diffusivity calculation; only Qref/specific-capacity axes are skipped.
+    activeMass = { activeMassG: null, sourceId: null };
+    autoResolved.push({
+      id: 'active_mass_skipped_in_spherical_mode',
+      label: '活性物质质量',
+      value: '球形颗粒模式未提供质量，跳过 Qref 计算',
+    });
+  } else {
+    questions.push(...massQuestions);
+    blocking.push(...massBlocking);
+    autoResolved.push(...massAutoResolved);
+  }
+
   const diameterMm = input.geometry?.electrodeDiameterMm;
   const directAreaCm2 = input.geometry?.electrodeAreaCm2;
+  const rawParticleRadiusUm = input.geometry?.particleRadiusUm;
   let electrodeDiameterCm: number | null = null;
   let electrodeAreaCm2: number | null = null;
-  if (geometryInputMode === 'area') {
+  let particleRadiusUm: number | null = null;
+
+  if (diffusionGeometryMode === 'spherical_particle') {
+    if (rawParticleRadiusUm === null || rawParticleRadiusUm === undefined) {
+      questions.push({
+        id: 'particle_radius_um',
+        required: true,
+        title: '活性材料颗粒半径',
+        prompt: '球形颗粒扩散模型需要活性颗粒等效半径（μm），L = r / 3。',
+      });
+      blocking.push({
+        code: 'particle_radius_required',
+        message: '球形颗粒模式需要输入正的颗粒半径（μm）。',
+        questionId: 'particle_radius_um',
+      });
+    } else if (!positiveFinite(rawParticleRadiusUm)) {
+      questions.push({
+        id: 'particle_radius_um',
+        required: true,
+        title: '活性材料颗粒半径',
+        prompt: '颗粒半径必须是大于 0 的微米数（μm）。',
+      });
+      blocking.push({
+        code: 'particle_radius_invalid',
+        message: '颗粒半径不是有效的正数。',
+        questionId: 'particle_radius_um',
+      });
+    } else {
+      particleRadiusUm = rawParticleRadiusUm;
+      autoResolved.push({
+        id: 'particle_radius_project_value',
+        label: '活性颗粒半径',
+        value: rawParticleRadiusUm,
+      });
+    }
+
+    // Optional planar reference geometry if supplied alongside spherical radius; never required.
+    if (geometryInputMode === 'area' && positiveFinite(directAreaCm2)) {
+      electrodeAreaCm2 = directAreaCm2;
+      electrodeDiameterCm = 2 * Math.sqrt(directAreaCm2 / Math.PI);
+    } else if (positiveFinite(diameterMm)) {
+      electrodeDiameterCm = diameterMm / 10;
+      electrodeAreaCm2 = Math.PI * (electrodeDiameterCm / 2) ** 2;
+    }
+  } else if (geometryInputMode === 'area') {
     if (directAreaCm2 === null || directAreaCm2 === undefined) {
       questions.push({
         id: 'electrode_area_cm2',
@@ -715,6 +994,11 @@ export function buildMinimalExperimentRecipe(
       geometryInputMode,
       qrefAh,
       soc,
+      diffusionGeometryMode,
+      coatedSides,
+      particleRadiusUm,
+      cellConfiguration: input.cellConfiguration ?? null,
+      protocolOverride: input.protocolOverride ?? null,
     },
   };
 }
@@ -730,14 +1014,6 @@ export type NewareRecipeInputOptionsV1 = Omit<MinimalExperimentRecipeInputV1, 'a
   materialConfirmation?: RecipeMaterialSelectionV1;
 };
 
-function materialSignals(text: string): CfxRecipeMaterialProfileIdV1[] {
-  const normalized = text.normalize('NFC').toLowerCase();
-  const signals: CfxRecipeMaterialProfileIdV1[] = [];
-  if (/(?:^|[^a-z0-9])mod[-_]?cf(?:x|1)(?:$|[^a-z0-9])/.test(normalized)) signals.push('mod_cf1_reference');
-  if (/(?:^|[^a-z0-9])cf(?:x|1)(?:$|[^a-z0-9])/.test(normalized)) signals.push('cf1');
-  return signals;
-}
-
 export function extractMassMg(text: string): number | null {
   const normalized = text.normalize('NFKC');
   const values: number[] = [];
@@ -752,6 +1028,26 @@ export function extractMassMg(text: string): number | null {
   return values.length > 0 && values.every((value) => Math.abs(value - values[0]) <= 1e-9)
     ? values[0]
     : null;
+}
+
+function inferUnambiguousProfileFromTexts(
+  texts: readonly string[],
+): RecipeMaterialProfileIdV1 | null {
+  if (texts.length === 0) return null;
+  const perTextMatches = texts
+    .map((text) => inferMaterialProfileFromText(text))
+    .filter((id): id is BuiltinMaterialProfileIdV1 => id !== null);
+  const uniquePerText = [...new Set(perTextMatches)];
+  if (uniquePerText.length > 1) return null;
+
+  const combinedMatch = inferMaterialProfileFromText(texts.join(' '));
+  if (combinedMatch !== null) {
+    if (uniquePerText.length === 0 || uniquePerText[0] === combinedMatch) {
+      return combinedMatch;
+    }
+    return null;
+  }
+  return texts.length === 1 && uniquePerText.length === 1 ? uniquePerText[0] : null;
 }
 
 /**
@@ -773,10 +1069,10 @@ export function createMinimalExperimentRecipeInputFromNeware(
   const sourceFileId = dataset.rows[0]?.sourceFileId ?? '';
   const remark = dataset.metadata.remark ?? '';
   const texts = [sourceFileId, remark].filter((text) => text.trim() !== '');
-  const signals = [...new Set(texts.flatMap(materialSignals))];
+  const inferredProfileId = inferUnambiguousProfileFromTexts(texts);
   const inferredMaterial: RecipeMaterialSelectionV1 =
-    signals.length === 1
-      ? { profileId: signals[0], confidence: 'inferred', evidence: texts }
+    inferredProfileId !== null
+      ? { profileId: inferredProfileId, confidence: 'inferred', evidence: texts }
       : { profileId: null, confidence: 'uncertain', evidence: texts };
   const fileNameMassMg = extractMassMg(sourceFileId);
   const remarkMassMg = extractMassMg(remark);

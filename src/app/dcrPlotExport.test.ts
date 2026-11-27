@@ -6,6 +6,7 @@ import {
   DCR_PLOT_TIME_MINUTES_V1,
   downsampleDcrOverviewPointsV1,
   prepareDcrTraceRowsV1,
+  resolveBatchDcrEffectiveXModeV1,
   resolveDcrPulseZoomWindowMinV1,
 } from './dcrPlotExport';
 
@@ -140,6 +141,197 @@ describe('direct DCR plot export & trace alignment', () => {
     expect(result.timeDcr.at(-1)).toEqual({
       'dcr.ndax | Time / min': 350,
       'dcr.ndax | DCR / Ω': null,
+    });
+  });
+
+  it('exports all >4 single-pulse events without truncation, supports SOC/OCV/Pulse#/ASR, and splits bidirectional HPPC branches', () => {
+    const makeSinglePulseEvent = (
+      idx: number,
+      timeMin: number,
+      r10s: number,
+      r30s: number,
+      overrides: Partial<DcrBatchEventV1> = {},
+    ): DcrBatchEventV1 => ({
+      ...event(`sp-${idx}`, r10s),
+      protocolKind: 'single_pulse',
+      pulsePolarity: 'discharge',
+      eventTimeMin: timeMin,
+      ocvBaselineV: 4.1 - idx * 0.15,
+      socPrePulsePct: 100 - idx * 20,
+      points: [
+        { ...event(`sp-${idx}`, r10s).points[0], key: '10s', requestedMetric: 'DCR_10s', displayLabel: '10 s', reportedResistanceOhm: r10s, comparisonResistanceOhm: r10s },
+        { ...event(`sp-${idx}`, r30s).points[0], key: '30s', requestedMetric: 'DCR_30s', displayLabel: '30 s', reportedResistanceOhm: r30s, comparisonResistanceOhm: r30s },
+      ],
+      ...overrides,
+    });
+
+    const singlePulseEvents = [
+      makeSinglePulseEvent(0, 120, 0.041, 0.052),
+      makeSinglePulseEvent(1, 160, 0.039, 0.048),
+      makeSinglePulseEvent(2, 200, 0.037, 0.045),
+      makeSinglePulseEvent(3, 240, 0.043, 0.055),
+      makeSinglePulseEvent(4, 280, 0.051, 0.068),
+    ];
+    const singlePulseSource = {
+      sourceId: 'sp',
+      fileName: 'coin_dcir.ndax',
+      canonicalRows: [
+        row(0, 4.1, 1, 'rest', 's-rest'),
+        row(3600, 4.1, 2, 'discharge', 's-1', -0.002),
+      ],
+      events: singlePulseEvents,
+      electrodeAreaCm2: 1.5,
+    };
+
+    const autoSingle = buildDirectDcrPlotRowsV1([singlePulseSource]);
+    expect(autoSingle.timeDcr).toHaveLength(5);
+    expect(autoSingle.timeDcr.map((r) => r['coin_dcir.ndax | Time / min'])).toEqual([60, 100, 140, 180, 220]);
+    expect(autoSingle.timeDcr.map((r) => r['coin_dcir.ndax | DCR / Ω'])).toEqual([0.041, 0.039, 0.037, 0.043, 0.051]);
+
+    const asrOcv = buildDirectDcrPlotRowsV1([singlePulseSource], {
+      dcrXAxisMode: 'ocv',
+      dcrMetricKey: '30s',
+      dcrYAxisMode: 'asr_ohm_cm2',
+    });
+    expect(asrOcv.timeDcr[0]['coin_dcir.ndax | OCV / V']).toBeCloseTo(4.1, 6);
+    expect(asrOcv.timeDcr[4]['coin_dcir.ndax | ASR / Ω·cm²']).toBeCloseTo(0.068 * 1.5, 6);
+
+    const pulseIdxRows = buildDirectDcrPlotRowsV1([singlePulseSource], { dcrXAxisMode: 'pulse_index' });
+    expect(pulseIdxRows.timeDcr.map((r) => r['coin_dcir.ndax | Pulse #'])).toEqual([1, 2, 3, 4, 5]);
+
+    const hppcEvents: DcrBatchEventV1[] = [
+      makeSinglePulseEvent(0, 20, 0.031, 0.039, { protocolKind: 'hppc_bidirectional', pulsePolarity: 'discharge', socPrePulsePct: 100 }),
+      makeSinglePulseEvent(1, 22, 0.028, 0.034, { protocolKind: 'hppc_bidirectional', pulsePolarity: 'charge', socPrePulsePct: 100 }),
+      makeSinglePulseEvent(2, 60, 0.026, 0.032, { protocolKind: 'hppc_bidirectional', pulsePolarity: 'discharge', socPrePulsePct: 50 }),
+      makeSinglePulseEvent(3, 62, 0.024, 0.029, { protocolKind: 'hppc_bidirectional', pulsePolarity: 'charge', socPrePulsePct: 50 }),
+      makeSinglePulseEvent(4, 100, 0.042, 0.055, { protocolKind: 'hppc_bidirectional', pulsePolarity: 'discharge', socPrePulsePct: 10 }),
+      makeSinglePulseEvent(5, 102, 0.035, 0.044, { protocolKind: 'hppc_bidirectional', pulsePolarity: 'charge', socPrePulsePct: 10 }),
+    ];
+    const hppcAuto = buildDirectDcrPlotRowsV1([{
+      sourceId: 'hppc',
+      fileName: 'full_hppc.ndax',
+      canonicalRows: [],
+      events: hppcEvents,
+    }]);
+    expect(Object.keys(hppcAuto.timeDcr[0])).toEqual([
+      'full_hppc.ndax (DChg) | SOC / %',
+      'full_hppc.ndax (DChg) | DCR / Ω',
+      'full_hppc.ndax (Regen Chg) | SOC / %',
+      'full_hppc.ndax (Regen Chg) | DCR / Ω',
+    ]);
+    expect(hppcAuto.timeDcr).toHaveLength(3);
+    expect(hppcAuto.timeDcr[2]).toEqual({
+      'full_hppc.ndax (DChg) | SOC / %': 10,
+      'full_hppc.ndax (DChg) | DCR / Ω': 0.042,
+      'full_hppc.ndax (Regen Chg) | SOC / %': 10,
+      'full_hppc.ndax (Regen Chg) | DCR / Ω': 0.035,
+    });
+  });
+
+  it('resolves batch DCR auto X-axis uniformly across mixed HPPC+SOC, time-only DCIR, and legacy CFx sources', () => {
+    const hppcSource = {
+      sourceId: 'hppc',
+      fileName: 'hppc.ndax',
+      canonicalRows: [],
+      events: [
+        {
+          ...event('h1', 0.03),
+          protocolKind: 'hppc_bidirectional' as const,
+          pulsePolarity: 'discharge' as const,
+          eventTimeMin: 10,
+          socPrePulsePct: 90,
+          points: [{ ...event('h1', 0.03).points[0], key: '10s' as const }],
+        },
+        {
+          ...event('h2', 0.028),
+          protocolKind: 'hppc_bidirectional' as const,
+          pulsePolarity: 'charge' as const,
+          eventTimeMin: 12,
+          socPrePulsePct: 40,
+          points: [{ ...event('h2', 0.028).points[0], key: '10s' as const }],
+        },
+      ],
+    };
+
+    const timeOnlyDcir = {
+      sourceId: 'dcir',
+      fileName: 'dcir_time_only.ndax',
+      canonicalRows: [],
+      events: [
+        {
+          ...event('d1', 0.05),
+          protocolKind: 'single_pulse' as const,
+          pulsePolarity: 'discharge' as const,
+          eventTimeMin: 30,
+          socPrePulsePct: null,
+          points: [{ ...event('d1', 0.05).points[0], key: '10s' as const }],
+        },
+      ],
+    };
+
+    const multiSocSinglePulse = {
+      sourceId: 'dcir-soc',
+      fileName: 'dcir_soc.ndax',
+      canonicalRows: [],
+      events: [
+        {
+          ...event('ds1', 0.04),
+          protocolKind: 'single_pulse' as const,
+          pulsePolarity: 'discharge' as const,
+          eventTimeMin: 20,
+          socPrePulsePct: 80,
+          points: [{ ...event('ds1', 0.04).points[0], key: '10s' as const }],
+        },
+        {
+          ...event('ds2', 0.045),
+          protocolKind: 'single_pulse' as const,
+          pulsePolarity: 'discharge' as const,
+          eventTimeMin: 60,
+          socPrePulsePct: 30,
+          points: [{ ...event('ds2', 0.045).points[0], key: '10s' as const }],
+        },
+      ],
+    };
+
+    const legacyCfxSource = {
+      sourceId: 'cfx',
+      fileName: 'cfx.ndax',
+      canonicalRows: [],
+      events: [event('c1', 120), event('c2', 130)],
+    };
+
+    expect(resolveBatchDcrEffectiveXModeV1([hppcSource, timeOnlyDcir])).toBe('actual_time');
+    expect(resolveBatchDcrEffectiveXModeV1([hppcSource, multiSocSinglePulse])).toBe('soc');
+    expect(resolveBatchDcrEffectiveXModeV1([legacyCfxSource, timeOnlyDcir])).toBe('actual_time');
+    expect(resolveBatchDcrEffectiveXModeV1([legacyCfxSource])).toBe('legacy_cfx_time');
+
+    const mixedRows = buildDirectDcrPlotRowsV1([hppcSource, timeOnlyDcir]);
+    expect(Object.keys(mixedRows.timeDcr[0])).toEqual([
+      'hppc.ndax (DChg) | Time / min',
+      'hppc.ndax (DChg) | DCR / Ω',
+      'hppc.ndax (Regen Chg) | Time / min',
+      'hppc.ndax (Regen Chg) | DCR / Ω',
+      'dcir_time_only.ndax | Time / min',
+      'dcir_time_only.ndax | DCR / Ω',
+    ]);
+
+    // Non-CFx <=4-pulse differential DCR keeps measured 12 min timestamp instead of remapping to 50 min
+    const nonCfxDiff = {
+      sourceId: 'ncm-diff',
+      fileName: 'NCM811_DCR_12min.ndax',
+      canonicalRows: [row(0, 4.0, 1, 'discharge', 's-1', -0.0005)],
+      events: [{
+        ...event('n1', 0.05),
+        protocolKind: 'two_current_differential' as const,
+        pulsePolarity: 'discharge' as const,
+        eventTimeMin: 12,
+      }],
+    };
+    expect(resolveBatchDcrEffectiveXModeV1([nonCfxDiff])).toBe('actual_time');
+    const actualRows = buildDirectDcrPlotRowsV1([nonCfxDiff]);
+    expect(actualRows.timeDcr[0]).toEqual({
+      'NCM811_DCR_12min.ndax | Time / min': 12,
+      'NCM811_DCR_12min.ndax | DCR / Ω': 0.05,
     });
   });
 });

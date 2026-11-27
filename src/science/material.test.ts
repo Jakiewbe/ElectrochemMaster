@@ -8,6 +8,15 @@ import {
   CF1_MATERIAL_PRESET_V1,
   createCf1MaterialPreset,
 } from './material';
+import {
+  createPresetFromProfileId,
+  formatDiffusivitySymbol,
+  getMaterialProfileById,
+  inferMaterialProfileFromText,
+  listBuiltinMaterialProfiles,
+  resolveMobileIon,
+  suggestMaterialProfilesFromTextHints,
+} from './materialPresets';
 
 const geometry: GeometryInputV1 = {
   activeMassG: 0.001,
@@ -119,5 +128,111 @@ describe('mass evidence', () => {
     expect(conflict.calculationState).toBe('not_computable');
     expect(conflict.qcStatus).toBe('rejected');
     expect(conflict.conflictingSources).toEqual(['neware_remark']);
+  });
+});
+
+describe('multi-chemistry material presets and double-sided geometry', () => {
+  it('preserves CF1_MATERIAL_PRESET_V1 exact keys so config hashes remain invariant', () => {
+    expect(Object.keys(CF1_MATERIAL_PRESET_V1).sort()).toEqual([
+      'densityGPerCm3',
+      'densityMethod',
+      'densitySource',
+      'densityStandardUncertainty',
+      'displayName',
+      'materialFamily',
+      'materialPresetId',
+      'molarMassGPerMol',
+      'molarVolumeAuthority',
+      'molarVolumeCm3PerMol',
+      'presetVersion',
+      'theoreticalSpecificCapacityMahPerG',
+      'userOverridden',
+    ]);
+    expect(Object.keys(createCf1MaterialPreset())).toEqual(Object.keys(CF1_MATERIAL_PRESET_V1));
+    expect(resolveMobileIon(CF1_MATERIAL_PRESET_V1)).toBe('Li+');
+  });
+
+  it('registers all 23 built-in material profiles across 6 Chinese groups', () => {
+    const profiles = listBuiltinMaterialProfiles();
+    const groups = new Set(profiles.map((profile) => profile.group));
+    expect(groups).toEqual(
+      new Set([
+        '一次转化体系',
+        '锂电正极',
+        '锂电负极',
+        '钠电体系',
+        '固态·转化·多价水系',
+        '自定义',
+      ]),
+    );
+    expect(profiles).toHaveLength(23);
+    expect(getMaterialProfileById('ncm811')?.preset.molarMassGPerMol).toBe(97.28);
+    expect(getMaterialProfileById('lfp')?.preset.twoPhaseDominant).toBe(true);
+    expect(getMaterialProfileById('hard_carbon')?.preset.mobileIon).toBe('Na+');
+    expect(getMaterialProfileById('zn_cathode')?.preset.mobileIon).toBe('Zn2+');
+    expect(getMaterialProfileById('nonexistent')).toBeNull();
+  });
+
+  it('recomputes derived molar volume when overrides alter molar mass or density', () => {
+    const overridden = createPresetFromProfileId('ncm811', {
+      densityGPerCm3: 4.5,
+    });
+    expect(overridden.molarVolumeCm3PerMol).toBeCloseTo(97.28 / 4.5, 12);
+    expect(overridden.userOverridden).toBe(true);
+    expect(createPresetFromProfileId('cf1')).toEqual(CF1_MATERIAL_PRESET_V1);
+  });
+
+  it('infers unambiguous material profiles from filenames/remarks and rejects ambiguity', () => {
+    expect(inferMaterialProfileFromText('ModCFx-GITT-1.00mg.ndax')).toBe('mod_cf1_reference');
+    expect(inferMaterialProfileFromText('CFx-GITT-200mA.ndax')).toBe('cf1');
+    expect(inferMaterialProfileFromText('NCM811_0.1C_GITT.ndax')).toBe('ncm811');
+    expect(inferMaterialProfileFromText('cell-811-gitt.ndax')).toBeNull();
+    expect(inferMaterialProfileFromText('sample_811_GITT_2mg.csv')).toBeNull();
+    expect(inferMaterialProfileFromText('ASSB_GITT_2mg.csv')).toBeNull();
+    expect(suggestMaterialProfilesFromTextHints('sample_811_GITT_2mg.csv').map((s) => s.profileId)).toContain('ncm811');
+    expect(suggestMaterialProfilesFromTextHints('ASSB_GITT_2mg.csv').map((s) => s.profileId)).toContain('assb_cathode');
+    expect(inferMaterialProfileFromText('LFP_3.4V_pulse.ndax')).toBe('lfp');
+    expect(inferMaterialProfileFromText('LiFePO4-GITT.ndax')).toBe('lfp');
+    expect(inferMaterialProfileFromText('LMFP_high_voltage.ndax')).toBe('lmfp');
+    expect(inferMaterialProfileFromText('Graphite_0.08V_GITT.ndax')).toBe('graphite');
+    expect(inferMaterialProfileFromText('人造石墨负极.ndax')).toBe('graphite');
+    expect(inferMaterialProfileFromText('Si-C_anode.ndax')).toBe('si_c');
+    expect(inferMaterialProfileFromText('硅碳负极测试.ndax')).toBe('si_c');
+    expect(inferMaterialProfileFromText('LTO-halfcell.ndax')).toBe('lto');
+    expect(inferMaterialProfileFromText('Hard Carbon Na-ion.ndax')).toBe('hard_carbon');
+    expect(inferMaterialProfileFromText('HC_Na_0.05C.ndax')).toBe('hard_carbon');
+    expect(inferMaterialProfileFromText('硬碳钠电.ndax')).toBe('hard_carbon');
+    expect(inferMaterialProfileFromText('NVP_cathode.ndax')).toBe('na_nvp');
+    expect(inferMaterialProfileFromText('NFPP_pulse.ndax')).toBe('na_nfpp');
+    expect(inferMaterialProfileFromText('Zn-MnO2-aqueous.ndax')).toBe('zn_cathode');
+    expect(inferMaterialProfileFromText('水系锌电池正极.ndax')).toBe('zn_cathode');
+    expect(inferMaterialProfileFromText('NCM811_vs_LFP.ndax')).toBeNull();
+    expect(suggestMaterialProfilesFromTextHints('NCM811_vs_LFP.ndax').map((s) => s.profileId)).toEqual(['lfp', 'ncm811']);
+    expect(inferMaterialProfileFromText('sample-B-1.00mg.ndax')).toBeNull();
+  });
+
+  it('formats ion-specific diffusivity symbols for plain, UI, and Origin outputs', () => {
+    expect(formatDiffusivitySymbol('Li+', 'plain')).toBe('D_Li');
+    expect(formatDiffusivitySymbol('Li+', 'ui')).toBe('D_Li⁺');
+    expect(formatDiffusivitySymbol('Li+', 'origin')).toBe('\\i(D)\\-(Li\\+(+))');
+    expect(formatDiffusivitySymbol('Na+', 'plain')).toBe('D_Na');
+    expect(formatDiffusivitySymbol('Na+', 'ui')).toBe('D_Na⁺');
+    expect(formatDiffusivitySymbol('Na+', 'origin')).toBe('\\i(D)\\-(Na\\+(+))');
+    expect(formatDiffusivitySymbol('Zn2+', 'plain')).toBe('D_Zn');
+    expect(formatDiffusivitySymbol('Zn2+', 'ui')).toBe('D_Zn²⁺');
+    expect(formatDiffusivitySymbol('Zn2+', 'origin')).toBe('\\i(D)\\-(Zn\\+(2+))');
+    expect(formatDiffusivitySymbol('app', 'ui')).toBe('D_app');
+    expect(formatDiffusivitySymbol('app', 'origin')).toBe('\\i(D)\\-(app)');
+  });
+
+  it('halves equivalent thickness for double-sided coating while preserving singleFaceAreaCm2', () => {
+    const material = approvedMaterial();
+    const single = calculateEquivalentThickness(material, geometry, 1);
+    const double = calculateEquivalentThickness(material, geometry, 2);
+    expect(double.singleFaceAreaCm2).toBeCloseTo(single.singleFaceAreaCm2 as number, 15);
+    expect(double.activeMaterialEquivalentThicknessCm).toBeCloseTo(
+      (single.activeMaterialEquivalentThicknessCm as number) / 2,
+      15,
+    );
   });
 });

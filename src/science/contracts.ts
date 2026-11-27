@@ -1,3 +1,21 @@
+export type MobileIonSpeciesV1 = 'Li+' | 'Na+' | 'K+' | 'Zn2+' | 'Mg2+' | 'H+' | 'app';
+
+export type MaterialFamilyV1 =
+  | 'cfx_conversion'
+  | 'primary_conversion'
+  | 'layered_insertion'
+  | 'two_phase_insertion'
+  | 'staged_insertion'
+  | 'alloying_composite'
+  | 'disordered_carbon'
+  | 'solid_state_composite'
+  | 'multivalent_insertion'
+  | 'custom';
+
+export type ElectrodeRoleV1 = 'cathode' | 'anode' | 'unspecified';
+
+export type DiffusionGeometryModeV1 = 'planar_equivalent' | 'spherical_particle';
+
 export type CalculationState = 'computed' | 'not_computable' | 'not_requested';
 export type QcStatus = 'valid' | 'review' | 'rejected';
 export type QcReasonSeverityV1 = 'info' | 'review' | 'reject';
@@ -21,12 +39,13 @@ export type ScientificResultStateV1 = {
 };
 
 export type ModelAssessmentV1 = {
-  modelFamily: 'WEPPNER_HUGGINS_PLANAR';
+  modelFamily: 'WEPPNER_HUGGINS_PLANAR' | 'WEPPNER_HUGGINS_SPHERICAL';
   modelApplicability: 'supported' | 'limited' | 'unsupported';
   interpretationScope:
     | 'solid_state_chemical_diffusivity'
     | 'model_dependent_apparent_transport'
-    | 'comparative_index_only';
+    | 'comparative_index_only'
+    | 'full_cell_apparent_response';
 };
 
 /**
@@ -95,7 +114,7 @@ export type CanonicalRowV1 = CanonicalSourceV1 &
 
 export type MaterialPresetV1 = {
   materialPresetId: string;
-  materialFamily: 'cfx_conversion' | 'layered_insertion' | 'custom';
+  materialFamily: MaterialFamilyV1;
   displayName: string;
   molarMassGPerMol: number;
   densityGPerCm3: number | null;
@@ -107,6 +126,9 @@ export type MaterialPresetV1 = {
   theoreticalSpecificCapacityMahPerG: number | null;
   presetVersion: string;
   userOverridden: boolean;
+  mobileIon?: MobileIonSpeciesV1;
+  electrodeRole?: ElectrodeRoleV1;
+  twoPhaseDominant?: boolean;
 };
 
 export type GeometryInputV1 = {
@@ -180,6 +202,8 @@ export type RestDiagnosticsV1 = ScientificResultStateV1 & {
 export type RestEndSensitivityAuditV1 = {
   /** Actual formal tail duration: min(rest duration, max(60 s, 20% duration)). */
   restEndCurrentWindowS: number | null;
+  /** Actual sampled span across ticks inside the formal tail window (may exceed requested window on sparse-sampling fallback). */
+  restEndActualTailSpanS?: number | null;
   restEndCurrentWindowV: number | null;
   restEnd15minV: number | null;
   restEnd5minV: number | null;
@@ -290,6 +314,10 @@ export type GittAnalysisConfigV1 = {
   /** Optional advanced evidence; ordinary analysis leaves these unavailable. */
   activeMassStandardUncertaintyG?: number | null;
   electrodeDiameterStandardUncertaintyCm?: number | null;
+  diffusionGeometryMode?: DiffusionGeometryModeV1;
+  coatedSides?: 1 | 2;
+  particleRadiusUm?: number | null;
+  cellConfiguration?: 'half_cell' | 'three_electrode' | 'full_cell';
 };
 
 export type GittPulseInputV1 = {
@@ -328,7 +356,7 @@ export type GittResultV1 = ScientificResultStateV1 &
   ModelAssessmentV1 & {
     pulseId: string;
     metricKind: 'apparent_chemical_diffusivity' | 'wh_comparative_transport_index';
-    calculationMethod: 'wh_planar_manual_endpoint';
+    calculationMethod: 'wh_planar_manual_endpoint' | 'wh_spherical_manual_endpoint';
     metricValueCm2PerS: number | null;
     diagnosticCandidateMetricValueCm2PerS: number | null;
     /** Independent E-versus-sqrt(t) diagnostic using the fitted slope at tau. */
@@ -427,11 +455,26 @@ export type GittResultV1 = ScientificResultStateV1 &
     cfx10SlopeQcReasons: QcReasonV1[];
     /** Endpoint-only eligibility; CFx product protocol may further exclude it. */
     primaryComparisonEligibility: PrimaryComparisonEligibilityV1;
+    characteristicDiffusionLengthCm?: number | null;
+    diffusionGeometryMode?: DiffusionGeometryModeV1;
+    coatedSides?: 1 | 2;
+    particleRadiusUm?: number | null;
+    twoPhasePlateauSuspected?: boolean;
+    irDropV?: number | null;
+    polarizationOverpotentialV?: number | null;
+    apparentPulseResistanceOhm?: number | null;
   };
 
 export type DcrRequestedMetricV1 =
   | { kind: 'first_sample' }
-  | { kind: 'exact_time'; offsetTicks: bigint; offsetResolutionNs: bigint; label: string }
+  | {
+      kind: 'exact_time';
+      offsetTicks: bigint;
+      offsetResolutionNs: bigint;
+      label: string;
+      toleranceNs?: bigint;
+    }
+  | { kind: 'pulse_terminal'; label: string }
   | { kind: 'two_current_terminal'; label: string };
 
 export type DcrCalculationMethodV1 =
@@ -449,6 +492,7 @@ export type DcrAnalysisConfigV1 = {
   transitionTimeBasis: 'vendor_command_tick' | 'step_boundary_tick' | 'first_post_record';
   expectedPulseDurationS: number | null;
   calculationMethod?: DcrCalculationMethodV1;
+  allowChargeDifferential?: boolean;
 };
 
 export type DcrEventInputV1 = {
@@ -459,6 +503,13 @@ export type DcrEventInputV1 = {
   smallDischargeRows?: CanonicalRowV1[];
   largeDischargeRows?: CanonicalRowV1[];
   config: DcrAnalysisConfigV1;
+  pulsePolarity?: 'discharge' | 'charge';
+  ocvBaselineV?: number | null;
+  eventTimeS?: number | null;
+  socPrePulsePct?: number | null;
+  temperatureC?: number | null;
+  earlyCutoffTerminated?: boolean;
+  hppcPairId?: string | null;
   protocolRole: 'dcr_pulse' | 'conditioning' | 'unknown';
 };
 
@@ -498,6 +549,13 @@ export type DcrMetricResultV1 = ScientificResultStateV1 & {
   pulseCurrentCv: number | null;
   targetCurrentDeviationFraction: number | null;
   relativeResistanceUncertainty: number | null;
+  pulsePolarity?: 'discharge' | 'charge';
+  ocvBaselineV?: number | null;
+  eventTimeS?: number | null;
+  socPrePulsePct?: number | null;
+  temperatureC?: number | null;
+  earlyCutoffTerminated?: boolean;
+  hppcPairId?: string | null;
   qcFindings: QcFinding[];
 };
 

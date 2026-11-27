@@ -1,5 +1,4 @@
-import { normalizeLandCex } from '../adapters/land/cex';
-import { normalizeNewareNdax } from '../adapters/neware/normalize';
+import { normalizeAnyPulseFile } from '../adapters/normalizeAnyPulseFile';
 import type {
   NormalizeWorkerRequest,
   NormalizeWorkerResponse,
@@ -14,9 +13,7 @@ self.onmessage = async (event: MessageEvent<NormalizeWorkerRequest>) => {
   try {
     workerScope.postMessage({
       requestId,
-      canonical: await (fileName.toLowerCase().endsWith('.cex')
-        ? normalizeLandCex(bytes, fileName)
-        : normalizeNewareNdax(bytes, fileName)),
+      canonical: await normalizeAnyPulseFile(bytes, fileName),
       error: null,
     });
   } catch (error) {

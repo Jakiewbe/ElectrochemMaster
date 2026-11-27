@@ -1,11 +1,24 @@
 import type { CanonicalRowV1, DcrEventInputV1, GittPulseInputV1, MaterialPresetV1 } from '../../science/contracts';
 import { DCR_QC_POLICY_V1 } from '../../science/dcr/policy';
 import { GITT_QC_POLICY_V1 } from '../../science/gitt/policy';
-import { deriveAdapterMeasurementResolution, type NewareCanonicalDataset } from './normalize';
+import {
+  deriveAdapterMeasurementResolution,
+  resolveStepScopedLandCexCurrentEvidence,
+  type NewareCanonicalDataset,
+} from './normalize';
 import {
   assessNewareIndependentQualification,
   type NewareIndependentQualification,
 } from './qualification';
+
+export type DcrProtocolKindV1 =
+  | 'two_current_differential'
+  | 'single_pulse'
+  | 'hppc_bidirectional';
+
+export type NewareProfileClassificationOptions = {
+  protocolOverride?: 'auto' | 'gitt' | 'dcr' | 'hppc';
+};
 
 export type NewareProfileClassification = NewareIndependentQualification & {
   vendorProfileId:
@@ -15,9 +28,12 @@ export type NewareProfileClassification = NewareIndependentQualification & {
     | 'neware-bts8-gitt-adaptive-v1'
     | 'land-cex-dcr-v1'
     | 'land-cex-gitt-v1'
+    | 'pulse-dcr-single-v1'
+    | 'pulse-dcr-hppc-v1'
     | 'neware-unapproved';
   approvalState: 'provisional';
   analysisKind: 'dcr' | 'gitt' | 'unknown';
+  dcrProtocolKind?: DcrProtocolKindV1 | null;
 };
 
 /**
@@ -29,6 +45,10 @@ export type NewareGittPulseBuildOptionsV1 = {
   activeMassGOverride?: number | null;
   activeMassSourceId?: string | null;
 };
+
+const SHORT_PULSE_MAX_DURATION_S = 120;
+const HPPC_INTER_PULSE_REST_MAX_S = 600;
+const DURATION_EPSILON_S = 1e-6;
 
 function groupByStep(rows: CanonicalRowV1[]): CanonicalRowV1[][] {
   const groups: CanonicalRowV1[][] = [];
@@ -54,12 +74,71 @@ function median(values: number[]): number {
     : sorted[middle];
 }
 
-function newareTwoCurrentDcrPairs(steps: CanonicalRowV1[][]): Array<{
+function stepDurationSeconds(rows: readonly CanonicalRowV1[]): number | null {
+  if (rows.length < 2) return null;
+  const dt = rows[rows.length - 1].elapsedTimeS - rows[0].elapsedTimeS;
+  return Number.isFinite(dt) && dt > 0 ? dt : null;
+}
+
+function effectiveStepSpanSeconds(steps: CanonicalRowV1[][], index: number): number | null {
+  const step = steps[index];
+  const dt = stepDurationSeconds(step);
+  if (dt !== null) return dt;
+  if (step.length === 1 && index + 1 < steps.length) {
+    const nextSpan = steps[index + 1][0].elapsedTimeS - step[0].elapsedTimeS;
+    if (Number.isFinite(nextSpan) && nextSpan >= 0) return nextSpan;
+  }
+  return null;
+}
+
+function isShortPulseDuration(spanS: number | null): boolean {
+  return spanS !== null && spanS <= SHORT_PULSE_MAX_DURATION_S + DURATION_EPSILON_S;
+}
+
+function fileBaseName(dataset: NewareCanonicalDataset): string {
+  const sourceFileId = dataset.rows[0]?.sourceFileId ?? '';
+  return sourceFileId.split(/[\\/]/).pop() ?? sourceFileId;
+}
+
+function hasDatasetHint(dataset: NewareCanonicalDataset, pattern: RegExp): boolean {
+  return pattern.test(dataset.metadata.remark ?? '') || pattern.test(fileBaseName(dataset));
+}
+
+const HPPC_HINT_PATTERN = /(?:^|[^a-z])hppc(?:[^a-z]|$)/i;
+const DCIR_HINT_PATTERN = /(?:^|[^a-z])(?:dcir|dcr)(?:[^a-z]|$)/i;
+const GITT_HINT_PATTERN = /(?:^|[^a-z])gitt(?:[^a-z]|$)/i;
+
+type TwoCurrentPairingOptions = {
+  minCurrentRatio?: number;
+  allowLongInterveningRest?: boolean;
+};
+
+function isExplicitDcrContext(
+  dataset: NewareCanonicalDataset,
+  options: NewareProfileClassificationOptions = {},
+): boolean {
+  return (
+    dataset.metadata.remark === 'DCR' ||
+    hasDatasetHint(dataset, DCIR_HINT_PATTERN) ||
+    options.protocolOverride === 'dcr'
+  );
+}
+
+function newareTwoCurrentDcrPairs(
+  steps: CanonicalRowV1[][],
+  options: TwoCurrentPairingOptions = {},
+): Array<{
+  smallStepIndex: number;
+  largeStepIndex: number;
   smallDischargeRows: CanonicalRowV1[];
   largeDischargeRows: CanonicalRowV1[];
   restRows: CanonicalRowV1[];
 }> {
+  const minCurrentRatio = options.minCurrentRatio ?? 1.2;
+  const allowLongInterveningRest = options.allowLongInterveningRest ?? false;
   const pairs: Array<{
+    smallStepIndex: number;
+    largeStepIndex: number;
     smallDischargeRows: CanonicalRowV1[];
     largeDischargeRows: CanonicalRowV1[];
     restRows: CanonicalRowV1[];
@@ -75,24 +154,234 @@ function newareTwoCurrentDcrPairs(steps: CanonicalRowV1[][]): Array<{
     }
     const largeDischargeRows = steps[largeIndex];
     if (largeDischargeRows?.[0]?.canonicalStepType !== 'discharge') continue;
+    if (restRows.length > 0 && !allowLongInterveningRest) {
+      const smallDurationS = stepDurationSeconds(smallDischargeRows) ?? 0;
+      const restInternalSpanS = stepDurationSeconds(restRows) ?? 0;
+      const gapBetweenStagesS =
+        largeDischargeRows[0].elapsedTimeS - smallDischargeRows[smallDischargeRows.length - 1].elapsedTimeS;
+      const restGapS = Math.max(
+        restInternalSpanS,
+        Number.isFinite(gapBetweenStagesS) && gapBetweenStagesS >= 0 ? gapBetweenStagesS : 0,
+      );
+      if (restGapS >= Math.max(30, 0.9 * smallDurationS)) {
+        continue;
+      }
+    }
     const smallCurrentA = median(smallDischargeRows.map((row) => row.currentA));
     const largeCurrentA = median(largeDischargeRows.map((row) => row.currentA));
     if (
       Number.isFinite(smallCurrentA) &&
       Number.isFinite(largeCurrentA) &&
-      Math.abs(largeCurrentA) > Math.abs(smallCurrentA)
+      Math.abs(smallCurrentA) > 0 &&
+      Math.abs(largeCurrentA) / Math.abs(smallCurrentA) + 1e-9 >= minCurrentRatio
     ) {
-      pairs.push({ smallDischargeRows, largeDischargeRows, restRows });
+      pairs.push({
+        smallStepIndex: index,
+        largeStepIndex: largeIndex,
+        smallDischargeRows,
+        largeDischargeRows,
+        restRows,
+      });
       index = largeIndex;
     }
   }
   return pairs;
 }
 
-function stepDurationSeconds(rows: readonly CanonicalRowV1[]): number | null {
-  if (rows.length < 2) return null;
-  const dt = rows[rows.length - 1].elapsedTimeS - rows[0].elapsedTimeS;
-  return Number.isFinite(dt) && dt > 0 ? dt : null;
+type RestPulseCandidate = {
+  stepIdx: number;
+  preRestRows: CanonicalRowV1[];
+  pulseRows: CanonicalRowV1[];
+  durationS: number | null;
+  polarity: 'discharge' | 'charge';
+};
+
+function collectRestPulseCandidates(steps: CanonicalRowV1[][]): RestPulseCandidate[] {
+  const candidates: RestPulseCandidate[] = [];
+  for (let i = 1; i < steps.length; i += 1) {
+    const step = steps[i];
+    const stepType = step[0]?.canonicalStepType;
+    if (stepType !== 'discharge' && stepType !== 'charge') continue;
+    if (steps[i - 1][0]?.canonicalStepType !== 'rest') continue;
+
+    let firstRestIdx = i - 1;
+    while (firstRestIdx > 0 && steps[firstRestIdx - 1][0]?.canonicalStepType === 'rest') {
+      firstRestIdx -= 1;
+    }
+    const preRestRows: CanonicalRowV1[] = [];
+    for (let k = firstRestIdx; k < i; k += 1) {
+      preRestRows.push(...steps[k]);
+    }
+    candidates.push({
+      stepIdx: i,
+      preRestRows,
+      pulseRows: step,
+      durationS: effectiveStepSpanSeconds(steps, i),
+      polarity: stepType,
+    });
+  }
+  return candidates;
+}
+
+function contiguousRestSpanSeconds(
+  steps: CanonicalRowV1[][],
+  startStepIdx: number,
+  endStepIdxExclusive: number,
+): { allRest: boolean; durationS: number | null } {
+  if (startStepIdx >= endStepIdxExclusive) return { allRest: false, durationS: null };
+  const restRows: CanonicalRowV1[] = [];
+  for (let idx = startStepIdx; idx < endStepIdxExclusive; idx += 1) {
+    if (steps[idx][0]?.canonicalStepType !== 'rest') {
+      return { allRest: false, durationS: null };
+    }
+    restRows.push(...steps[idx]);
+  }
+  const internalSpan = stepDurationSeconds(restRows);
+  const prevEnd =
+    startStepIdx > 0
+      ? steps[startStepIdx - 1].at(-1)?.elapsedTimeS ?? restRows[0]?.elapsedTimeS
+      : restRows[0]?.elapsedTimeS;
+  const nextStart =
+    endStepIdxExclusive < steps.length
+      ? steps[endStepIdxExclusive][0]?.elapsedTimeS ?? restRows.at(-1)?.elapsedTimeS
+      : restRows.at(-1)?.elapsedTimeS;
+  const boundarySpan =
+    prevEnd !== undefined &&
+    nextStart !== undefined &&
+    Number.isFinite(prevEnd) &&
+    Number.isFinite(nextStart) &&
+    nextStart >= prevEnd
+      ? nextStart - prevEnd
+      : null;
+
+  const durationS =
+    internalSpan === null && boundarySpan === null
+      ? null
+      : Math.max(internalSpan ?? 0, boundarySpan ?? 0);
+  return { allRest: true, durationS };
+}
+
+function hasBidirectionalHppcSequence(steps: CanonicalRowV1[][]): boolean {
+  const candidates = collectRestPulseCandidates(steps);
+  for (let i = 0; i < candidates.length - 1; i += 1) {
+    const first = candidates[i];
+    const second = candidates[i + 1];
+    if (first.polarity === second.polarity) continue;
+    if (!isShortPulseDuration(first.durationS) || !isShortPulseDuration(second.durationS)) continue;
+    const midRest = contiguousRestSpanSeconds(steps, first.stepIdx + 1, second.stepIdx);
+    if (!midRest.allRest) continue;
+    if (midRest.durationS !== null && midRest.durationS > HPPC_INTER_PULSE_REST_MAX_S + DURATION_EPSILON_S) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function hasLongConditioningBetweenRests(
+  steps: CanonicalRowV1[][],
+  shortPulseRefS: number,
+): boolean {
+  const thresholdS = Math.max(SHORT_PULSE_MAX_DURATION_S, 3 * shortPulseRefS);
+  let i = 0;
+  while (i < steps.length) {
+    const stepType = steps[i][0]?.canonicalStepType;
+    if (stepType !== 'discharge' && stepType !== 'charge') {
+      i += 1;
+      continue;
+    }
+    const precededByRest = i > 0 && steps[i - 1][0]?.canonicalStepType === 'rest';
+    let end = i + 1;
+    while (
+      end < steps.length &&
+      (steps[end][0]?.canonicalStepType === 'discharge' || steps[end][0]?.canonicalStepType === 'charge')
+    ) {
+      end += 1;
+    }
+    const followedByRest = end < steps.length && steps[end][0]?.canonicalStepType === 'rest';
+    if (precededByRest && followedByRest) {
+      const startTime = steps[i][0].elapsedTimeS;
+      const lastSegment = steps[end - 1];
+      const endTime = lastSegment[lastSegment.length - 1].elapsedTimeS;
+      const span = endTime - startTime;
+      if (Number.isFinite(span) && span > thresholdS + DURATION_EPSILON_S) {
+        return true;
+      }
+    }
+    i = end;
+  }
+  return false;
+}
+
+function hasUnrelaxedLongCcStepInRows(steps: CanonicalRowV1[][]): boolean {
+  const candidates = collectRestPulseCandidates(steps);
+  const shortDurations = candidates
+    .map((candidate) => candidate.durationS)
+    .filter(
+      (dt): dt is number =>
+        dt !== null && dt > 0 && dt <= SHORT_PULSE_MAX_DURATION_S + DURATION_EPSILON_S,
+    );
+  if (shortDurations.length === 0) return false;
+  const shortRefS = median(shortDurations);
+  const longThresholdS = Math.max(SHORT_PULSE_MAX_DURATION_S, 3 * shortRefS);
+  for (let i = 0; i < steps.length; i += 1) {
+    const stepType = steps[i][0]?.canonicalStepType;
+    if (stepType !== 'discharge' && stepType !== 'charge') continue;
+    const durationS = stepDurationSeconds(steps[i]);
+    if (durationS === null || durationS <= longThresholdS + DURATION_EPSILON_S) continue;
+    const nextRows = steps[i + 1];
+    const nextRestS =
+      nextRows?.[0]?.canonicalStepType === 'rest' ? effectiveStepSpanSeconds(steps, i + 1) : 0;
+    if (nextRestS === null || nextRestS < durationS * 0.9) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isExplicitGittOnlyHint(dataset: NewareCanonicalDataset): boolean {
+  return (
+    hasDatasetHint(dataset, GITT_HINT_PATTERN) &&
+    !hasDatasetHint(dataset, HPPC_HINT_PATTERN) &&
+    !hasDatasetHint(dataset, DCIR_HINT_PATTERN)
+  );
+}
+
+function isSinglePulseDcirPattern(
+  dataset: NewareCanonicalDataset,
+  steps: CanonicalRowV1[][],
+  twoCurrentPairsCount: number,
+): boolean {
+  const candidates = collectRestPulseCandidates(steps);
+  const shortCandidates = candidates.filter((candidate) => isShortPulseDuration(candidate.durationS));
+  if (shortCandidates.length === 0) return false;
+
+  const shortDurations = shortCandidates
+    .map((candidate) => candidate.durationS)
+    .filter((dt): dt is number => dt !== null && dt > 0);
+  const shortRefS = shortDurations.length > 0 ? median(shortDurations) : 10;
+
+  if (hasLongConditioningBetweenRests(steps, shortRefS)) {
+    return true;
+  }
+  if (shortCandidates.length === 1 && candidates.length === 1 && twoCurrentPairsCount === 0) {
+    if (!hasDatasetHint(dataset, DCIR_HINT_PATTERN)) {
+      const candidate = shortCandidates[0];
+      const postRestRows = steps[candidate.stepIdx + 1];
+      if (postRestRows?.[0]?.canonicalStepType === 'rest') {
+        const postRestDt = effectiveStepSpanSeconds(steps, candidate.stepIdx + 1);
+        const pulseDurationS = candidate.durationS ?? 10;
+        if (postRestDt !== null && postRestDt >= Math.max(180, pulseDurationS * 5)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  if (hasDatasetHint(dataset, DCIR_HINT_PATTERN) && twoCurrentPairsCount === 0) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -102,7 +391,7 @@ function stepDurationSeconds(rows: readonly CanonicalRowV1[]): number | null {
 function detectAdaptiveGittProgramStepIds(dataset: NewareCanonicalDataset): Set<string> {
   const program = dataset.metadata.programSteps;
   const matched = new Set<string>();
-  const remarkIsGitt = typeof dataset.metadata.remark === 'string' && /gitt/i.test(dataset.metadata.remark);
+  const remarkIsGitt = hasDatasetHint(dataset, GITT_HINT_PATTERN);
   if (program.length < 2) return matched;
 
   const isCcStep = (s: (typeof program)[number]) =>
@@ -142,6 +431,21 @@ function detectAdaptiveGittProgramStepIds(dataset: NewareCanonicalDataset): Set<
           continue; // Multi-rate DCR loop, not GITT
         }
       }
+      if (!remarkIsGitt) {
+        const hasUnrelaxedLongCcStep = loopSteps.some((s, idx) => {
+          if (s.stepTypeCode !== 1 && s.stepTypeCode !== 2) return false;
+          if (s.durationMs == null || s.durationMs <= (pulseStep.durationMs as number) * 3) return false;
+          const nextInLoop = loopSteps[idx + 1];
+          const nextIsLongRest =
+            nextInLoop?.stepTypeCode === 4 &&
+            nextInLoop.durationMs != null &&
+            nextInLoop.durationMs >= s.durationMs;
+          return !nextIsLongRest;
+        });
+        if (hasUnrelaxedLongCcStep) {
+          continue; // HPPC SOC-conditioning loop, not GITT
+        }
+      }
     }
 
     matched.add(String(pulseStep.stepId));
@@ -150,14 +454,17 @@ function detectAdaptiveGittProgramStepIds(dataset: NewareCanonicalDataset): Set<
 }
 
 /**
- * Fallback GITT detector when vendor programSteps are unavailable: looks for >= 2
+ * Fallback GITT detector when vendor programSteps are unavailable: looks for
  * Rest -> (Charge | Discharge) -> Rest triplets whose rest duration >= pulse duration
- * without genuine multi-rate DCR current jumps.
+ * (>= 2 triplets, >= 1 long pulse > 120 s, or >= 1 triplet with explicit GITT hint).
  */
-function detectAdaptiveGittRowStepIds(dataset: NewareCanonicalDataset): Set<string> {
+function detectAdaptiveGittRowAnalysisStepIds(dataset: NewareCanonicalDataset): Set<string> {
   const steps = groupByStep(dataset.rows);
   const matched = new Set<string>();
+  const explicitGittHint = hasDatasetHint(dataset, GITT_HINT_PATTERN);
   let tripletCount = 0;
+  let longPulseCount = 0;
+  let longPostRestCount = 0;
   for (let i = 1; i < steps.length - 1; i += 1) {
     const pre = steps[i - 1];
     const pulse = steps[i];
@@ -170,91 +477,292 @@ function detectAdaptiveGittRowStepIds(dataset: NewareCanonicalDataset): Set<stri
       continue;
     }
     const pulseDt = stepDurationSeconds(pulse);
-    const postDt = stepDurationSeconds(post);
-    if (pulseDt !== null && postDt !== null && postDt < pulseDt * 0.9) {
+    const postDt = effectiveStepSpanSeconds(steps, i + 1);
+    if (!explicitGittHint && pulseDt !== null && postDt !== null && postDt < pulseDt * 0.9) {
       continue;
     }
     tripletCount += 1;
-    matched.add(pulse[0]?.vendorStepId ?? '*');
+    if (pulseDt !== null && pulseDt > SHORT_PULSE_MAX_DURATION_S + DURATION_EPSILON_S) {
+      longPulseCount += 1;
+    }
+    if (pulseDt !== null && postDt !== null && postDt >= Math.max(180, pulseDt * 5)) {
+      longPostRestCount += 1;
+    }
+    matched.add(pulse[0].analysisStepId);
   }
-  return tripletCount >= 2 ? matched : new Set<string>();
+  if (tripletCount >= 2 || longPulseCount >= 1 || longPostRestCount >= 1 || (explicitGittHint && tripletCount >= 1)) {
+    return matched;
+  }
+  return new Set<string>();
 }
 
-export function classifyNewareProfile(dataset: NewareCanonicalDataset): NewareProfileClassification {
-  const program = dataset.metadata.programSteps;
-  const independentQualification = assessNewareIndependentQualification(dataset.sourceFileHash);
-  if (dataset.metadata.parserProfileId === 'land-cex-binary-v1') {
-    if (dataset.metadata.remark === 'DCR') {
-      return {
-        vendorProfileId: 'land-cex-dcr-v1',
-        approvalState: 'provisional',
-        analysisKind: 'dcr',
-        ...independentQualification,
-      };
-    }
-    if (dataset.metadata.remark === 'GITT') {
-      return {
-        vendorProfileId: 'land-cex-gitt-v1',
-        approvalState: 'provisional',
-        analysisKind: 'gitt',
-        ...independentQualification,
-      };
-    }
-    const steps = groupByStep(dataset.rows);
-    if (newareTwoCurrentDcrPairs(steps).length > 0) {
-      return {
-        vendorProfileId: 'land-cex-dcr-v1',
-        approvalState: 'provisional',
-        analysisKind: 'dcr',
-        ...independentQualification,
-      };
-    }
-    const hasGittShape = steps.some(
-      (step, index) =>
-        step[0]?.canonicalStepType !== 'rest' &&
-        steps[index - 1]?.[0]?.canonicalStepType === 'rest' &&
-        steps[index + 1]?.[0]?.canonicalStepType === 'rest',
-    );
-    if (hasGittShape) {
-      return {
-        vendorProfileId: 'land-cex-gitt-v1',
-        approvalState: 'provisional',
-        analysisKind: 'gitt',
-        ...independentQualification,
-      };
-    }
-  }
-  const gittPulse = program.find(
-    (step) => step.stepId === 2 && step.stepTypeCode === 2 && step.durationMs === 1_200_000,
-  );
-  const gittRest = program.find(
-    (step) => step.stepId === 3 && step.stepTypeCode === 4 && step.durationMs === 14_400_000,
-  );
-  if (gittPulse && gittRest) {
+function classifyLandCexAuto(
+  dataset: NewareCanonicalDataset,
+  steps: CanonicalRowV1[][],
+  independentQualification: NewareIndependentQualification,
+): NewareProfileClassification | null {
+  if (dataset.metadata.parserProfileId !== 'land-cex-binary-v1') return null;
+
+  const explicitDcr = isExplicitDcrContext(dataset);
+  const twoCurrentPairs = newareTwoCurrentDcrPairs(steps, {
+    minCurrentRatio: explicitDcr ? 1.05 : 1.15,
+    allowLongInterveningRest: explicitDcr,
+  });
+  if (dataset.metadata.remark === 'DCR') {
+    const dcrProtocolKind: DcrProtocolKindV1 =
+      twoCurrentPairs.length > 0
+        ? 'two_current_differential'
+        : hasBidirectionalHppcSequence(steps)
+          ? 'hppc_bidirectional'
+          : isSinglePulseDcirPattern(dataset, steps, 0)
+            ? 'single_pulse'
+            : 'two_current_differential';
     return {
-      vendorProfileId: 'neware-bts8-gitt-1200s-v1',
+      vendorProfileId: 'land-cex-dcr-v1',
       approvalState: 'provisional',
-      analysisKind: 'gitt',
+      analysisKind: 'dcr',
+      dcrProtocolKind,
       ...independentQualification,
     };
   }
-  if (detectAdaptiveGittProgramStepIds(dataset).size > 0) {
+  if (dataset.metadata.remark === 'GITT') {
+    return {
+      vendorProfileId: 'land-cex-gitt-v1',
+      approvalState: 'provisional',
+      analysisKind: 'gitt',
+      dcrProtocolKind: null,
+      ...independentQualification,
+    };
+  }
+  const explicitGittOnlyHint = isExplicitGittOnlyHint(dataset);
+  if (!explicitGittOnlyHint && hasBidirectionalHppcSequence(steps)) {
+    return {
+      vendorProfileId: 'land-cex-dcr-v1',
+      approvalState: 'provisional',
+      analysisKind: 'dcr',
+      dcrProtocolKind: 'hppc_bidirectional',
+      ...independentQualification,
+    };
+  }
+  if (!explicitGittOnlyHint && isSinglePulseDcirPattern(dataset, steps, twoCurrentPairs.length)) {
+    return {
+      vendorProfileId: 'land-cex-dcr-v1',
+      approvalState: 'provisional',
+      analysisKind: 'dcr',
+      dcrProtocolKind: 'single_pulse',
+      ...independentQualification,
+    };
+  }
+  if (twoCurrentPairs.length > 0) {
+    return {
+      vendorProfileId: 'land-cex-dcr-v1',
+      approvalState: 'provisional',
+      analysisKind: 'dcr',
+      dcrProtocolKind: 'two_current_differential',
+      ...independentQualification,
+    };
+  }
+  const hasGittShape = steps.some(
+    (step, index) =>
+      step[0]?.canonicalStepType !== 'rest' &&
+      steps[index - 1]?.[0]?.canonicalStepType === 'rest' &&
+      steps[index + 1]?.[0]?.canonicalStepType === 'rest',
+  );
+  if (hasGittShape) {
+    return {
+      vendorProfileId: 'land-cex-gitt-v1',
+      approvalState: 'provisional',
+      analysisKind: 'gitt',
+      dcrProtocolKind: null,
+      ...independentQualification,
+    };
+  }
+  return null;
+}
+
+export function classifyNewareProfile(
+  dataset: NewareCanonicalDataset,
+  options: NewareProfileClassificationOptions = {},
+): NewareProfileClassification {
+  const program = dataset.metadata.programSteps;
+  const independentQualification = assessNewareIndependentQualification(dataset.sourceFileHash);
+  const steps = groupByStep(dataset.rows);
+  const override = options.protocolOverride ?? 'auto';
+
+  // 1. Preserve explicit LAND CEX and Neware CFx 1200s matches in auto mode
+  if (override === 'auto') {
+    const landResult = classifyLandCexAuto(dataset, steps, independentQualification);
+    if (landResult) return landResult;
+
+    const gittPulse = program.find(
+      (step) => step.stepId === 2 && step.stepTypeCode === 2 && step.durationMs === 1_200_000,
+    );
+    const gittRest = program.find(
+      (step) => step.stepId === 3 && step.stepTypeCode === 4 && step.durationMs === 14_400_000,
+    );
+    if (gittPulse && gittRest) {
+      return {
+        vendorProfileId: 'neware-bts8-gitt-1200s-v1',
+        approvalState: 'provisional',
+        analysisKind: 'gitt',
+        dcrProtocolKind: null,
+        ...independentQualification,
+      };
+    }
+  }
+
+  // 2. User explicit protocol override
+  if (override === 'hppc') {
+    return {
+      vendorProfileId: 'pulse-dcr-hppc-v1',
+      approvalState: 'provisional',
+      analysisKind: 'dcr',
+      dcrProtocolKind: 'hppc_bidirectional',
+      ...independentQualification,
+    };
+  }
+  if (override === 'dcr') {
+    const explicitDcr = isExplicitDcrContext(dataset, options);
+    const twoCurrentPairs = newareTwoCurrentDcrPairs(steps, {
+      minCurrentRatio: explicitDcr ? 1.05 : 1.2,
+      allowLongInterveningRest: explicitDcr,
+    });
+    if (dataset.metadata.parserProfileId === 'land-cex-binary-v1') {
+      return {
+        vendorProfileId: 'land-cex-dcr-v1',
+        approvalState: 'provisional',
+        analysisKind: 'dcr',
+        dcrProtocolKind: twoCurrentPairs.length > 0
+          ? 'two_current_differential'
+          : hasBidirectionalHppcSequence(steps)
+            ? 'hppc_bidirectional'
+            : 'single_pulse',
+        ...independentQualification,
+      };
+    }
+    if (twoCurrentPairs.length > 0) {
+      return {
+        vendorProfileId: 'neware-bts8-dcr-two-current-terminal-v1',
+        approvalState: 'provisional',
+        analysisKind: 'dcr',
+        dcrProtocolKind: 'two_current_differential',
+        ...independentQualification,
+      };
+    }
+    if (hasBidirectionalHppcSequence(steps)) {
+      return {
+        vendorProfileId: 'pulse-dcr-hppc-v1',
+        approvalState: 'provisional',
+        analysisKind: 'dcr',
+        dcrProtocolKind: 'hppc_bidirectional',
+        ...independentQualification,
+      };
+    }
+    return {
+      vendorProfileId: 'pulse-dcr-single-v1',
+      approvalState: 'provisional',
+      analysisKind: 'dcr',
+      dcrProtocolKind: 'single_pulse',
+      ...independentQualification,
+    };
+  }
+  if (override === 'gitt') {
+    const gittPulse = program.find(
+      (step) => step.stepId === 2 && step.stepTypeCode === 2 && step.durationMs === 1_200_000,
+    );
+    const gittRest = program.find(
+      (step) => step.stepId === 3 && step.stepTypeCode === 4 && step.durationMs === 14_400_000,
+    );
+    return {
+      vendorProfileId: dataset.metadata.parserProfileId === 'land-cex-binary-v1'
+        ? 'land-cex-gitt-v1'
+        : gittPulse && gittRest
+          ? 'neware-bts8-gitt-1200s-v1'
+          : 'neware-bts8-gitt-adaptive-v1',
+      approvalState: 'provisional',
+      analysisKind: 'gitt',
+      dcrProtocolKind: null,
+      ...independentQualification,
+    };
+  }
+
+  const explicitGittOnlyHint = isExplicitGittOnlyHint(dataset);
+
+  // 3. Explicit HPPC hint takes priority; otherwise check adaptive GITT programSteps before HPPC heuristic
+  if (hasDatasetHint(dataset, HPPC_HINT_PATTERN)) {
+    return {
+      vendorProfileId: 'pulse-dcr-hppc-v1',
+      approvalState: 'provisional',
+      analysisKind: 'dcr',
+      dcrProtocolKind: 'hppc_bidirectional',
+      ...independentQualification,
+    };
+  }
+
+  if (
+    !hasDatasetHint(dataset, DCIR_HINT_PATTERN) &&
+    !hasDatasetHint(dataset, HPPC_HINT_PATTERN) &&
+    (hasDatasetHint(dataset, GITT_HINT_PATTERN) || !hasUnrelaxedLongCcStepInRows(steps)) &&
+    detectAdaptiveGittProgramStepIds(dataset).size > 0
+  ) {
     return {
       vendorProfileId: 'neware-bts8-gitt-adaptive-v1',
       approvalState: 'provisional',
       analysisKind: 'gitt',
+      dcrProtocolKind: null,
       ...independentQualification,
     };
   }
-  const twoCurrentPairs = newareTwoCurrentDcrPairs(groupByStep(dataset.rows));
+
+  if (!explicitGittOnlyHint && hasBidirectionalHppcSequence(steps)) {
+    return {
+      vendorProfileId: 'pulse-dcr-hppc-v1',
+      approvalState: 'provisional',
+      analysisKind: 'dcr',
+      dcrProtocolKind: 'hppc_bidirectional',
+      ...independentQualification,
+    };
+  }
+
+  const explicitDcr = isExplicitDcrContext(dataset, options);
+  const twoCurrentPairs = newareTwoCurrentDcrPairs(steps, {
+    minCurrentRatio: explicitDcr ? 1.05 : 1.2,
+    allowLongInterveningRest: explicitDcr,
+  });
+
+  // 4. Single-pulse DCIR (short pulse <= 120s with CC conditioning, single short pulse, or dcir/dcr hint without two-current pairing)
+  if (!explicitGittOnlyHint && isSinglePulseDcirPattern(dataset, steps, twoCurrentPairs.length)) {
+    return {
+      vendorProfileId: 'pulse-dcr-single-v1',
+      approvalState: 'provisional',
+      analysisKind: 'dcr',
+      dcrProtocolKind: 'single_pulse',
+      ...independentQualification,
+    };
+  }
+
+  // 5. Two-current differential DCR
   if (twoCurrentPairs.length > 0) {
     return {
       vendorProfileId: 'neware-bts8-dcr-two-current-terminal-v1',
       approvalState: 'provisional',
       analysisKind: 'dcr',
-      ...assessNewareIndependentQualification(dataset.sourceFileHash),
+      dcrProtocolKind: 'two_current_differential',
+      ...independentQualification,
     };
   }
+
+  // 6. Adaptive GITT (programSteps or row-based fallback)
+  if (detectAdaptiveGittProgramStepIds(dataset).size > 0 || detectAdaptiveGittRowAnalysisStepIds(dataset).size > 0) {
+    return {
+      vendorProfileId: 'neware-bts8-gitt-adaptive-v1',
+      approvalState: 'provisional',
+      analysisKind: 'gitt',
+      dcrProtocolKind: null,
+      ...independentQualification,
+    };
+  }
+
   const dcrPulse = program.find(
     (step) => step.stepId === 4 && step.stepTypeCode === 2 && step.durationMs === 30_000,
   );
@@ -262,53 +770,300 @@ export function classifyNewareProfile(dataset: NewareCanonicalDataset): NewarePr
     return {
       vendorProfileId: 'neware-bts8-dcr-30s-v1',
       approvalState: 'provisional',
-      // Keep the recognized DCR recipe available for scheduling and cache
-      // identity. Event construction below still requires a real two-current
-      // row pair before producing a scientific result.
       analysisKind: 'dcr',
+      dcrProtocolKind: 'two_current_differential',
       ...independentQualification,
     };
   }
-  if (detectAdaptiveGittRowStepIds(dataset).size > 0) {
-    return {
-      vendorProfileId: 'neware-bts8-gitt-adaptive-v1',
-      approvalState: 'provisional',
-      analysisKind: 'gitt',
-      ...independentQualification,
-    };
-  }
+
   return {
     vendorProfileId: 'neware-unapproved',
     approvalState: 'provisional',
     analysisKind: 'unknown',
+    dcrProtocolKind: null,
     ...independentQualification,
   };
 }
 
-export function buildNewareDcrEvents(dataset: NewareCanonicalDataset): DcrEventInputV1[] {
-  if (classifyNewareProfile(dataset).analysisKind !== 'dcr') return [];
+function selectSingleOrHppcPulses(
+  steps: CanonicalRowV1[][],
+  dcrProtocolKind: DcrProtocolKindV1,
+): RestPulseCandidate[] {
+  const candidates = collectRestPulseCandidates(steps);
+  if (candidates.length === 0) return [];
+
+  const shortCandidates = candidates.filter((candidate) => isShortPulseDuration(candidate.durationS));
+  if (shortCandidates.length === 0) {
+    return candidates;
+  }
+
+  const shortDurations = shortCandidates
+    .map((candidate) => candidate.durationS)
+    .filter((dt): dt is number => dt !== null && dt > 0);
+  const shortRefS = shortDurations.length > 0 ? median(shortDurations) : 10;
+  const longConditioningThresholdS = Math.max(SHORT_PULSE_MAX_DURATION_S, 3 * shortRefS);
+
+  return candidates.filter((candidate) => {
+    if (isShortPulseDuration(candidate.durationS)) return true;
+    if (dcrProtocolKind === 'hppc_bidirectional') return false;
+    return candidate.durationS === null || candidate.durationS <= longConditioningThresholdS + DURATION_EPSILON_S;
+  });
+}
+
+function buildHppcPairIdMap(
+  sourceFileHash: string,
+  steps: CanonicalRowV1[][],
+  selected: readonly RestPulseCandidate[],
+): Map<number, string> {
+  const map = new Map<number, string>();
+  let pairOrdinal = 0;
+  for (let i = 0; i < selected.length - 1; i += 1) {
+    const first = selected[i];
+    const second = selected[i + 1];
+    if (first.polarity === second.polarity) continue;
+    const midRest = contiguousRestSpanSeconds(steps, first.stepIdx + 1, second.stepIdx);
+    if (!midRest.allRest) continue;
+    if (midRest.durationS !== null && midRest.durationS > HPPC_INTER_PULSE_REST_MAX_S + DURATION_EPSILON_S) {
+      continue;
+    }
+    const pairId = `${sourceFileHash}:hppc-pair:${pairOrdinal}`;
+    map.set(first.stepIdx, pairId);
+    map.set(second.stepIdx, pairId);
+    pairOrdinal += 1;
+    i += 1;
+  }
+  return map;
+}
+
+function resolvePulseTemperatureC(
+  pulseRows: readonly CanonicalRowV1[],
+  preRestRows: readonly CanonicalRowV1[],
+): number | null {
+  const temps = pulseRows
+    .map((row) => row.temperatureC)
+    .filter((t): t is number => t !== null && Number.isFinite(t));
+  if (temps.length > 0) return median(temps);
+  const preTemp = preRestRows.at(-1)?.temperatureC ?? null;
+  return preTemp !== null && Number.isFinite(preTemp) ? preTemp : null;
+}
+
+function resolveEarlyCutoffTerminated(
+  dataset: NewareCanonicalDataset,
+  candidate: RestPulseCandidate,
+): { expectedPulseDurationS: number | null; earlyCutoffTerminated: boolean } {
+  const vendorStepIdNum = candidate.pulseRows[0]?.vendorStepId
+    ? Number(candidate.pulseRows[0].vendorStepId)
+    : Number.NaN;
+  const programStep = Number.isInteger(vendorStepIdNum)
+    ? dataset.metadata.programSteps.find((s) => s.stepId === vendorStepIdNum)
+    : undefined;
+  const expectedPulseDurationS =
+    programStep?.durationMs != null && programStep.durationMs > 0
+      ? programStep.durationMs / 1000
+      : null;
+
+  if (expectedPulseDurationS === null || candidate.durationS === null) {
+    return { expectedPulseDurationS, earlyCutoffTerminated: false };
+  }
+  if (candidate.durationS >= expectedPulseDurationS - DURATION_EPSILON_S) {
+    return { expectedPulseDurationS, earlyCutoffTerminated: false };
+  }
+  if (programStep?.stopVoltageV != null) {
+    const endVoltageV = candidate.pulseRows.at(-1)?.voltageV;
+    if (endVoltageV !== undefined && Number.isFinite(endVoltageV)) {
+      const hitStop =
+        candidate.polarity === 'discharge'
+          ? endVoltageV <= programStep.stopVoltageV + 0.01
+          : endVoltageV >= programStep.stopVoltageV - 0.01;
+      if (hitStop) {
+        return { expectedPulseDurationS, earlyCutoffTerminated: true };
+      }
+    }
+    return {
+      expectedPulseDurationS,
+      earlyCutoffTerminated: candidate.durationS < expectedPulseDurationS - 0.5,
+    };
+  }
+  return {
+    expectedPulseDurationS,
+    earlyCutoffTerminated: candidate.durationS < expectedPulseDurationS - 0.5,
+  };
+}
+
+export function buildNewareDcrEvents(
+  dataset: NewareCanonicalDataset,
+  options: NewareProfileClassificationOptions = {},
+): DcrEventInputV1[] {
+  const classification = classifyNewareProfile(dataset, options);
+  if (classification.analysisKind !== 'dcr') return [];
   const steps = groupByStep(dataset.rows);
   const measurementResolution = deriveAdapterMeasurementResolution(dataset.metadata);
-  return newareTwoCurrentDcrPairs(steps).map(({ smallDischargeRows, largeDischargeRows, restRows }) => ({
-    eventId: `${dataset.sourceFileHash}:dcr:${largeDischargeRows[0].analysisStepId}`,
-    preRestRows: restRows,
-    pulseRows: largeDischargeRows,
-    smallDischargeRows,
-    largeDischargeRows,
-    protocolRole: 'dcr_pulse',
-    config: {
-      qcPolicyId: DCR_QC_POLICY_V1.id,
-      currentResolutionA: measurementResolution.currentA.value,
-      voltageResolutionV: measurementResolution.voltageV.value,
-      currentResolutionEvidence: measurementResolution.currentA,
-      voltageResolutionEvidence: measurementResolution.voltageV,
-      requestedMetrics: [{ kind: 'two_current_terminal', label: 'DCR_terminal' }],
-      transitionLatencyKnown: true,
-      transitionTimeBasis: 'step_boundary_tick',
-      expectedPulseDurationS: null,
-      calculationMethod: 'two_current_terminal_v1',
-    },
-  }));
+
+  const isHppcOrSinglePulse =
+    classification.dcrProtocolKind === 'single_pulse' ||
+    classification.dcrProtocolKind === 'hppc_bidirectional' ||
+    options.protocolOverride === 'hppc';
+
+  if (!isHppcOrSinglePulse) {
+    const explicitDcr = isExplicitDcrContext(dataset, options);
+    return newareTwoCurrentDcrPairs(steps, {
+      minCurrentRatio: explicitDcr ? 1.05 : dataset.metadata.parserProfileId === 'land-cex-binary-v1' ? 1.15 : 1.2,
+      allowLongInterveningRest: explicitDcr,
+    }).map(
+      ({ smallStepIndex, largeStepIndex, smallDischargeRows, largeDischargeRows, restRows }) => {
+        const scopedCurrentEvidence =
+          resolveStepScopedLandCexCurrentEvidence(dataset, [
+            smallDischargeRows[0]?.analysisStepId,
+            largeDischargeRows[0]?.analysisStepId,
+          ]) ?? measurementResolution.currentA;
+        const prevSmallRow = smallStepIndex > 0 ? steps[smallStepIndex - 1]?.at(-1) ?? null : null;
+        const prevLargeRow = largeStepIndex > 0 ? steps[largeStepIndex - 1]?.at(-1) ?? null : null;
+        const smallFirstRow = smallDischargeRows[0];
+        const largeFirstRow = largeDischargeRows[0];
+        const hasLegacyLandCexGap =
+          (smallFirstRow?.sourceStream === 'land:cex:binary' &&
+            prevSmallRow !== null &&
+            smallFirstRow.elapsedTimeTicks * smallFirstRow.timeResolutionNs >
+              prevSmallRow.elapsedTimeTicks * prevSmallRow.timeResolutionNs) ||
+          (largeFirstRow?.sourceStream === 'land:cex:binary' &&
+            prevLargeRow !== null &&
+            largeFirstRow.elapsedTimeTicks * largeFirstRow.timeResolutionNs >
+              prevLargeRow.elapsedTimeTicks * prevLargeRow.timeResolutionNs);
+        const hasStepBoundaryEvidence =
+          !hasLegacyLandCexGap &&
+          largeDischargeRows.length > 0 &&
+          largeDischargeRows.every((r) => r.stepElapsedTimeTicks !== null) &&
+          smallDischargeRows.length > 0 &&
+          smallDischargeRows.every((r) => r.stepElapsedTimeTicks !== null);
+        return {
+          eventId: `${dataset.sourceFileHash}:dcr:${largeDischargeRows[0].analysisStepId}`,
+          preRestRows: restRows,
+          pulseRows: largeDischargeRows,
+          smallDischargeRows,
+          largeDischargeRows,
+          protocolRole: 'dcr_pulse',
+          config: {
+            qcPolicyId: DCR_QC_POLICY_V1.id,
+            currentResolutionA: scopedCurrentEvidence.value,
+            voltageResolutionV: measurementResolution.voltageV.value,
+            currentResolutionEvidence: scopedCurrentEvidence,
+            voltageResolutionEvidence: measurementResolution.voltageV,
+            requestedMetrics: [{ kind: 'two_current_terminal', label: 'DCR_terminal' }],
+            transitionLatencyKnown: hasStepBoundaryEvidence,
+            transitionTimeBasis: hasStepBoundaryEvidence ? 'step_boundary_tick' : 'first_post_record',
+            expectedPulseDurationS: null,
+            calculationMethod: 'two_current_terminal_v1',
+          },
+        };
+      },
+    );
+  }
+
+  const effectiveKind: DcrProtocolKindV1 =
+    options.protocolOverride === 'hppc'
+      ? 'hppc_bidirectional'
+      : classification.dcrProtocolKind ?? 'single_pulse';
+  const selectedPulses = selectSingleOrHppcPulses(steps, effectiveKind);
+  const hppcPairIds =
+    effectiveKind === 'hppc_bidirectional'
+      ? buildHppcPairIdMap(dataset.sourceFileHash, steps, selectedPulses)
+      : new Map<number, string>();
+
+  return selectedPulses.map((candidate) => {
+    const { expectedPulseDurationS, earlyCutoffTerminated } = resolveEarlyCutoffTerminated(dataset, candidate);
+    const ocvBaselineV = candidate.preRestRows.at(-1)?.voltageV ?? null;
+    const eventTimeS = candidate.pulseRows[0]?.elapsedTimeS ?? null;
+    const temperatureC = resolvePulseTemperatureC(candidate.pulseRows, candidate.preRestRows);
+    const legacyLandCexGap =
+      candidate.pulseRows[0]?.sourceStream === 'land:cex:binary' &&
+      candidate.preRestRows.length > 0 &&
+      (() => {
+        const firstPulse = candidate.pulseRows[0];
+        const lastPreRest = candidate.preRestRows[candidate.preRestRows.length - 1];
+        return (
+          firstPulse.elapsedTimeTicks * firstPulse.timeResolutionNs >
+          lastPreRest.elapsedTimeTicks * lastPreRest.timeResolutionNs
+        );
+      })();
+    const hasStepBoundaryEvidence =
+      !legacyLandCexGap &&
+      candidate.pulseRows.length > 0 &&
+      candidate.pulseRows.every((r) => r.stepElapsedTimeTicks !== null);
+
+    const scopedCurrentEvidence =
+      resolveStepScopedLandCexCurrentEvidence(dataset, [candidate.pulseRows[0]?.analysisStepId]) ??
+      measurementResolution.currentA;
+
+    return {
+      eventId: `${dataset.sourceFileHash}:dcr:${candidate.pulseRows[0].analysisStepId}`,
+      preRestRows: candidate.preRestRows,
+      pulseRows: candidate.pulseRows,
+      protocolRole: 'dcr_pulse',
+      pulsePolarity: candidate.polarity,
+      ocvBaselineV,
+      eventTimeS,
+      temperatureC,
+      earlyCutoffTerminated,
+      hppcPairId: hppcPairIds.get(candidate.stepIdx) ?? null,
+      config: {
+        qcPolicyId: DCR_QC_POLICY_V1.id,
+        currentResolutionA: scopedCurrentEvidence.value,
+        voltageResolutionV: measurementResolution.voltageV.value,
+        currentResolutionEvidence: scopedCurrentEvidence,
+        voltageResolutionEvidence: measurementResolution.voltageV,
+        requestedMetrics: [
+          { kind: 'first_sample' },
+          {
+            kind: 'exact_time',
+            offsetTicks: 1n,
+            offsetResolutionNs: 1_000_000_000n,
+            toleranceNs: 250_000_000n,
+            label: 'DCR_1s',
+          },
+          {
+            kind: 'exact_time',
+            offsetTicks: 2n,
+            offsetResolutionNs: 1_000_000_000n,
+            toleranceNs: 250_000_000n,
+            label: 'DCR_2s',
+          },
+          {
+            kind: 'exact_time',
+            offsetTicks: 5n,
+            offsetResolutionNs: 1_000_000_000n,
+            toleranceNs: 250_000_000n,
+            label: 'DCR_5s',
+          },
+          {
+            kind: 'exact_time',
+            offsetTicks: 10n,
+            offsetResolutionNs: 1_000_000_000n,
+            toleranceNs: 250_000_000n,
+            label: 'DCR_10s',
+          },
+          {
+            kind: 'exact_time',
+            offsetTicks: 18n,
+            offsetResolutionNs: 1_000_000_000n,
+            toleranceNs: 250_000_000n,
+            label: 'DCR_18s',
+          },
+          {
+            kind: 'exact_time',
+            offsetTicks: 30n,
+            offsetResolutionNs: 1_000_000_000n,
+            toleranceNs: 250_000_000n,
+            label: 'DCR_30s',
+          },
+          { kind: 'pulse_terminal', label: 'DCR_pulse_end' },
+        ],
+        transitionLatencyKnown: hasStepBoundaryEvidence,
+        transitionTimeBasis: hasStepBoundaryEvidence ? 'step_boundary_tick' : 'first_post_record',
+        expectedPulseDurationS,
+        calculationMethod: 'rest_to_pulse_exact_tick_v1',
+      },
+    };
+  });
 }
 
 export function buildNewareGittPulses(
@@ -335,14 +1090,15 @@ export function buildNewareGittPulses(
       : 'neware_metadata';
 
   const isLegacy1200s = classification.vendorProfileId === 'neware-bts8-gitt-1200s-v1';
-  let allowedStepIds: Set<string> | null = null;
+  let allowedVendorStepIds: Set<string> | null = null;
+  let allowedAnalysisStepIds: Set<string> | null = null;
   if (!isLegacy1200s && classification.vendorProfileId === 'neware-bts8-gitt-adaptive-v1') {
     const programIds = detectAdaptiveGittProgramStepIds(dataset);
     if (programIds.size > 0) {
-      allowedStepIds = programIds;
+      allowedVendorStepIds = programIds;
     } else {
-      const rowIds = detectAdaptiveGittRowStepIds(dataset);
-      if (rowIds.size > 0 && !rowIds.has('*')) allowedStepIds = rowIds;
+      const rowAnalysisIds = detectAdaptiveGittRowAnalysisStepIds(dataset);
+      if (rowAnalysisIds.size > 0) allowedAnalysisStepIds = rowAnalysisIds;
     }
   }
 
@@ -363,11 +1119,16 @@ export function buildNewareGittPulses(
       if (pulseStepType !== 'discharge' && pulseStepType !== 'charge') {
         continue;
       }
-      if (allowedStepIds !== null) {
+      if (allowedVendorStepIds !== null) {
         const sid = pulseRows[0]?.vendorStepId;
-        if (!sid || !allowedStepIds.has(sid)) continue;
+        if (!sid || !allowedVendorStepIds.has(sid)) continue;
+      } else if (allowedAnalysisStepIds !== null) {
+        if (!allowedAnalysisStepIds.has(pulseRows[0].analysisStepId)) continue;
       }
     }
+    const scopedCurrentEvidence =
+      resolveStepScopedLandCexCurrentEvidence(dataset, [pulseRows[0]?.analysisStepId]) ??
+      measurementResolution.currentA;
     pulses.push({
       pulseId: `${dataset.sourceFileHash}:gitt:${pulseRows[0].analysisStepId}`,
       preRestRows,
@@ -376,8 +1137,8 @@ export function buildNewareGittPulses(
       material,
       config: {
         qcPolicyId: GITT_QC_POLICY_V1.id,
-        currentResolutionA: measurementResolution.currentA.value,
-        currentResolutionEvidence: measurementResolution.currentA,
+        currentResolutionA: scopedCurrentEvidence.value,
+        currentResolutionEvidence: scopedCurrentEvidence,
         voltageResolutionV: measurementResolution.voltageV.value,
         voltageResolutionEvidence: measurementResolution.voltageV,
         fitWindowOverride: null,

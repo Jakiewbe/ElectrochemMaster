@@ -83,9 +83,74 @@ export async function saveBlobWithNativeDialog(
 
 const ASCII_DECODER = new TextDecoder('utf-8', { fatal: false });
 
+function decodeHeaderPreview(headerBytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(headerBytes);
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(headerBytes);
+    } catch {
+      return ASCII_DECODER.decode(headerBytes);
+    }
+  }
+}
+
+function hasEisHeaderMarkers(lowerHead: string): boolean {
+  return (
+    lowerHead.includes('freq/hz') ||
+    lowerHead.includes('|z|') ||
+    lowerHead.includes("z'") ||
+    lowerHead.includes('re(z)')
+  );
+}
+
+function hasPulseHeaderMarkers(lowerHead: string): boolean {
+  return (
+    lowerHead.includes('step type') ||
+    lowerHead.includes('step_type') ||
+    lowerHead.includes('step_index') ||
+    lowerHead.includes('step index') ||
+    lowerHead.includes('工步类型') ||
+    lowerHead.includes('工步号') ||
+    lowerHead.includes('cc_dchg') ||
+    lowerHead.includes('cc_chg') ||
+    lowerHead.includes('dchg') ||
+    lowerHead.includes('rest') ||
+    lowerHead.includes('total time') ||
+    lowerHead.includes('总时间') ||
+    lowerHead.includes('voltage(v)') ||
+    lowerHead.includes('电压(v)') ||
+    lowerHead.includes('current(ma)') ||
+    lowerHead.includes('电流(ma)') ||
+    lowerHead.includes('current(a)') ||
+    lowerHead.includes('电流(a)') ||
+    lowerHead.includes('time/s') ||
+    lowerHead.includes('time(s)') ||
+    lowerHead.includes('time (s)') ||
+    lowerHead.includes('test_time') ||
+    lowerHead.includes('step time') ||
+    lowerHead.includes('step_time') ||
+    lowerHead.includes('ewe/v') ||
+    lowerHead.includes('ecell/v') ||
+    lowerHead.includes('<i/ma>') ||
+    lowerHead.includes('<i>/ma') ||
+    lowerHead.includes('i/ma') ||
+    lowerHead.includes('i/ua') ||
+    lowerHead.includes('i/a') ||
+    lowerHead.includes('voltage/v') ||
+    lowerHead.includes('voltage (v)') ||
+    lowerHead.includes('current/ma') ||
+    lowerHead.includes('current/a') ||
+    lowerHead.includes('q charge') ||
+    lowerHead.includes('q discharge') ||
+    lowerHead.includes('工步时间') ||
+    lowerHead.includes('测试时间')
+  );
+}
+
 export function classifyFileHeader(fileName: string, headerBytes: Uint8Array): FileDomain {
   const lower = fileName.toLowerCase();
-  if (lower.endsWith('.ndax') || lower.endsWith('.ndc') || lower.endsWith('.cex')) {
+  if (lower.endsWith('.ndax') || lower.endsWith('.ndc') || lower.endsWith('.cex') || lower.endsWith('.xlsx')) {
     return 'pulse';
   }
   if (
@@ -110,7 +175,19 @@ export function classifyFileHeader(fileName: string, headerBytes: Uint8Array): F
     }
     return 'unknown';
   }
-  if (lower.endsWith('.txt') || lower.endsWith('.csv')) {
+  if (lower.endsWith('.mpt')) {
+    const headStr = decodeHeaderPreview(headerBytes.subarray(0, 65536)).toLowerCase();
+    return hasEisHeaderMarkers(headStr) ||
+      headStr.includes('potentio electrochemical impedance') ||
+      headStr.includes('galvano electrochemical impedance')
+      ? 'eis'
+      : 'pulse';
+  }
+  if (lower.endsWith('.txt') || lower.endsWith('.csv') || lower.endsWith('.tsv')) {
+    const headStr = decodeHeaderPreview(headerBytes.subarray(0, 65536)).toLowerCase();
+    if (!hasEisHeaderMarkers(headStr) && hasPulseHeaderMarkers(headStr)) {
+      return 'pulse';
+    }
     return 'eis';
   }
   return 'unknown';
@@ -119,6 +196,164 @@ export function classifyFileHeader(fileName: string, headerBytes: Uint8Array): F
 // ============================================================================
 // Browser Fallback Parsers (Used only when previewing outside Tauri WebView)
 // ============================================================================
+
+function parseMptFloat(raw: string | undefined): number {
+  if (raw === undefined) return Number.NaN;
+  const trimmed = raw.trim();
+  if (!trimmed) return Number.NaN;
+  const normalized =
+    trimmed.includes(',') && !trimmed.includes('.') ? trimmed.replace(',', '.') : trimmed;
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : Number.NaN;
+}
+
+function splitBiologicLine(line: string, delimiter: '\t' | ';' | ',' | ' '): string[] {
+  if (delimiter === ' ') {
+    return line.trim().split(/\s+/).filter(Boolean);
+  }
+  return line.split(delimiter).map((cell) => cell.trim());
+}
+
+function detectBiologicDelimiter(headerLine: string): '\t' | ';' | ',' | ' ' {
+  if (headerLine.includes('\t')) return '\t';
+  if (headerLine.includes(';')) return ';';
+  if (headerLine.includes(',')) return ',';
+  return ' ';
+}
+
+function isBiologicEisHeaderLine(line: string): boolean {
+  const lower = line.toLowerCase();
+  return lower.includes('freq/hz') && (lower.includes('re(z)') || lower.includes('im(z)'));
+}
+
+function impedanceUnitScale(normalizedHeader: string): number {
+  if (normalizedHeader.endsWith('/mohm') || normalizedHeader.endsWith('/mω')) return 1e-3;
+  if (normalizedHeader.endsWith('/kohm') || normalizedHeader.endsWith('/kω')) return 1e3;
+  return 1;
+}
+
+function tryParseBiologicMptEisFallback(fileName: string, rawText: string): SpectrumData | null {
+  const cleanText = rawText.replace(/^\uFEFF/, '');
+  const lines = cleanText.split(/\r\n|\n|\r/);
+  const firstNonEmpty = lines.find((line) => line.trim() !== '')?.trim() ?? '';
+  const isEcLab = firstNonEmpty.startsWith('EC-Lab ASCII FILE');
+  const headerIdx = lines.findIndex(isBiologicEisHeaderLine);
+  if (!isEcLab && headerIdx === -1) return null;
+
+  if (headerIdx === -1) {
+    throw new Error(`BioLogic EC-Lab 文件缺少 EIS 阻抗列 (freq/Hz, Re(Z)/Im(Z)): ${fileName}`);
+  }
+
+  const header: Record<string, string> = {};
+  let instrumentModel = 'BioLogic';
+  let technique = '';
+  let note = '';
+  for (let i = 0; i < headerIdx; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx !== -1) {
+      const k = trimmed.slice(0, colonIdx).trim();
+      const v = trimmed.slice(colonIdx + 1).trim();
+      if (k) header[k] = v;
+      const lowerK = k.toLowerCase();
+      if (lowerK === 'device' && v) instrumentModel = v;
+      else if (lowerK === 'comments' && v) note = v;
+      else if (lowerK === 'technique' && v) technique = v;
+    } else if (!trimmed.startsWith('EC-Lab ASCII FILE') && !technique) {
+      technique = trimmed;
+    }
+  }
+  if (!technique) technique = 'A.C. Impedance';
+
+  const delimiter = detectBiologicDelimiter(lines[headerIdx]);
+  const headers = splitBiologicLine(lines[headerIdx], delimiter).map((cell) =>
+    cell.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/\s+/g, ''),
+  );
+
+  let freqCol = -1;
+  let reCol = -1;
+  let reScale = 1;
+  let imCol = -1;
+  let imScale = 1;
+  let negateImag = false;
+  let modCol = -1;
+  let modScale = 1;
+  let phaseCol = -1;
+
+  headers.forEach((h, idx) => {
+    if (freqCol === -1 && (h === 'freq/hz' || h.startsWith('freq/hz'))) {
+      freqCol = idx;
+    } else if (reCol === -1 && h.includes('re(z)')) {
+      reCol = idx;
+      reScale = impedanceUnitScale(h);
+    } else if (h.includes('-im(z)')) {
+      imCol = idx;
+      imScale = impedanceUnitScale(h);
+      negateImag = true;
+    } else if (imCol === -1 && h.includes('im(z)')) {
+      imCol = idx;
+      imScale = impedanceUnitScale(h);
+      negateImag = false;
+    } else if (modCol === -1 && h.includes('|z|')) {
+      modCol = idx;
+      modScale = impedanceUnitScale(h);
+    } else if (phaseCol === -1 && h.includes('phase(z)')) {
+      phaseCol = idx;
+    }
+  });
+
+  if (freqCol === -1 || reCol === -1 || imCol === -1) {
+    throw new Error(`BioLogic EC-Lab 文件缺少必要的 freq/Hz / Re(Z) / Im(Z) 列: ${fileName}`);
+  }
+
+  const freq_hz: number[] = [];
+  const z_real_ohm: number[] = [];
+  const z_imag_ohm: number[] = [];
+  const z_mod_ohm: number[] = [];
+  const phase_deg: number[] = [];
+
+  for (const line of lines.slice(headerIdx + 1)) {
+    if (!line.trim()) continue;
+    const parts = splitBiologicLine(line, delimiter);
+    const f = parseMptFloat(parts[freqCol]);
+    const zrRaw = parseMptFloat(parts[reCol]);
+    const ziRaw = parseMptFloat(parts[imCol]);
+    if (!Number.isFinite(f) || !Number.isFinite(zrRaw) || !Number.isFinite(ziRaw)) continue;
+    const zr = zrRaw * reScale;
+    const ziScaled = ziRaw * imScale;
+    const zi = negateImag ? (ziScaled === 0 ? 0 : -ziScaled) : ziScaled;
+    const zmRaw = modCol >= 0 ? parseMptFloat(parts[modCol]) : Number.NaN;
+    const phRaw = phaseCol >= 0 ? parseMptFloat(parts[phaseCol]) : Number.NaN;
+
+    freq_hz.push(f);
+    z_real_ohm.push(zr);
+    z_imag_ohm.push(zi);
+    z_mod_ohm.push(Number.isFinite(zmRaw) ? zmRaw * modScale : Math.hypot(zr, zi));
+    phase_deg.push(Number.isFinite(phRaw) ? phRaw : (Math.atan2(zi, zr) * 180) / Math.PI);
+  }
+
+  if (freq_hz.length === 0) {
+    throw new Error(`未从 BioLogic .mpt 文件中解析到有效阻抗频点: ${fileName}`);
+  }
+
+  return {
+    metadata: {
+      file_path: fileName,
+      technique,
+      instrument_model: instrumentModel,
+      acquired_at: null,
+      note,
+      header,
+      source_format: 'mpt',
+    },
+    freq_hz,
+    z_real_ohm,
+    z_imag_ohm,
+    z_mod_ohm,
+    phase_deg,
+  };
+}
 
 function parseEisBytesFallback(fileName: string, bytes: Uint8Array): SpectrumData {
   const head = ASCII_DECODER.decode(bytes.subarray(0, 128));
@@ -179,7 +414,12 @@ function parseEisBytesFallback(fileName: string, bytes: Uint8Array): SpectrumDat
     };
   }
 
-  const text = ASCII_DECODER.decode(bytes);
+  const text = decodeHeaderPreview(bytes);
+  const biologicSpectrum = tryParseBiologicMptEisFallback(fileName, text);
+  if (biologicSpectrum) {
+    return biologicSpectrum;
+  }
+
   const lines = text.split(/\r?\n/);
   const freqHeaderIdx = lines.findIndex((l) => l.trim().startsWith('Freq/Hz'));
   const dataLines = freqHeaderIdx >= 0 ? lines.slice(freqHeaderIdx + 2) : lines;
@@ -809,11 +1049,14 @@ export async function pickUniversalNativePaths(): Promise<string[] | null> {
     multiple: true,
     filters: [
       {
-        name: '电化学实验与工程归档 (.bin, .txt, .csv, .ndax, .ndc, .cex, .ecproject, .pulselab, .json)',
+        name: '电化学实验与工程归档 (.bin, .txt, .csv, .tsv, .mpt, .xlsx, .ndax, .ndc, .cex, .ecproject, .pulselab, .json)',
         extensions: [
           'bin',
           'txt',
           'csv',
+          'tsv',
+          'mpt',
+          'xlsx',
           'ndax',
           'ndc',
           'cex',

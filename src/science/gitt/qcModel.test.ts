@@ -125,4 +125,20 @@ describe('GITT layered quality states', () => {
       severity: 'review',
     });
   });
+
+  it('keeps spherical no-mass review Qref finding comparable while hard-rejecting planar missing Qref', () => {
+    const sphericalReview = assessPrimaryEndpointQuality(
+      [finding('pulse_capacity_qref_unavailable', 'review', null)],
+      'computed',
+    );
+    expect(sphericalReview.status).toBe('review');
+    expect(sphericalReview.eligibility).toBe<PrimaryComparisonEligibility>('included_with_warnings');
+
+    const planarRejected = assessPrimaryEndpointQuality(
+      [finding('pulse_capacity_qref_unavailable', 'rejected', null)],
+      'computed',
+    );
+    expect(planarRejected.status).toBe('rejected');
+    expect(planarRejected.eligibility).toBe<PrimaryComparisonEligibility>('excluded');
+  });
 });

@@ -4,6 +4,7 @@ import type { WorkbenchDatasetV1 } from './project';
 import type { GittRegressionWindowResultV1 } from '../science/contracts';
 import { canonicalizeScientificJson } from '../science/hash';
 import { DEFAULT_GITT_REGRESSION_WINDOWS } from '../science/gitt';
+import { resolveMobileIon } from '../science/materialPresets';
 import { GITT_AUXILIARY_FIT } from '../science/versions';
 
 export type AuditExportRow = {
@@ -118,6 +119,18 @@ export type AuditExportRow = {
   socCalculationState: string | null;
   socQcStatus: string | null;
   socQcCodes: string[];
+  mobileIon: string | null;
+  diffusionGeometryMode: string | null;
+  coatedSides: 1 | 2 | null;
+  particleRadiusUm: number | null;
+  twoPhasePlateauSuspected: boolean | null;
+  irDropMv: number | null;
+  polarizationOverpotentialMv: number | null;
+  apparentPulseResistanceOhm: number | null;
+  pulsePolarity: 'discharge' | 'charge' | null;
+  ocvBaselineV: number | null;
+  hppcPairId: string | null;
+  earlyCutoffTerminated: boolean | null;
 };
 
 export function buildAuditExportRows(
@@ -147,7 +160,10 @@ export function buildAuditExportRows(
         : result.requestedMetric === 'DCR_first_sample'
           ? 'DCR 首采样表观脉冲电阻'
           : `${result.requestedMetric} 表观脉冲电阻`,
-      formalValue: result.resistanceOhm,
+      formalValue:
+        result.calculationState === 'computed' && result.qcStatus !== 'rejected'
+          ? result.resistanceOhm
+          : null,
       auditCandidateValue: result.diagnosticCandidateResistanceOhm,
       regressionCandidateValue: null,
       unit: 'ohm',
@@ -242,14 +258,30 @@ export function buildAuditExportRows(
       materialPresetVersion: null,
       densityGPerCm3: null,
       molarMassGPerMol: null,
-      socPrePulsePct: null,
+      socPrePulsePct: result.socPrePulsePct ?? null,
       dodPrePulsePct: null,
       cumulativeNetCapacityAh: null,
       socCalculationState: null,
       socQcStatus: null,
       socQcCodes: [],
+      mobileIon: null,
+      diffusionGeometryMode: null,
+      coatedSides: null,
+      particleRadiusUm: null,
+      twoPhasePlateauSuspected: null,
+      irDropMv: null,
+      polarizationOverpotentialMv: null,
+      apparentPulseResistanceOhm: null,
+      pulsePolarity: result.pulsePolarity ?? null,
+      ocvBaselineV: result.ocvBaselineV ?? null,
+      hppcPairId: result.hppcPairId ?? null,
+      earlyCutoffTerminated: result.earlyCutoffTerminated ?? null,
     }));
   }
+
+  const pulseProfileById = new Map(
+    (analysis.gittSequenceProfile?.pulses ?? []).map((pulse) => [pulse.pulseId, pulse]),
+  );
 
   return analysis.gittResults.map((result) => {
     const window = (windowId: string): GittRegressionWindowResultV1 | null =>
@@ -265,7 +297,9 @@ export function buildAuditExportRows(
       resultId: result.pulseId,
       metricKind: result.metricKind,
       metricDisplayName: result.metricKind === 'wh_comparative_transport_index'
-        ? 'WH 平面端点手算法表观传输结果'
+        ? (result.diffusionGeometryMode === 'spherical_particle'
+          ? 'WH 球形颗粒端点手算法表观传输结果'
+          : 'WH 平面端点手算法表观传输结果')
         : '表观化学扩散系数',
       formalValue: result.metricValueCm2PerS,
       auditCandidateValue: result.diagnosticCandidateMetricValueCm2PerS,
@@ -366,6 +400,53 @@ export function buildAuditExportRows(
       socCalculationState: result.socCalculationState,
       socQcStatus: result.socQcStatus,
       socQcCodes: result.socQcCodes,
+      mobileIon: resolvedSettings?.material
+        ? resolveMobileIon(resolvedSettings.material)
+        : (analysis.gittSequenceProfile?.mobileIon ?? null),
+      diffusionGeometryMode:
+        result.diffusionGeometryMode ??
+        resolvedSettings?.diffusionGeometryMode ??
+        analysis.gittSequenceProfile?.diffusionGeometryMode ??
+        null,
+      coatedSides:
+        result.coatedSides ??
+        resolvedSettings?.coatedSides ??
+        analysis.gittSequenceProfile?.coatedSides ??
+        null,
+      particleRadiusUm:
+        result.particleRadiusUm ??
+        resolvedSettings?.particleRadiusUm ??
+        analysis.gittSequenceProfile?.particleRadiusUm ??
+        null,
+      twoPhasePlateauSuspected:
+        result.twoPhasePlateauSuspected ??
+        pulseProfileById.get(result.pulseId)?.twoPhasePlateauSuspected ??
+        null,
+      irDropMv:
+        pulseProfileById.get(result.pulseId)?.irDropMv ??
+        (result.irDropV !== undefined &&
+        result.irDropV !== null &&
+        Number.isFinite(result.irDropV)
+          ? result.irDropV * 1000
+          : null),
+      polarizationOverpotentialMv:
+        pulseProfileById.get(result.pulseId)?.polarizationOverpotentialMv ??
+        (result.polarizationOverpotentialV !== undefined &&
+        result.polarizationOverpotentialV !== null &&
+        Number.isFinite(result.polarizationOverpotentialV)
+          ? result.polarizationOverpotentialV * 1000
+          : null),
+      apparentPulseResistanceOhm:
+        pulseProfileById.get(result.pulseId)?.apparentPulseResistanceOhm ??
+        (result.apparentPulseResistanceOhm !== undefined &&
+        result.apparentPulseResistanceOhm !== null &&
+        Number.isFinite(result.apparentPulseResistanceOhm)
+          ? result.apparentPulseResistanceOhm
+          : null),
+      pulsePolarity: null,
+      ocvBaselineV: null,
+      hppcPairId: null,
+      earlyCutoffTerminated: null,
     };
   });
 }
@@ -516,6 +597,7 @@ export function buildReleaseExportModel(input: {
   ) {
     regressionWindowIds.push('manual');
   }
+  const firstGittResult = analysis.gittResults[0] ?? null;
   const manifestRows: ReleaseManifestRowV1[] = [
     { key: 'sourceDisplayName', value: loaded.fileName },
     ...Object.entries(receipt).map(([key, value]) => ({ key, value })),
@@ -531,11 +613,16 @@ export function buildReleaseExportModel(input: {
       key: 'singleFaceAreaCm2',
       value: analysis.gittResults.find((result) => result.singleFaceAreaCm2 !== null)?.singleFaceAreaCm2 ?? null,
     },
-    { key: 'modelApplicability', value: analysis.classification.analysisKind === 'gitt' ? 'limited' : null },
+    {
+      key: 'modelApplicability',
+      value: analysis.classification.analysisKind === 'gitt'
+        ? (firstGittResult?.modelApplicability ?? 'limited')
+        : null,
+    },
     {
       key: 'interpretationScope',
       value: analysis.classification.analysisKind === 'gitt'
-        ? 'comparative_index_only'
+        ? (firstGittResult?.interpretationScope ?? 'comparative_index_only')
         : 'protocol_and_timepoint_dependent_apparent_resistance',
     },
     { key: 'primaryGittMetric', value: analysis.classification.analysisKind === 'gitt' ? 'metricValueCm2PerS (D_endpoint)' : null },

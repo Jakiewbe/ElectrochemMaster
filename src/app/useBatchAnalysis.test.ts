@@ -104,4 +104,17 @@ describe('recipe-gated batch analysis', () => {
     expect(request.cacheKey).not.toBeNull();
     expect(request.resolvedSettings?.recipeAnalysisKind).toBe('dcr');
   });
+
+  it('passes protocolOverride through classification and recipe resolution', () => {
+    const request = buildBatchAnalysisRequests(
+      [loaded('dcr')],
+      settings,
+      { ...createDefaultWorkbenchRecipe(), protocolOverride: 'hppc' },
+    )[0];
+
+    expect(request.classification.vendorProfileId).toBe('pulse-dcr-hppc-v1');
+    expect(request.classification.dcrProtocolKind).toBe('hppc_bidirectional');
+    expect(request.recipePlan.readyToAnalyze).toBe(true);
+    expect(request.resolvedSettings?.protocolOverride).toBe('hppc');
+  });
 });

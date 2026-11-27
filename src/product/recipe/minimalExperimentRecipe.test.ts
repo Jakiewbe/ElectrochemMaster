@@ -232,4 +232,81 @@ describe('minimal experiment recipe', () => {
     ]);
     expect(recipe.resolved.soc.available).toBe(false);
   });
+
+  it('supports all built-in multi-chemistry profiles, parameter overrides, spherical geometry, and coated sides', () => {
+    const ncmRecipe = buildMinimalExperimentRecipe({
+      analysisKind: 'gitt',
+      material: { profileId: 'ncm811', confidence: 'confirmed' },
+      activeMass: { metadataMassMg: null },
+      geometry: { inputMode: 'spherical_particle', particleRadiusUm: 6 },
+    });
+    expect(ncmRecipe.readyToAnalyze).toBe(true);
+    expect(ncmRecipe.resolved.material).toMatchObject({
+      profileId: 'ncm811',
+      comparativeReferenceOnly: false,
+      interpretationBoundary: 'solid_state_chemical_diffusivity',
+      mobileIon: 'Li+',
+      electrodeRole: 'cathode',
+    });
+    expect(ncmRecipe.resolved.activeMassG).toBeNull();
+    expect(ncmRecipe.resolved.qrefAh).toBeNull();
+    expect(ncmRecipe.resolved.particleRadiusUm).toBe(6);
+    expect(ncmRecipe.autoResolved.map((item) => item.id)).toContain('active_mass_skipped_in_spherical_mode');
+
+    const customNaRecipe = buildMinimalExperimentRecipe({
+      analysisKind: 'gitt',
+      material: { profileId: 'custom', confidence: 'confirmed' },
+      activeMass: { metadataMassMg: 2.0 },
+      geometry: { inputMode: 'diameter', electrodeDiameterMm: 14, coatedSides: 2 },
+      materialParametersByProfileId: {
+        custom: {
+          densityGPerCm3: 2.5,
+          molarMassGPerMol: 80,
+          theoreticalSpecificCapacityMahPerG: 250,
+          mobileIon: 'Na+',
+          customDisplayName: 'Custom Na Layered',
+        },
+      },
+    });
+    expect(customNaRecipe.readyToAnalyze).toBe(true);
+    expect(customNaRecipe.resolved.coatedSides).toBe(2);
+    expect(customNaRecipe.resolved.material?.mobileIon).toBe('Na+');
+    expect(customNaRecipe.resolved.material?.preset.displayName).toBe('Custom Na Layered');
+    expect(customNaRecipe.resolved.qrefAh).toBeCloseTo(0.0005, 12);
+
+    const inferred = createMinimalExperimentRecipeInputFromNeware(
+      {
+        metadata: { activeMassMg: 2.5, remark: 'Na+ Hard Carbon GITT' },
+        rows: [{ sourceFileId: 'HC-Na-2.5mg.ndax' }],
+      } as Parameters<typeof createMinimalExperimentRecipeInputFromNeware>[0],
+      { analysisKind: 'gitt', geometry: { electrodeDiameterMm: 12 } },
+    );
+    expect(inferred.material?.profileId).toBe('hard_carbon');
+    expect(inferred.material?.confidence).toBe('inferred');
+  });
+
+  it('requires real density/molar mass for custom planar electrodes and omits template Qref unless specified', () => {
+    const customPlanarBlocked = buildMinimalExperimentRecipe({
+      analysisKind: 'gitt',
+      material: { profileId: 'custom', confidence: 'confirmed' },
+      activeMass: { metadataMassMg: 2.0 },
+      geometry: { inputMode: 'diameter', electrodeDiameterMm: 12 },
+    });
+    expect(customPlanarBlocked.readyToAnalyze).toBe(false);
+    expect(customPlanarBlocked.blocking.map((b) => b.code)).toEqual([
+      'custom_material_density_required',
+      'custom_material_molar_mass_required',
+    ]);
+    expect(customPlanarBlocked.resolved.qrefAh).toBeNull();
+
+    const customSpherical = buildMinimalExperimentRecipe({
+      analysisKind: 'gitt',
+      material: { profileId: 'custom', confidence: 'confirmed' },
+      activeMass: { metadataMassMg: 2.0 },
+      geometry: { inputMode: 'spherical_particle', particleRadiusUm: 5 },
+    });
+    expect(customSpherical.readyToAnalyze).toBe(true);
+    expect(customSpherical.resolved.qrefAh).toBeNull();
+    expect(customSpherical.resolved.material?.preset.densityGPerCm3).toBeNull();
+  });
 });

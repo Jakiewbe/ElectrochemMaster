@@ -4,40 +4,54 @@ import type { CCCurve, SpectrumData } from './types';
 export interface ExtractedSpectrumCoords {
   shortLabel: string;
   sampleId: string;
+  hasExplicitSampleId: boolean;
   voltageV: number | null;
   timeMin: number | null;
   temperatureC: number | null;
 }
 
 /**
+ * Splits a filename stem on whitespace, underscores, and word-separator hyphens
+ * while keeping leading minus signs intact on negative potentials/temperatures
+ * (e.g. `Zn_S01_EIS_-0.05V` or `Zn--0.05V`).
+ */
+function tokenizeMetadataStem(stem: string): string[] {
+  return stem
+    .split(/[_\s]+/)
+    .flatMap((chunk) => chunk.split(/(?<=[a-zA-Z0-9])-(?=[a-zA-Z0-9]|-)/))
+    .filter(Boolean);
+}
+
+/**
  * Extract sample ID, potential (V), elapsed time (min), and temperature (°C)
  * from common electrochemistry file naming conventions, e.g.:
  * - `L_S01_EIS_4p20V.bin` -> sampleId="S01", voltageV=4.20
+ * - `Zn_S01_EIS_-0.05V.bin` -> sampleId="S01", voltageV=-0.05
  * - `CFx_S02_EIS_T120M.txt` -> sampleId="S02", timeMin=120
  * - `NCM_25degC_3.85V.csv` -> temperatureC=25, voltageV=3.85
  */
 export function extractSpectrumCoords(filePath: string): ExtractedSpectrumCoords {
   const fileName = filePath.replace(/^.*[\\/]/, '');
   const stem = fileName.replace(/\.[^.]+$/, '');
-  const tokens = stem.split(/[_\-\s]+/).filter(Boolean);
+  const tokens = tokenizeMetadataStem(stem);
 
   let voltageV: number | null = null;
   let timeMin: number | null = null;
   let temperatureC: number | null = null;
   let sampleId = tokens[0] ?? stem;
 
-  // Sample token like S01, S02, Cell1, #3
+  // Sample token like S01, S02, Cell1, C1
   const sampleTok = tokens.find((t) => /^(?:S\d+|Cell\d+|C\d+)$/i.test(t));
   if (sampleTok) {
     sampleId = sampleTok.toUpperCase();
   }
 
   for (const tok of tokens) {
-    // Voltage: 4p00V, 3p65V, 4.20V, 2.8V
-    const vm = /^(\d+(?:[p.]\d+)?)V$/i.exec(tok);
+    // Voltage: 4p00V, 3p65V, 4.20V, -0.05V, -0p05V
+    const vm = /^(-?\d+(?:[p.]\d+)?)V$/i.exec(tok);
     if (vm && voltageV === null) {
       const parsed = Number(vm[1].replace(/p/i, '.'));
-      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 10) {
+      if (Number.isFinite(parsed) && parsed >= -5 && parsed <= 10) {
         voltageV = parsed;
         continue;
       }
@@ -72,7 +86,14 @@ export function extractSpectrumCoords(filePath: string): ExtractedSpectrumCoords
         ? `${Number(timeMin.toFixed(1))}m`
         : lastTok;
 
-  return { shortLabel, sampleId, voltageV, timeMin, temperatureC };
+  return {
+    shortLabel,
+    sampleId,
+    hasExplicitSampleId: sampleTok !== undefined,
+    voltageV,
+    timeMin,
+    temperatureC,
+  };
 }
 
 // Complex arithmetic helpers for exact synthetic EIS demo generation

@@ -23,6 +23,8 @@ const DOMAIN_BY_CODE: Record<string, QcReasonDomainV1> = {
   ENDPOINT_LOADED_T0_MISSING: 'data',
   ENDPOINT_T0_NOT_LOADED: 'data',
   ENDPOINT_T0_DIRECTION_CONFLICT: 'data',
+  ENDPOINT_T0_MIXED_UNLOADED_FILTERED: 'endpoint_model',
+  ENDPOINT_T0_DELAYED_FIRST_SAMPLE: 'endpoint_model',
   pulse_capacity_qref_unavailable: 'material_input',
   pulse_capacity_integration_unavailable: 'data',
   delta_es_delta_et_direction_mismatch: 'data',
@@ -58,6 +60,8 @@ const MESSAGE_BY_CODE: Record<string, string> = {
   ENDPOINT_LOADED_T0_MISSING: '当前 pulse 没有可确认的 loaded t=0 记录，Endpoint 主结果不可计算；不回退到 first-positive 点。',
   ENDPOINT_T0_NOT_LOADED: '当前 pulse 的 t=0 记录没有超过已有 current resolution 的非零加载电流，Endpoint 主结果不可计算。',
   ENDPOINT_T0_DIRECTION_CONFLICT: '当前 pulse 的 t=0 电流方向与 pulse 方向不一致，Endpoint 主结果不可计算。',
+  ENDPOINT_T0_MIXED_UNLOADED_FILTERED: 't=0 物理时刻同时包含未加载切换行与加载行，已剔除未加载行后再计算加载态 t=0 起点。',
+  ENDPOINT_T0_DELAYED_FIRST_SAMPLE: '当前脉冲缺少独立工步时钟且首条加载记录相对前静置末端存在未记录间隔，瞬态 iR 与 ΔEt 仅供参考复核。',
   endpoint_consistency_relative_error: 'Endpoint 与早期 E–√t 斜率外推不一致；这是模型/方法差异诊断，不改变 Endpoint 主值。',
   pulse_capacity_fraction: '脉冲容量占 Qref 的比例超出通用 WH 小扰动范围；CFx 转化电极中作为模型适用性警告。',
   equilibrium_voltage_step: '脉冲前后静置末端电压变化较大；记录为平衡假设警告，不按绝对幅值否定 Endpoint。',
@@ -75,6 +79,8 @@ const MESSAGE_BY_CODE: Record<string, string> = {
   pulse_endpoint_slope_direction_mismatch: '脉冲末端变化与辅助斜率方向不一致；只影响斜率诊断。',
   pulse_current_slope_direction_mismatch: '脉冲电流方向与辅助斜率方向不一致；需要检查该辅助拟合。',
   delta_es_delta_et_direction_mismatch: 'ΔEs 与 ΔEt 的符号不一致，Endpoint 比值的物理方向无法解释。',
+  pre_rest_tail_widened_sparse_sampling: '前静置尾窗因采样稀疏不足 2 个时间刻，已按末 2 点估计静置电位并继续执行漂移稳定性校核。',
+  post_rest_tail_widened_sparse_sampling: '后静置尾窗因采样稀疏不足 2 个时间刻，已按末 2 点估计静置电位并继续执行漂移稳定性校核。',
 };
 
 function severityFromStatus(status: QcStatus): QcReasonSeverityV1 {

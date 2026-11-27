@@ -1,6 +1,9 @@
 import type {
   AnalysisVersionsV1,
+  CanonicalRowV1,
   DcrMetricResultV1,
+  DiffusionGeometryModeV1,
+  GittPulseInputV1,
   GittResultV1,
   GittRegressionWindowSpecV1,
   MaterialPresetV1,
@@ -13,6 +16,7 @@ import {
   analyzeGittPulse,
   DEFAULT_GITT_REGRESSION_WINDOWS,
 } from '../science/gitt';
+import { GITT_QC_POLICY_V1 } from '../science/gitt/policy';
 import {
   hashAnalysisConfig,
   hashAnalysisInput,
@@ -39,6 +43,7 @@ import {
 } from '../adapters/neware/gitt1200sProfile';
 import {
   deriveAdapterMeasurementResolution,
+  resolveStepScopedLandCexCurrentEvidence,
   type NewareCanonicalDataset,
 } from '../adapters/neware/normalize';
 import {
@@ -46,6 +51,11 @@ import {
   CFX_LITERATURE_GITT_1200S_PROFILE_V1,
   type CfxLiterature1200sGittProfileResultV1,
 } from '../product/cfx';
+import {
+  buildUniversalGittSequenceProfileV1,
+  type UniversalGittCellConfigurationV1,
+  type UniversalGittSequenceProfileV1,
+} from '../product/gitt';
 import { APP_VERSION, BUILD_COMMIT } from './buildInfo';
 
 export type WorkbenchSettings = {
@@ -69,9 +79,15 @@ export type WorkbenchSettings = {
   recipeSourceFileHash?: string | null;
   recipeAnalysisKind?: 'dcr' | 'gitt' | null;
   recipeMaterialProfileId?: string | null;
-  recipeGeometryInputMode?: 'diameter' | 'area' | null;
+  recipeGeometryInputMode?: 'diameter' | 'area' | 'spherical_particle' | null;
   recipeElectrodeAreaCm2?: number | null;
   socRequested?: boolean;
+  /** Optional multi-chemistry geometry / protocol extensions. */
+  diffusionGeometryMode?: DiffusionGeometryModeV1;
+  coatedSides?: 1 | 2;
+  particleRadiusUm?: number | null;
+  cellConfiguration?: UniversalGittCellConfigurationV1;
+  protocolOverride?: 'auto' | 'gitt' | 'dcr' | 'hppc';
   /** Optional seconds-based manual regression validation window. */
   regressionManualWindow?: {
     startS: number | null;
@@ -110,6 +126,37 @@ export function buildGittRegressionWindowSpecs(
   return presets;
 }
 
+export function buildPulseRegressionWindowSpecs(
+  settings: Pick<WorkbenchSettings, 'regressionManualWindow' | 'material'>,
+  pulseDurationS: number | null,
+): GittRegressionWindowSpecV1[] {
+  const base = buildGittRegressionWindowSpecs(settings);
+  if (
+    settings.material.materialFamily === 'cfx_conversion' ||
+    pulseDurationS === null ||
+    !Number.isFinite(pulseDurationS) ||
+    pulseDurationS <= 0 ||
+    pulseDurationS >= 256
+  ) {
+    return base;
+  }
+  const adaptiveEndS = Math.min(64, Math.max(5, 0.25 * pulseDurationS));
+  const adaptiveEndLabel = Number(adaptiveEndS.toPrecision(6));
+  const adaptiveWindow: GittRegressionWindowSpecV1 = {
+    kind: 'fixed_time',
+    id: 'adaptive_early_sqrt_t',
+    label: `Adaptive early √t (0 < t ≤ ${adaptiveEndLabel} s)`,
+    startS: 0,
+    endS: adaptiveEndS,
+    startBoundary: 'exclusive',
+  };
+  const manualIdx = base.findIndex((spec) => spec.id === 'manual');
+  if (manualIdx >= 0) {
+    return [...base.slice(0, manualIdx), adaptiveWindow, ...base.slice(manualIdx)];
+  }
+  return [...base, adaptiveWindow];
+}
+
 export type AnalysisCounts = {
   total: number;
   valid: number;
@@ -140,7 +187,7 @@ export type CfxLiterature1200sAnalysisV1 = {
   recipe: {
     recipeVersion: string | null;
     materialProfileId: string | null;
-    geometryInputMode: 'diameter' | 'area' | null;
+    geometryInputMode: 'diameter' | 'area' | 'spherical_particle' | null;
     electrodeAreaCm2: number | null;
   };
 };
@@ -150,6 +197,7 @@ export type NewareAnalysisBundle = {
   dcrResults: DcrMetricResultV1[];
   gittResults: GittResultV1[];
   cfxLiterature1200s: CfxLiterature1200sAnalysisV1 | null;
+  gittSequenceProfile: UniversalGittSequenceProfileV1 | null;
   activeMassProvenance: ResolvedActiveMassProvenanceV1 | null;
   socTrajectory: SocTrajectoryResultV1 | null;
   measurementResolution: MeasurementResolutionSetV1;
@@ -159,6 +207,17 @@ export type NewareAnalysisBundle = {
   resultHash: string;
   versions: AnalysisVersionsV1;
 };
+
+function hasExtendedGittSettings(settings: WorkbenchSettings): boolean {
+  return (
+    settings.material.materialFamily !== 'cfx_conversion' ||
+    settings.diffusionGeometryMode === 'spherical_particle' ||
+    settings.coatedSides === 2 ||
+    (settings.particleRadiusUm !== undefined && settings.particleRadiusUm !== null) ||
+    (settings.protocolOverride !== undefined && settings.protocolOverride !== 'auto') ||
+    (settings.cellConfiguration !== undefined && settings.cellConfiguration !== 'half_cell')
+  );
+}
 
 function createWorkbenchConfigSnapshot(
   analysisKind: NewareProfileClassification['analysisKind'],
@@ -173,10 +232,14 @@ function createWorkbenchConfigSnapshot(
       dcr: {
         currentResolution: measurementResolution.currentA,
         voltageResolution: measurementResolution.voltageV,
+        ...(settings.protocolOverride !== undefined && settings.protocolOverride !== 'auto'
+          ? { protocolOverride: settings.protocolOverride }
+          : {}),
       },
     };
   }
   if (analysisKind === 'gitt') {
+    const includeExtended = hasExtendedGittSettings(settings);
     return {
       ...base,
       gitt: {
@@ -230,6 +293,15 @@ function createWorkbenchConfigSnapshot(
                 NEWARE_CFX_GITT_1200S_PROGRAM_PROFILE_V1.profileVersion,
             }
             : null,
+        ...(includeExtended
+          ? {
+              diffusionGeometryMode: settings.diffusionGeometryMode ?? 'planar_equivalent',
+              coatedSides: settings.coatedSides ?? 1,
+              particleRadiusUm: settings.particleRadiusUm ?? null,
+              cellConfiguration: settings.cellConfiguration ?? 'half_cell',
+              protocolOverride: settings.protocolOverride ?? 'auto',
+            }
+          : {}),
       },
     };
   }
@@ -279,6 +351,77 @@ function theoreticalQrefAh(
   return (activeMassG * material.theoreticalSpecificCapacityMahPerG) / 1000;
 }
 
+/**
+ * Fallback pulse extractor used only when `protocolOverride === 'gitt'` forces
+ * GITT analysis on a dataset that `classifyNewareProfile` without override
+ * would not recognize as GITT.
+ */
+function buildForcedGittPulsesFallback(
+  dataset: NewareCanonicalDataset,
+  material: MaterialPresetV1,
+  electrodeDiameterCm: number,
+  activeMassProvenance: ResolvedActiveMassProvenanceV1 | null,
+): GittPulseInputV1[] {
+  const steps: CanonicalRowV1[][] = [];
+  let current: CanonicalRowV1[] = [];
+  let currentId: string | null = null;
+  for (const row of dataset.rows) {
+    if (currentId !== row.analysisStepId) {
+      if (current.length > 0) steps.push(current);
+      current = [];
+      currentId = row.analysisStepId;
+    }
+    current.push(row);
+  }
+  if (current.length > 0) steps.push(current);
+
+  const measurementResolution = deriveAdapterMeasurementResolution(dataset.metadata);
+  const activeMassG = activeMassProvenance?.activeMassG ?? Number.NaN;
+  const activeMassSourceId = activeMassProvenance?.sourceId ?? null;
+  const pulses: GittPulseInputV1[] = [];
+  for (let index = 1; index < steps.length - 1; index += 1) {
+    const preRestRows = steps[index - 1];
+    const pulseRows = steps[index];
+    const postRestRows = steps[index + 1];
+    const pulseType = pulseRows[0]?.canonicalStepType;
+    if (
+      preRestRows[0]?.canonicalStepType !== 'rest' ||
+      postRestRows[0]?.canonicalStepType !== 'rest' ||
+      (pulseType !== 'charge' && pulseType !== 'discharge')
+    ) {
+      continue;
+    }
+    const scopedCurrentEvidence =
+      resolveStepScopedLandCexCurrentEvidence(dataset, [pulseRows[0]?.analysisStepId]) ??
+      measurementResolution.currentA;
+    pulses.push({
+      pulseId: `${dataset.sourceFileHash}:gitt:${pulseRows[0].analysisStepId}`,
+      preRestRows,
+      pulseRows,
+      postRestRows,
+      material,
+      config: {
+        qcPolicyId: GITT_QC_POLICY_V1.id,
+        currentResolutionA: scopedCurrentEvidence.value,
+        currentResolutionEvidence: scopedCurrentEvidence,
+        voltageResolutionV: measurementResolution.voltageV.value,
+        voltageResolutionEvidence: measurementResolution.voltageV,
+        fitWindowOverride: null,
+        qrefAh:
+          Number.isFinite(activeMassG) && material.theoreticalSpecificCapacityMahPerG != null
+            ? (activeMassG * material.theoreticalSpecificCapacityMahPerG) / 1000
+            : null,
+        activeMassG,
+        activeMassSourceId,
+        electrodeDiameterCm,
+        activeMassStandardUncertaintyG: null,
+        electrodeDiameterStandardUncertaintyCm: null,
+      },
+    });
+  }
+  return pulses;
+}
+
 export function resolveNewareMeasurementResolution(
   dataset: NewareCanonicalDataset,
   settings: Pick<WorkbenchSettings, 'currentResolutionA' | 'voltageResolutionV'>,
@@ -324,7 +467,9 @@ export function createNewareAnalysisIdentity(
   settings: WorkbenchSettings,
   appBuildMetadata: AppBuildMetadata = DEFAULT_APP_BUILD_METADATA,
 ) {
-  const classification = classifyNewareProfile(dataset);
+  const classification = classifyNewareProfile(dataset, {
+    protocolOverride: settings.protocolOverride,
+  });
   const algorithm = algorithmFor(classification);
   const measurementResolution = resolveNewareMeasurementResolution(dataset, settings);
   const activeMassProvenance =
@@ -348,10 +493,45 @@ export function createNewareAnalysisIdentity(
     materialPresetId:
       classification.analysisKind === 'gitt' ? settings.material.materialPresetId : 'NOT_APPLICABLE',
   });
+  const rawSourceFileId = dataset.rows[0]?.sourceFileId ?? '';
+  const baseFileName = rawSourceFileId.split(/[\\/]/).pop() ?? rawSourceFileId;
+  const fileNameHints: string[] = [];
+  if (/(?:^|[^a-z])gitt(?:[^a-z]|$)/i.test(baseFileName)) fileNameHints.push('gitt');
+  if (/(?:^|[^a-z])hppc(?:[^a-z]|$)/i.test(baseFileName)) fileNameHints.push('hppc');
+  if (/(?:^|[^a-z])(?:dcir|dcr)(?:[^a-z]|$)/i.test(baseFileName)) fileNameHints.push('dcir');
+  const isLegacyCfx1200sBaseline =
+    classification.vendorProfileId === 'neware-bts8-gitt-1200s-v1' &&
+    settings.material.materialFamily === 'cfx_conversion' &&
+    !hasExtendedGittSettings(settings);
+  const hasProgramContext =
+    !isLegacyCfx1200sBaseline &&
+    ((dataset.metadata.programSteps?.length ?? 0) > 0 ||
+      (dataset.metadata.remark !== null &&
+        dataset.metadata.remark !== undefined &&
+        dataset.metadata.remark !== '') ||
+      fileNameHints.length > 0);
+  const stepCurrentRanges =
+    !isLegacyCfx1200sBaseline &&
+    dataset.stepCurrentRangeMaByStepId &&
+    Object.keys(dataset.stepCurrentRangeMaByStepId).length > 0
+      ? dataset.stepCurrentRangeMaByStepId
+      : null;
   const analysisInputHash = hashAnalysisInput({
     canonicalDatasetHash: dataset.canonicalDatasetHash,
     configHash,
     versions,
+    ...(hasProgramContext
+      ? {
+          datasetProgramContext: {
+            remark: dataset.metadata.remark ?? null,
+            programSteps: dataset.metadata.programSteps ?? [],
+            ...(fileNameHints.length > 0 ? { fileNameHints } : {}),
+          },
+        }
+      : {}),
+    ...(stepCurrentRanges !== null
+      ? { stepCurrentRangeMaByStepId: stepCurrentRanges }
+      : {}),
   });
   return {
     classification,
@@ -380,21 +560,28 @@ export function analyzeNewareDataset(
   let dcrResults: DcrMetricResultV1[] = [];
   let gittResults: GittResultV1[] = [];
   let cfxLiterature1200s: CfxLiterature1200sAnalysisV1 | null = null;
+  let gittSequenceProfile: UniversalGittSequenceProfileV1 | null = null;
   let socTrajectory: SocTrajectoryResultV1 | null = null;
 
   if (classification.analysisKind === 'dcr') {
-    dcrResults = buildNewareDcrEvents(dataset).flatMap((event) =>
-      analyzeDcrEventV1({
+    dcrResults = buildNewareDcrEvents(dataset, {
+      protocolOverride: settings.protocolOverride,
+    }).flatMap((event) => {
+      const eventCurrentEvidence =
+        settings.currentResolutionA === null
+          ? event.config.currentResolutionEvidence ?? measurementResolution.currentA
+          : measurementResolution.currentA;
+      return analyzeDcrEventV1({
         ...event,
         config: {
           ...event.config,
-          currentResolutionA: measurementResolution.currentA.value,
+          currentResolutionA: eventCurrentEvidence.value,
           voltageResolutionV: measurementResolution.voltageV.value,
-          currentResolutionEvidence: measurementResolution.currentA,
+          currentResolutionEvidence: eventCurrentEvidence,
           voltageResolutionEvidence: measurementResolution.voltageV,
         },
-      }),
-    );
+      });
+    });
   }
 
   if (classification.analysisKind === 'gitt') {
@@ -414,32 +601,75 @@ export function analyzeNewareDataset(
       { datasetStartsAtFreshCell: settings.datasetStartsAtFreshCell },
     );
     const socByRowId = new Map(socTrajectory.points.map((point) => [point.rowId, point]));
-    gittResults = buildNewareGittPulses(
+    const isSphericalMode = settings.diffusionGeometryMode === 'spherical_particle';
+    const effectiveDiameterCm =
+      isSphericalMode && settings.recipeElectrodeAreaCm2 === null
+        ? 0
+        : settings.electrodeDiameterCm;
+
+    let rawPulses = buildNewareGittPulses(
       dataset,
       settings.material,
-      settings.electrodeDiameterCm,
+      effectiveDiameterCm,
       {
         // Keep the adapter's normal metadata path intact when the recipe did
         // not select an alternative source. A non-null recipe value wins.
         activeMassGOverride: settings.activeMassOverrideG ?? null,
         activeMassSourceId: settings.activeMassSourceId ?? null,
       },
-    ).map((pulse) => {
+    );
+    if (rawPulses.length === 0 && settings.protocolOverride === 'gitt') {
+      rawPulses = buildForcedGittPulsesFallback(
+        dataset,
+        settings.material,
+        effectiveDiameterCm,
+        activeMassProvenance,
+      );
+    }
+
+    gittResults = rawPulses.map((pulse) => {
       const prePulseRowId = pulse.preRestRows.at(-1)?.rowId ?? null;
+      const sanitizedQrefAh =
+        pulse.config.qrefAh !== null && Number.isFinite(pulse.config.qrefAh) && pulse.config.qrefAh > 0
+          ? pulse.config.qrefAh
+          : null;
+      const firstRow = pulse.pulseRows[0];
+      const lastRow = pulse.pulseRows[pulse.pulseRows.length - 1];
+      const pulseDurationS =
+        firstRow && lastRow && firstRow.timeResolutionNs > 0n
+          ? Number((lastRow.elapsedTimeTicks - firstRow.elapsedTimeTicks) * firstRow.timeResolutionNs) / 1_000_000_000
+          : null;
+      const pulseCurrentEvidence =
+        settings.currentResolutionA === null
+          ? pulse.config.currentResolutionEvidence ?? measurementResolution.currentA
+          : measurementResolution.currentA;
       return analyzeGittPulse({
         ...pulse,
         socPrePulse: prePulseRowId === null ? null : socByRowId.get(prePulseRowId) ?? null,
         config: {
           ...pulse.config,
-          currentResolutionA: measurementResolution.currentA.value,
-          currentResolutionEvidence: measurementResolution.currentA,
+          qrefAh: sanitizedQrefAh,
+          currentResolutionA: pulseCurrentEvidence.value,
+          currentResolutionEvidence: pulseCurrentEvidence,
           voltageResolutionV: measurementResolution.voltageV.value,
           voltageResolutionEvidence: measurementResolution.voltageV,
           activeMassStandardUncertaintyG:
             settings.activeMassStandardUncertaintyG,
           electrodeDiameterStandardUncertaintyCm:
             settings.electrodeDiameterStandardUncertaintyCm,
-          regressionWindows: buildGittRegressionWindowSpecs(settings),
+          regressionWindows: buildPulseRegressionWindowSpecs(settings, pulseDurationS),
+          ...(settings.diffusionGeometryMode !== undefined
+            ? { diffusionGeometryMode: settings.diffusionGeometryMode }
+            : {}),
+          ...(settings.coatedSides !== undefined
+            ? { coatedSides: settings.coatedSides }
+            : {}),
+          ...(settings.particleRadiusUm !== undefined
+            ? { particleRadiusUm: settings.particleRadiusUm }
+            : {}),
+          ...(settings.cellConfiguration !== undefined
+            ? { cellConfiguration: settings.cellConfiguration }
+            : {}),
         },
       });
     });
@@ -485,25 +715,52 @@ export function analyzeNewareDataset(
         },
       };
     }
+
+    gittSequenceProfile = buildUniversalGittSequenceProfileV1({
+      dataset,
+      material: settings.material,
+      activeMassG,
+      gittResults,
+      cfxLiterature1200s,
+      cellConfiguration: settings.cellConfiguration,
+      diffusionGeometryMode: settings.diffusionGeometryMode,
+      coatedSides: settings.coatedSides,
+      particleRadiusUm: settings.particleRadiusUm,
+    });
   }
 
   const allResults = [...dcrResults, ...gittResults];
-  const resultHash = hashScientificResult({
-    schema: 'workbench-result-v1',
-    analysisInputHash,
-    classification,
-    dcrResults,
-    gittResults,
-    cfxLiterature1200s,
-    activeMassProvenance,
-    socTrajectory,
-  });
+  const resultHashPayload =
+    cfxLiterature1200s !== null || gittSequenceProfile === null
+      ? {
+          schema: 'workbench-result-v1',
+          analysisInputHash,
+          classification,
+          dcrResults,
+          gittResults,
+          cfxLiterature1200s,
+          activeMassProvenance,
+          socTrajectory,
+        }
+      : {
+          schema: 'workbench-result-v1',
+          analysisInputHash,
+          classification,
+          dcrResults,
+          gittResults,
+          cfxLiterature1200s,
+          gittSequenceProfile,
+          activeMassProvenance,
+          socTrajectory,
+        };
+  const resultHash = hashScientificResult(resultHashPayload);
 
   return {
     classification,
     dcrResults,
     gittResults,
     cfxLiterature1200s,
+    gittSequenceProfile,
     activeMassProvenance,
     socTrajectory,
     measurementResolution,

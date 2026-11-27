@@ -1,5 +1,5 @@
 import type { CanonicalRowV1 } from '../science/contracts';
-import type { DcrBatchEventV1 } from '../product/dcr';
+import type { DcrBatchEventV1, DcrBatchPointKeyV1 } from '../product/dcr';
 import type { ReportRowV1 } from './reportExport';
 
 /** The four comparison times requested for the DCR figure. */
@@ -10,12 +10,26 @@ export type DcrDirectPlotSourceV1 = {
   fileName: string;
   canonicalRows: readonly CanonicalRowV1[];
   events: readonly DcrBatchEventV1[];
+  electrodeAreaCm2?: number | null;
+  dcrMetricKey?: DcrBatchPointKeyV1;
+  /** Explicit opt-in/out for CFx 50/150/250/350 min legacy x-axis mapping. */
+  legacyCfxFixedTimeProtocol?: boolean;
 };
 
 export type DcrDirectPlotRowsV1 = {
   timeVoltage: ReportRowV1[];
   timeDcr: ReportRowV1[];
 };
+
+export type DcrPlotXAxisModeV1 =
+  | 'auto'
+  | 'legacy_cfx_time'
+  | 'actual_time'
+  | 'soc'
+  | 'ocv'
+  | 'pulse_index';
+
+export type DcrPlotYAxisModeV1 = 'ohm' | 'asr_ohm_cm2';
 
 export type DcrTraceExportOptionsV1 = {
   /**
@@ -25,6 +39,28 @@ export type DcrTraceExportOptionsV1 = {
    * (e.g. 90 min LAND CEX vs 120 min Neware NDAX).
    */
   trimInitialRest?: boolean;
+  dcrXAxisMode?: DcrPlotXAxisModeV1;
+  dcrMetricKey?: DcrBatchPointKeyV1;
+  dcrYAxisMode?: DcrPlotYAxisModeV1;
+};
+
+export type ResolvedDcrExportPointV1 = {
+  x: number | null;
+  y: number | null;
+  rawOhm: number | null;
+  actualTimeMin: number;
+  polarity: 'discharge' | 'charge';
+};
+
+export type ResolvedDcrSeriesForExportV1 = {
+  effectiveXMode: Exclude<DcrPlotXAxisModeV1, 'auto'>;
+  yAxisMode: DcrPlotYAxisModeV1;
+  xHeaderBase: string;
+  yHeaderBase: string;
+  xOriginLabel: string;
+  yOriginLabel: string;
+  hasBidirectional: boolean;
+  points: ResolvedDcrExportPointV1[];
 };
 
 export type PreparedDcrTraceV1 = {
@@ -264,9 +300,247 @@ export function downsampleDcrOverviewPointsV1(
   ];
 }
 
-function terminalDcr(event: DcrBatchEventV1): number | null {
-  const point = event.points.find((candidate) => candidate.key === 'terminal');
-  return point?.reportedResistanceOhm ?? null;
+function resolveDcrEventPolarity(event: DcrBatchEventV1): 'discharge' | 'charge' {
+  if (event.pulsePolarity === 'charge' || event.pulsePolarity === 'discharge') {
+    return event.pulsePolarity;
+  }
+  for (const pt of event.points) {
+    const dI = pt.scientificResult?.deltaCurrentA;
+    if (dI !== null && dI !== undefined && Number.isFinite(dI) && dI !== 0) {
+      return dI > 0 ? 'charge' : 'discharge';
+    }
+  }
+  return 'discharge';
+}
+
+function selectDcrPointResistanceOhm(
+  event: DcrBatchEventV1,
+  explicitKey?: DcrBatchPointKeyV1,
+): number | null {
+  if (explicitKey !== undefined) {
+    const match = event.points.find((candidate) => candidate.key === explicitKey);
+    const val = match?.reportedResistanceOhm ?? null;
+    return val !== null && Number.isFinite(val) ? val : null;
+  }
+  const terminal = event.points.find((candidate) => candidate.key === 'terminal');
+  if (terminal) {
+    const val = terminal.reportedResistanceOhm;
+    return val !== null && Number.isFinite(val) ? val : null;
+  }
+  const tenSec = event.points.find(
+    (candidate) =>
+      candidate.key === '10s' &&
+      candidate.reportedResistanceOhm !== null &&
+      Number.isFinite(candidate.reportedResistanceOhm),
+  );
+  if (tenSec) return tenSec.reportedResistanceOhm;
+  const firstValid = event.points.find(
+    (candidate) =>
+      candidate.reportedResistanceOhm !== null &&
+      Number.isFinite(candidate.reportedResistanceOhm),
+  );
+  return firstValid?.reportedResistanceOhm ?? null;
+}
+
+const LEGACY_CFX_FILE_NAME_PATTERN =
+  /(?:^|[^a-z0-9])(?:cf[x1]|mod[-_]?cf[x1]|fgs)(?:$|[^a-z0-9])|氟化碳/i;
+
+function isLegacyCfxDcrSource(
+  source: DcrDirectPlotSourceV1,
+  explicitKey?: DcrBatchPointKeyV1,
+  trimInitialRest = true,
+): boolean {
+  if (source.legacyCfxFixedTimeProtocol === false) return false;
+  if (source.events.length === 0 || source.events.length > DCR_PLOT_TIME_MINUTES_V1.length) return false;
+  if (explicitKey !== undefined && explicitKey !== 'terminal') return false;
+  if (source.events.some((ev) => resolveDcrEventPolarity(ev) === 'charge')) return false;
+
+  const isLegacyUnstampedFixture = source.events.every(
+    (ev) => ev.protocolKind === undefined && (ev.eventTimeMin === undefined || ev.eventTimeMin === null),
+  );
+  if (isLegacyUnstampedFixture) {
+    return source.events.every((ev) => ev.points.some((p) => p.key === 'terminal'));
+  }
+
+  if (!source.events.every((ev) => ev.protocolKind === 'two_current_differential' || (ev.protocolKind === undefined && ev.points.some((p) => p.key === 'terminal')))) {
+    return false;
+  }
+
+  if (source.legacyCfxFixedTimeProtocol === true) return true;
+  if (!LEGACY_CFX_FILE_NAME_PATTERN.test(source.fileName)) return false;
+
+  const prepared = prepareDcrTraceRowsV1(source.canonicalRows, { trimInitialRest });
+  const originMin = prepared.rows.length > 0 ? prepared.originTimeS / 60 : 0;
+  return source.events.every((ev, idx) => {
+    if (ev.eventTimeMin === null || ev.eventTimeMin === undefined || !Number.isFinite(ev.eventTimeMin)) {
+      return true;
+    }
+    const relMin = ev.eventTimeMin - originMin;
+    return Math.abs(relMin - DCR_PLOT_TIME_MINUTES_V1[idx]) <= 25;
+  });
+}
+
+export function resolveBatchDcrEffectiveXModeV1(
+  sources: readonly DcrDirectPlotSourceV1[],
+  options: DcrTraceExportOptionsV1 = {},
+): Exclude<DcrPlotXAxisModeV1, 'auto'> {
+  const requested = options.dcrXAxisMode ?? 'auto';
+  if (requested !== 'auto') return requested;
+  const trimInitialRest = options.trimInitialRest ?? true;
+  if (
+    sources.length > 0 &&
+    sources.every((s) => isLegacyCfxDcrSource(s, options.dcrMetricKey ?? s.dcrMetricKey, trimInitialRest))
+  ) {
+    return 'legacy_cfx_time';
+  }
+  const hasAnyHppc = sources.some((s) =>
+    s.events.some((ev) => ev.protocolKind === 'hppc_bidirectional'),
+  );
+  if (
+    sources.length > 0 &&
+    hasAnyHppc &&
+    sources.every((s) => {
+      if (s.events.length === 0) return false;
+      const socValues = s.events
+        .map((ev) => ev.socPrePulsePct)
+        .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
+      return (
+        socValues.length === s.events.length &&
+        new Set(socValues.map((v) => Math.round(v * 100))).size >= 2
+      );
+    })
+  ) {
+    return 'soc';
+  }
+  return 'actual_time';
+}
+
+function resolveDcrEffectiveXMode(
+  source: DcrDirectPlotSourceV1,
+  options: DcrTraceExportOptionsV1,
+): Exclude<DcrPlotXAxisModeV1, 'auto'> {
+  return resolveBatchDcrEffectiveXModeV1([source], options);
+}
+
+function dcrXAxisLabels(
+  mode: Exclude<DcrPlotXAxisModeV1, 'auto'>,
+): { xHeaderBase: string; xOriginLabel: string } {
+  switch (mode) {
+    case 'legacy_cfx_time':
+      return { xHeaderBase: 'Time / min', xOriginLabel: 'Discharge Time (min)' };
+    case 'actual_time':
+      return { xHeaderBase: 'Time / min', xOriginLabel: 'Time (min)' };
+    case 'soc':
+      return { xHeaderBase: 'SOC / %', xOriginLabel: 'SOC (%)' };
+    case 'ocv':
+      return { xHeaderBase: 'OCV / V', xOriginLabel: 'OCV (V)' };
+    case 'pulse_index':
+      return { xHeaderBase: 'Pulse #', xOriginLabel: 'Pulse #' };
+  }
+}
+
+export function resolveDcrSeriesForExportV1(
+  source: DcrDirectPlotSourceV1,
+  prepared: PreparedDcrTraceV1,
+  options: DcrTraceExportOptionsV1 = {},
+): ResolvedDcrSeriesForExportV1 {
+  const effectiveXMode = resolveDcrEffectiveXMode(source, options);
+  const yAxisMode = options.dcrYAxisMode ?? 'ohm';
+  const explicitKey = options.dcrMetricKey ?? source.dcrMetricKey;
+  const { xHeaderBase, xOriginLabel } = dcrXAxisLabels(effectiveXMode);
+  const yHeaderBase = yAxisMode === 'asr_ohm_cm2' ? 'ASR / Ω·cm²' : 'DCR / Ω';
+  const yOriginLabel = yAxisMode === 'asr_ohm_cm2' ? 'ASR (\\g(W)·cm\\+(2))' : 'DCR (\\g(W))';
+
+  const area = source.electrodeAreaCm2;
+  const hasValidArea = area !== null && area !== undefined && Number.isFinite(area) && area > 0;
+  const convertY = (rawOhm: number | null): number | null => {
+    if (rawOhm === null || !Number.isFinite(rawOhm)) return null;
+    if (yAxisMode === 'asr_ohm_cm2') return hasValidArea ? rawOhm * area : null;
+    return rawOhm;
+  };
+
+  const originMin = prepared.rows.length > 0 ? prepared.originTimeS / 60 : 0;
+
+  if (effectiveXMode === 'legacy_cfx_time') {
+    const events = source.events.slice(0, DCR_PLOT_TIME_MINUTES_V1.length);
+    const points: ResolvedDcrExportPointV1[] = DCR_PLOT_TIME_MINUTES_V1.map((timeMin, index) => {
+      const ev = events[index];
+      const rawOhm = ev === undefined ? null : selectDcrPointResistanceOhm(ev, explicitKey);
+      const hasEventTime =
+        ev?.eventTimeMin !== null &&
+        ev?.eventTimeMin !== undefined &&
+        Number.isFinite(ev.eventTimeMin);
+      return {
+        x: timeMin,
+        y: convertY(rawOhm),
+        rawOhm,
+        actualTimeMin: hasEventTime ? (ev!.eventTimeMin as number) - originMin : timeMin,
+        polarity: ev ? resolveDcrEventPolarity(ev) : 'discharge',
+      };
+    });
+    return {
+      effectiveXMode,
+      yAxisMode,
+      xHeaderBase,
+      yHeaderBase,
+      xOriginLabel,
+      yOriginLabel,
+      hasBidirectional: false,
+      points,
+    };
+  }
+
+  const points: ResolvedDcrExportPointV1[] = source.events.map((ev, index) => {
+    const rawOhm = selectDcrPointResistanceOhm(ev, explicitKey);
+    const polarity = resolveDcrEventPolarity(ev);
+    const hasEventTime =
+      ev.eventTimeMin !== null && ev.eventTimeMin !== undefined && Number.isFinite(ev.eventTimeMin);
+    const actualTimeMin = hasEventTime ? (ev.eventTimeMin as number) - originMin : index + 1;
+
+    let x: number | null;
+    if (effectiveXMode === 'actual_time') {
+      x = actualTimeMin;
+    } else if (effectiveXMode === 'soc') {
+      x =
+        ev.socPrePulsePct !== null &&
+        ev.socPrePulsePct !== undefined &&
+        Number.isFinite(ev.socPrePulsePct)
+          ? ev.socPrePulsePct
+          : null;
+    } else if (effectiveXMode === 'ocv') {
+      x =
+        ev.ocvBaselineV !== null &&
+        ev.ocvBaselineV !== undefined &&
+        Number.isFinite(ev.ocvBaselineV)
+          ? ev.ocvBaselineV
+          : null;
+    } else {
+      x = index + 1;
+    }
+
+    return {
+      x,
+      y: convertY(rawOhm),
+      rawOhm,
+      actualTimeMin,
+      polarity,
+    };
+  });
+
+  const hasBidirectional =
+    points.some((p) => p.polarity === 'discharge') &&
+    points.some((p) => p.polarity === 'charge');
+
+  return {
+    effectiveXMode,
+    yAxisMode,
+    xHeaderBase,
+    yHeaderBase,
+    xOriginLabel,
+    yOriginLabel,
+    hasBidirectional,
+    points,
+  };
 }
 
 /**
@@ -275,7 +549,8 @@ function terminalDcr(event: DcrBatchEventV1): number | null {
  * Time–voltage preserves exact floating-point minutes (so 5 s sampling and 30 s
  * DCR pulses are never collapsed onto integer minutes) and aligns t = 0 at the
  * first active step by default (`trimInitialRest = true`). Time–DCR uses the
- * first four chronological DCR events at the fixed 50/150/250/350 min positions.
+ * fixed 50/150/250/350 min positions for legacy CFx <= 4-pulse runs and exports
+ * all events without truncation for single-pulse DCIR, HPPC, or multi-pulse protocols.
  */
 export function buildDirectDcrPlotRowsV1(
   sources: readonly DcrDirectPlotSourceV1[],
@@ -285,6 +560,8 @@ export function buildDirectDcrPlotRowsV1(
   const timeDcrPairs: WidePairV1[] = [];
   const seenSampleNames = new Map<string, number>();
   const trimInitialRest = options.trimInitialRest ?? true;
+  const batchXMode = resolveBatchDcrEffectiveXModeV1(sources, options);
+  const resolvedOptions: DcrTraceExportOptionsV1 = { ...options, dcrXAxisMode: batchXMode };
 
   for (const source of sources) {
     const samplePrefix = uniqueSamplePrefix(source.fileName, source.sourceId, seenSampleNames);
@@ -298,16 +575,34 @@ export function buildDirectDcrPlotRowsV1(
       });
     }
 
-    const events = source.events.slice(0, DCR_PLOT_TIME_MINUTES_V1.length);
-    timeDcrPairs.push({
-      xHeader: `${samplePrefix} | Time / min`,
-      yHeader: `${samplePrefix} | DCR / Ω`,
-      xValues: [...DCR_PLOT_TIME_MINUTES_V1],
-      yValues: DCR_PLOT_TIME_MINUTES_V1.map((_, index) => {
-        const value = events[index] === undefined ? null : terminalDcr(events[index]);
-        return value !== null && Number.isFinite(value) ? value : null;
-      }),
-    });
+    const resolved = resolveDcrSeriesForExportV1(source, prepared, resolvedOptions);
+    if (resolved.hasBidirectional) {
+      const dchgPts = resolved.points.filter((pt) => pt.polarity === 'discharge');
+      const chgPts = resolved.points.filter((pt) => pt.polarity === 'charge');
+      if (dchgPts.length > 0) {
+        timeDcrPairs.push({
+          xHeader: `${samplePrefix} (DChg) | ${resolved.xHeaderBase}`,
+          yHeader: `${samplePrefix} (DChg) | ${resolved.yHeaderBase}`,
+          xValues: dchgPts.map((pt) => pt.x),
+          yValues: dchgPts.map((pt) => pt.y),
+        });
+      }
+      if (chgPts.length > 0) {
+        timeDcrPairs.push({
+          xHeader: `${samplePrefix} (Regen Chg) | ${resolved.xHeaderBase}`,
+          yHeader: `${samplePrefix} (Regen Chg) | ${resolved.yHeaderBase}`,
+          xValues: chgPts.map((pt) => pt.x),
+          yValues: chgPts.map((pt) => pt.y),
+        });
+      }
+    } else {
+      timeDcrPairs.push({
+        xHeader: `${samplePrefix} | ${resolved.xHeaderBase}`,
+        yHeader: `${samplePrefix} | ${resolved.yHeaderBase}`,
+        xValues: resolved.points.map((pt) => pt.x),
+        yValues: resolved.points.map((pt) => pt.y),
+      });
+    }
   }
 
   return {

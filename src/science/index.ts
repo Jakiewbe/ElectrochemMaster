@@ -1,6 +1,7 @@
 export * from './contracts';
 export * from './hash';
 export * from './material';
+export * from './materialPresets';
 export * from './qc';
 export * from './soc';
 export * from './time';

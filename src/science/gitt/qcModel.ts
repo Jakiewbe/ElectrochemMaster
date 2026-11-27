@@ -21,7 +21,6 @@ const PRIMARY_HARD_REJECTION_CODES = new Set([
   'ENDPOINT_LOADED_T0_MISSING',
   'ENDPOINT_T0_NOT_LOADED',
   'ENDPOINT_T0_DIRECTION_CONFLICT',
-  'pulse_capacity_qref_unavailable',
   'pulse_capacity_integration_unavailable',
   'delta_es_delta_et_direction_mismatch',
   'wh_metric_not_computable',
@@ -37,6 +36,9 @@ const PRIMARY_HARD_REJECTION_CODES = new Set([
 ]);
 
 function hardPrimaryRejection(finding: QcFinding): boolean {
+  if (finding.code === 'pulse_capacity_qref_unavailable') {
+    return finding.status === 'rejected';
+  }
   return (
     PRIMARY_HARD_REJECTION_CODES.has(finding.code) ||
     finding.code.endsWith('_non_finite_measurement') ||

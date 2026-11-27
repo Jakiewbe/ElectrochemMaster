@@ -27,6 +27,80 @@ export function createCf1MaterialPreset(): MaterialPresetV1 {
   return { ...CF1_MATERIAL_PRESET_V1 };
 }
 
+export type LayeredOxideVariantV1 = 'NCM811' | 'NCM622' | 'NCM523' | 'LCO' | 'LMO';
+
+const LAYERED_OXIDE_SPECS: Readonly<
+  Record<
+    LayeredOxideVariantV1,
+    {
+      materialPresetId: string;
+      displayName: string;
+      molarMassGPerMol: number;
+      densityGPerCm3: number;
+      theoreticalSpecificCapacityMahPerG: number;
+    }
+  >
+> = {
+  NCM811: {
+    materialPresetId: 'NCM811_V1',
+    displayName: 'NCM811 (LiNi₀.₈Co₀.₁Mn₀.₁O₂)',
+    molarMassGPerMol: 97.28,
+    densityGPerCm3: 4.75,
+    theoreticalSpecificCapacityMahPerG: 275,
+  },
+  NCM622: {
+    materialPresetId: 'NCM622_V1',
+    displayName: 'NCM622 (LiNi₀.₆Co₀.₂Mn₀.₂O₂)',
+    molarMassGPerMol: 96.93,
+    densityGPerCm3: 4.72,
+    theoreticalSpecificCapacityMahPerG: 276,
+  },
+  NCM523: {
+    materialPresetId: 'NCM523_V1',
+    displayName: 'NCM523 (LiNi₀.₅Co₀.₂Mn₀.₃O₂)',
+    molarMassGPerMol: 96.46,
+    densityGPerCm3: 4.7,
+    theoreticalSpecificCapacityMahPerG: 278,
+  },
+  LCO: {
+    materialPresetId: 'LCO_V1',
+    displayName: 'LCO (LiCoO₂)',
+    molarMassGPerMol: 97.87,
+    densityGPerCm3: 5.05,
+    theoreticalSpecificCapacityMahPerG: 274,
+  },
+  LMO: {
+    materialPresetId: 'LMO_V1',
+    displayName: 'LMO (LiMn₂O₄)',
+    molarMassGPerMol: 180.81,
+    densityGPerCm3: 4.2,
+    theoreticalSpecificCapacityMahPerG: 148,
+  },
+};
+
+export function createLayeredOxidePreset(
+  variant: LayeredOxideVariantV1 = 'NCM811',
+): MaterialPresetV1 {
+  const spec = LAYERED_OXIDE_SPECS[variant];
+  return {
+    materialPresetId: spec.materialPresetId,
+    materialFamily: 'layered_insertion',
+    displayName: spec.displayName,
+    molarMassGPerMol: spec.molarMassGPerMol,
+    densityGPerCm3: spec.densityGPerCm3,
+    densitySource: 'literature_standard_reference',
+    densityMethod: 'reference_literature_preset',
+    densityStandardUncertainty: null,
+    molarVolumeCm3PerMol: spec.molarMassGPerMol / spec.densityGPerCm3,
+    molarVolumeAuthority: 'derived_from_density',
+    theoreticalSpecificCapacityMahPerG: spec.theoreticalSpecificCapacityMahPerG,
+    presetVersion: '1.0.0',
+    userOverridden: false,
+    mobileIon: 'Li+',
+    electrodeRole: 'cathode',
+  };
+}
+
 function isPositiveFinite(value: number | null): value is number {
   return value !== null && Number.isFinite(value) && value > 0;
 }
@@ -66,9 +140,13 @@ export function calculateTheoreticalQrefAh(material: MaterialPresetV1, activeMas
 export function calculateEquivalentThickness(
   material: MaterialPresetV1,
   geometry: GeometryInputV1,
+  coatedSides: 1 | 2 = 1,
 ): GeometryResultV1 {
   const findings: QcFinding[] = [];
 
+  if (coatedSides !== 1 && coatedSides !== 2) {
+    findings.push(qcFinding('coated_sides_invalid', 'rejected', coatedSides));
+  }
   if (!isPositiveFinite(geometry.activeMassG)) findings.push(qcFinding('active_mass_invalid', 'rejected'));
   if (!isPositiveFinite(geometry.electrodeDiameterCm)) {
     findings.push(qcFinding('electrode_diameter_invalid', 'rejected'));
@@ -136,9 +214,10 @@ export function calculateEquivalentThickness(
     material.molarVolumeAuthority === 'derived_from_density'
       ? (derivedMolarVolume as number)
       : material.molarVolumeCm3PerMol;
+  const totalCoatedAreaCm2 = singleFaceAreaCm2 * coatedSides;
   const equivalentThickness =
     (geometry.activeMassG * authoritativeMolarVolume) /
-    (material.molarMassGPerMol * singleFaceAreaCm2);
+    (material.molarMassGPerMol * totalCoatedAreaCm2);
 
   let relativeUncertainty: number | null = null;
   if (

@@ -324,4 +324,91 @@ describe('release export model', () => {
     expect(csv).toContain('"-2.5"');
     expect(csv).not.toContain('"\'-1.25"');
   });
+
+  it('exports multi-chemistry GITT fields, real Manifest applicability/scope, and DCR polarity/SOC/HPPC fields', () => {
+    const { analysis, loaded, recipePlan, result, settings } = fixture();
+    const ncmMaterial = {
+      ...settings.material,
+      materialPresetId: 'ncm811',
+      materialFamily: 'layered_insertion' as const,
+      displayName: 'NCM811',
+      mobileIon: 'Li+' as const,
+    };
+    const ncmResult = {
+      ...result,
+      modelApplicability: 'supported' as const,
+      interpretationScope: 'solid_state_chemical_diffusivity' as const,
+      diffusionGeometryMode: 'spherical_particle' as const,
+      coatedSides: 2 as const,
+      particleRadiusUm: 10,
+      twoPhasePlateauSuspected: false,
+      irDropV: 0.015,
+      polarizationOverpotentialV: 0.042,
+      apparentPulseResistanceOhm: 75,
+    };
+    const ncmAnalysis = {
+      ...analysis,
+      gittResults: [ncmResult],
+    } as unknown as NewareAnalysisBundle;
+
+    const gittRelease = buildReleaseExportModel({
+      loaded,
+      analysis: ncmAnalysis,
+      resolvedSettings: { ...settings, material: ncmMaterial, diffusionGeometryMode: 'spherical_particle', coatedSides: 2, particleRadiusUm: 10 },
+      recipePlan,
+      exportedAtIso: '2026-07-18T01:02:03.000Z',
+    });
+
+    expect(gittRelease.auditRows[0]).toMatchObject({
+      metricDisplayName: 'WH 球形颗粒端点手算法表观传输结果',
+      mobileIon: 'Li+',
+      diffusionGeometryMode: 'spherical_particle',
+      coatedSides: 2,
+      particleRadiusUm: 10,
+      twoPhasePlateauSuspected: false,
+      irDropMv: 15,
+      polarizationOverpotentialMv: 42,
+      apparentPulseResistanceOhm: 75,
+    });
+    expect(gittRelease.manifestRows).toContainEqual({ key: 'modelApplicability', value: 'supported' });
+    expect(gittRelease.manifestRows).toContainEqual({ key: 'interpretationScope', value: 'solid_state_chemical_diffusivity' });
+
+    const dcrAnalysis = {
+      ...analysis,
+      classification: { analysisKind: 'dcr' },
+      gittResults: [],
+      dcrResults: [{
+        eventId: 'hppc-1',
+        protocolRole: 'dcr_pulse',
+        requestedMetric: 'DCR_10s',
+        resistanceOhm: 0.032,
+        diagnosticCandidateResistanceOhm: 0.032,
+        calculationState: 'computed',
+        qcStatus: 'valid',
+        qcCodes: [],
+        calculationMethod: 'rest_to_pulse_exact_tick_v1',
+        pulsePolarity: 'charge',
+        ocvBaselineV: 3.72,
+        socPrePulsePct: 60,
+        hppcPairId: 'pair-2',
+        earlyCutoffTerminated: true,
+      }],
+    } as unknown as NewareAnalysisBundle;
+
+    const dcrRelease = buildReleaseExportModel({
+      loaded,
+      analysis: dcrAnalysis,
+      resolvedSettings: null,
+      recipePlan,
+      exportedAtIso: '2026-07-18T01:02:03.000Z',
+    });
+    expect(dcrRelease.auditRows[0]).toMatchObject({
+      resultType: 'dcr',
+      pulsePolarity: 'charge',
+      ocvBaselineV: 3.72,
+      socPrePulsePct: 60,
+      hppcPairId: 'pair-2',
+      earlyCutoffTerminated: true,
+    });
+  });
 });

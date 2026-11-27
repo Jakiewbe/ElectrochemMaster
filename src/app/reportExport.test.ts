@@ -87,4 +87,26 @@ describe('report export sheet plan', () => {
       ['Median voltage / V', 'D_Li / cm²·s^-1'],
     ]);
   });
+
+  it('supports optional dynamic fallback columns for GITT diffusivity and DCR summary sheets', () => {
+    const sheets = buildReportSheets({
+      scope: 'project',
+      projectOverview: [],
+      dcrResults: [],
+      dcrTimeVoltage: [],
+      dcrTimeDcr: [],
+      gittTimeVoltage: [],
+      gittPulseResponse: [],
+      gittTauVoltage: [],
+      gittMedianDli: [],
+      gittMedianDliCommon: [],
+      manifest: [],
+      gittDiffusivitySheetColumns: ['SOC / %', 'D_Na / cm²·s^-1'],
+      dcrSheetColumns: ['SOC / %', 'ASR / Ω·cm²'],
+    });
+
+    expect(sheets.find((s) => s.name === 'DCR 时间-DCR')?.columns).toEqual(['SOC / %', 'ASR / Ω·cm²']);
+    expect(sheets.find((s) => s.name === 'Full_Eligible_Data')?.columns).toEqual(['SOC / %', 'D_Na / cm²·s^-1']);
+    expect(sheets.find((s) => s.name === 'Common_Voltage_Range')?.columns).toEqual(['SOC / %', 'D_Na / cm²·s^-1']);
+  });
 });

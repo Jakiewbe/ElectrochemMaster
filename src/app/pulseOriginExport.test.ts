@@ -6,6 +6,7 @@ import { analyzeNewareDataset } from './analyze';
 import { buildPulseOriginExportPayloadV1 } from './pulseOriginExport';
 import type { GittDirectPlotSourceV1 } from './gittPlotExport';
 import type { DcrDirectPlotSourceV1 } from './dcrPlotExport';
+import type { UniversalGittSequenceProfileV1 } from '../product/gitt/universalGittProfile';
 import {
   buildLinearAxisTicks,
   resolveReferenceLabelPositions,
@@ -522,5 +523,358 @@ describe('buildPulseOriginExportPayloadV1', () => {
       dcrSources: [],
     });
     expect(autoPayload.gitt_samples[0].tau_fit_is_manual).toBeUndefined();
+  });
+
+  it('packages multi-ion GITT labels, capacity/SOC X values, two-phase flags, and bidirectional HPPC SOC/ASR DCR payloads', () => {
+    const naProfile = {
+      schema: 'universal-gitt-sequence-profile-v1',
+      profileVersion: '1.0.0',
+      isCfxComparative: false,
+      materialPresetId: 'hard_carbon',
+      materialFamily: 'disordered_carbon',
+      materialDisplayName: 'Hard Carbon',
+      mobileIon: 'Na+',
+      diffusivitySymbolPlain: 'D_Na',
+      diffusivitySymbolUi: 'D_Na⁺',
+      diffusivitySymbolOrigin: '\\i(D)\\-(Na\\+(+))',
+      electrodeRole: 'anode',
+      cellConfiguration: 'half_cell',
+      diffusionGeometryMode: 'planar_equivalent',
+      coatedSides: 1,
+      particleRadiusUm: null,
+      activeMassG: 0.002,
+      qrefAh: 0.0006,
+      twoPhaseDominant: false,
+      branches: [],
+      pulses: [
+        {
+          pulseId: 'p1',
+          sourceOrder: 1,
+          polarity: 'discharge',
+          halfCycleIndex: 0,
+          branchId: 'discharge-1',
+          twoPhasePlateauSuspected: false,
+          cumulativeSpecificCapacityMahPerG: 35,
+          socPct: 90,
+          halfCycleProgressPct: 20,
+        },
+        {
+          pulseId: 'p2',
+          sourceOrder: 2,
+          polarity: 'discharge',
+          halfCycleIndex: 0,
+          branchId: 'discharge-1',
+          twoPhasePlateauSuspected: true,
+          cumulativeSpecificCapacityMahPerG: 140,
+          socPct: 50,
+          halfCycleProgressPct: 80,
+        },
+      ],
+      summary: {} as UniversalGittSequenceProfileV1['summary'],
+      advisories: [],
+    } as unknown as UniversalGittSequenceProfileV1;
+
+    const gittSource: GittDirectPlotSourceV1 = {
+      sourceId: 'na1',
+      fileName: 'Na-HardCarbon.ndax',
+      mobileIon: 'Na+',
+      sequenceProfile: naProfile,
+      eligibleMedianPulseIds: new Set(['p1', 'p2']),
+      bundle: {
+        fullTraceRows: [],
+        pulseResponseRows: [],
+        tauVoltageRows: [],
+        sqrtFitRows: [],
+        regressionWindowRows: [],
+        whVoltageRows: [
+          { pulseId: 'p1', pulseOrder: 1, medianVoltageV: 0.52, whEndpointResultCm2PerS: 1.5e-11, deltaEtV: -0.05 } as GittDirectPlotSourceV1['bundle']['whVoltageRows'][number],
+          { pulseId: 'p2', pulseOrder: 2, medianVoltageV: 0.09, whEndpointResultCm2PerS: 8.0e-13, deltaEtV: -0.03 } as GittDirectPlotSourceV1['bundle']['whVoltageRows'][number],
+        ],
+      },
+    };
+
+    const hppcSource: DcrDirectPlotSourceV1 = {
+      sourceId: 'hppc1',
+      fileName: 'HPPC-NCM.ndax',
+      canonicalRows: [],
+      electrodeAreaCm2: 2.0,
+      events: [100, 80, 60, 40, 20].flatMap((soc, idx) => ([
+        {
+          eventId: `d-${idx}`,
+          protocolKind: 'hppc_bidirectional',
+          pulsePolarity: 'discharge',
+          eventTimeMin: 10 + idx * 30,
+          socPrePulsePct: soc,
+          points: [{ key: '10s', reportedResistanceOhm: 0.03 + idx * 0.002 }],
+        },
+        {
+          eventId: `c-${idx}`,
+          protocolKind: 'hppc_bidirectional',
+          pulsePolarity: 'charge',
+          eventTimeMin: 12 + idx * 30,
+          socPrePulsePct: soc,
+          points: [{ key: '10s', reportedResistanceOhm: 0.025 + idx * 0.002 }],
+        },
+      ])) as unknown as DcrDirectPlotSourceV1['events'],
+    };
+
+    const payload = buildPulseOriginExportPayloadV1({
+      scope: 'project',
+      stylePreset: 'nature_clean',
+      gittXAxisMode: 'specific_capacity',
+      includeTwoPhasePoints: false,
+      dcrXAxisMode: 'auto',
+      dcrYAxisMode: 'asr_ohm_cm2',
+      gittSources: [gittSource],
+      dcrSources: [hppcSource],
+    });
+
+    const gs = payload.gitt_samples[0];
+    expect(gs.mobile_ion).toBe('Na+');
+    expect(gs.y_axis_label).toBe('\\i(D)\\-(Na\\+(+)) (cm\\+(2) s\\+(-1))');
+    expect(gs.x_axis_mode).toBe('specific_capacity');
+    expect(gs.x_axis_label).toBe('Specific Capacity (mAh g\\+(-1))');
+    expect(gs.d_li_x_values).toEqual([35]);
+    expect(gs.d_li_cm2_s).toEqual([1.5e-11]);
+    expect(gs.d_li_two_phase_suspected).toEqual([false]);
+
+    const ds = payload.dcr_samples[0];
+    expect(ds.dcr_x_values).toHaveLength(10);
+    expect(ds.dcr_x_label).toBe('SOC (%)');
+    expect(ds.dcr_y_label).toBe('ASR (\\g(W)·cm\\+(2))');
+    expect(ds.dcr_y_values?.[0]).toBeCloseTo(0.06, 6);
+    expect(ds.dcr_polarity?.slice(0, 2)).toEqual(['discharge', 'charge']);
+  });
+
+  it('keeps Origin GITT SOC empty when uncalibrated, supports progress X-axis, exports plateau eta/R_app on linear scale, and enforces batch-uniform DCR X-axis', () => {
+    const seqProfile = {
+      schema: 'universal-gitt-sequence-profile-v1',
+      profileVersion: '1.0.0',
+      isCfxComparative: false,
+      materialPresetId: 'lfp',
+      materialFamily: 'olivine_two_phase',
+      materialDisplayName: 'LFP',
+      mobileIon: 'Li+',
+      diffusivitySymbolPlain: 'D_Li',
+      diffusivitySymbolUi: 'D_Li⁺',
+      diffusivitySymbolOrigin: '\\i(D)\\-(Li\\+(+))',
+      electrodeRole: 'cathode',
+      cellConfiguration: 'half_cell',
+      diffusionGeometryMode: 'planar_equivalent',
+      coatedSides: 1,
+      particleRadiusUm: null,
+      activeMassG: 0.002,
+      qrefAh: null,
+      twoPhaseDominant: true,
+      branches: [],
+      pulses: [
+        {
+          pulseId: 'p1',
+          sourceOrder: 1,
+          polarity: 'discharge',
+          halfCycleIndex: 1,
+          branchId: 'discharge-1',
+          twoPhasePlateauSuspected: false,
+          displayEligible: true,
+          overpotentialEligible: true,
+          polarizationOverpotentialMv: 25,
+          apparentPulseResistanceOhm: 12.5,
+          cumulativeSpecificCapacityMahPerG: 20,
+          socPct: null,
+          halfCycleProgressPct: 20,
+        },
+        {
+          pulseId: 'p2',
+          sourceOrder: 2,
+          polarity: 'discharge',
+          halfCycleIndex: 1,
+          branchId: 'discharge-1',
+          twoPhasePlateauSuspected: true,
+          displayEligible: false,
+          overpotentialEligible: true,
+          polarizationOverpotentialMv: 62,
+          apparentPulseResistanceOhm: 31,
+          cumulativeSpecificCapacityMahPerG: 90,
+          socPct: null,
+          halfCycleProgressPct: 80,
+        },
+      ],
+      summary: {} as UniversalGittSequenceProfileV1['summary'],
+      advisories: [],
+    } as unknown as UniversalGittSequenceProfileV1;
+
+    const gittSource: GittDirectPlotSourceV1 = {
+      sourceId: 'lfp-1',
+      fileName: 'LFP.ndax',
+      mobileIon: 'Li+',
+      sequenceProfile: seqProfile,
+      eligibleMedianPulseIds: new Set(['p1']),
+      bundle: {
+        fullTraceRows: [],
+        pulseResponseRows: [],
+        tauVoltageRows: [],
+        sqrtFitRows: [],
+        regressionWindowRows: [],
+        whVoltageRows: [
+          { pulseId: 'p1', pulseOrder: 1, medianVoltageV: 3.55, whEndpointResultCm2PerS: 1e-11, deltaEsV: -0.02, deltaEtV: -0.045 } as GittDirectPlotSourceV1['bundle']['whVoltageRows'][number],
+          { pulseId: 'p2', pulseOrder: 2, medianVoltageV: 3.41, whEndpointResultCm2PerS: null, deltaEsV: 0, deltaEtV: -0.062 } as GittDirectPlotSourceV1['bundle']['whVoltageRows'][number],
+        ],
+      },
+    };
+
+    const uncalSocPayload = buildPulseOriginExportPayloadV1({
+      scope: 'gitt',
+      stylePreset: 'nature_clean',
+      gittXAxisMode: 'soc',
+      gittSources: [gittSource],
+      dcrSources: [],
+    });
+    expect(uncalSocPayload.gitt_samples[0].d_li_x_values).toEqual([]);
+    expect(uncalSocPayload.gitt_samples[0].d_li_cm2_s).toEqual([]);
+    expect(uncalSocPayload.gitt_samples[0].y_scale).toBeUndefined();
+    expect(uncalSocPayload.gitt_samples[0].y_metric_mode).toBeUndefined();
+
+    const progressPayload = buildPulseOriginExportPayloadV1({
+      scope: 'gitt',
+      stylePreset: 'nature_clean',
+      gittXAxisMode: 'progress',
+      gittSources: [gittSource],
+      dcrSources: [],
+    });
+    expect(progressPayload.gitt_samples[0].x_axis_mode).toBe('progress');
+    expect(progressPayload.gitt_samples[0].x_axis_label).toBe('Half-Cycle Progress (%)');
+    expect(progressPayload.gitt_samples[0].d_li_x_values).toEqual([20]);
+
+    const etaPayload = buildPulseOriginExportPayloadV1({
+      scope: 'gitt',
+      stylePreset: 'nature_clean',
+      gittYMetricMode: 'overpotential',
+      gittSources: [gittSource],
+      dcrSources: [],
+    });
+    expect(etaPayload.reverse_dli_y).toBe(false);
+    expect(etaPayload.gitt_samples[0]).toMatchObject({
+      y_metric_mode: 'overpotential',
+      y_scale: 'linear',
+      y_axis_label: 'Overpotential \\g(h) (mV)',
+      median_voltage_v: [3.55, 3.41],
+      d_li_cm2_s: [25, 62],
+    });
+
+    const rAppPayload = buildPulseOriginExportPayloadV1({
+      scope: 'gitt',
+      stylePreset: 'nature_clean',
+      gittYMetricMode: 'apparent_r',
+      gittSources: [gittSource],
+      dcrSources: [],
+    });
+    expect(rAppPayload.gitt_samples[0]).toMatchObject({
+      y_metric_mode: 'apparent_r',
+      y_scale: 'linear',
+      y_axis_label: 'Apparent Pulse R (\\g(W))',
+      median_voltage_v: [3.55, 3.41],
+      d_li_cm2_s: [12.5, 31],
+    });
+
+    const hppcSource: DcrDirectPlotSourceV1 = {
+      sourceId: 'hppc',
+      fileName: 'HPPC.ndax',
+      canonicalRows: [],
+      events: [
+        {
+          eventId: 'h1',
+          protocolKind: 'hppc_bidirectional',
+          pulsePolarity: 'discharge',
+          eventTimeMin: 10,
+          socPrePulsePct: 90,
+          points: [{ key: '10s', reportedResistanceOhm: 0.03 }],
+        },
+        {
+          eventId: 'h2',
+          protocolKind: 'hppc_bidirectional',
+          pulsePolarity: 'charge',
+          eventTimeMin: 12,
+          socPrePulsePct: 40,
+          points: [{ key: '10s', reportedResistanceOhm: 0.025 }],
+        },
+      ] as unknown as DcrDirectPlotSourceV1['events'],
+    };
+    const timeOnlyDcirSource: DcrDirectPlotSourceV1 = {
+      sourceId: 'dcir',
+      fileName: 'DCIR_time_only.ndax',
+      canonicalRows: [],
+      events: [
+        {
+          eventId: 'd1',
+          protocolKind: 'single_pulse',
+          pulsePolarity: 'discharge',
+          eventTimeMin: 25,
+          socPrePulsePct: null,
+          points: [{ key: '10s', reportedResistanceOhm: 0.05 }],
+        },
+      ] as unknown as DcrDirectPlotSourceV1['events'],
+    };
+
+    const mixedDcrPayload = buildPulseOriginExportPayloadV1({
+      scope: 'dcr',
+      stylePreset: 'nature_clean',
+      dcrXAxisMode: 'auto',
+      gittSources: [],
+      dcrSources: [hppcSource, timeOnlyDcirSource],
+    });
+    expect(mixedDcrPayload.dcr_samples[0].dcr_x_label).toBe('Time (min)');
+    expect(mixedDcrPayload.dcr_samples[0].dcr_x_values).toEqual([10, 12]);
+    expect(mixedDcrPayload.dcr_samples[1].dcr_x_label).toBe('Time (min)');
+    expect(mixedDcrPayload.dcr_samples[1].dcr_x_values).toEqual([25]);
+
+    const nullMedianPlateauSource: GittDirectPlotSourceV1 = {
+      sourceId: 'lfp-null-median',
+      fileName: 'LFP_NoCapCol.csv',
+      mobileIon: 'Li+',
+      sequenceProfile: {
+        pulses: [
+          {
+            pulseId: 'p-flat',
+            sourceOrder: 1,
+            polarity: 'discharge',
+            halfCycleIndex: 1,
+            branchId: 'discharge-1',
+            twoPhasePlateauSuspected: true,
+            displayEligible: false,
+            overpotentialEligible: true,
+            polarizationOverpotentialMv: 63.25,
+            apparentPulseResistanceOhm: 1.465,
+            cumulativeSpecificCapacityMahPerG: null,
+            socPct: null,
+            halfCycleProgressPct: 50,
+          },
+        ],
+        summary: {} as UniversalGittSequenceProfileV1['summary'],
+        advisories: [],
+      } as unknown as UniversalGittSequenceProfileV1,
+      eligibleMedianPulseIds: new Set(),
+      bundle: {
+        fullTraceRows: [],
+        pulseResponseRows: [],
+        tauVoltageRows: [],
+        sqrtFitRows: [],
+        regressionWindowRows: [],
+        whVoltageRows: [
+          { pulseId: 'p-flat', pulseOrder: 1, medianVoltageV: null, whEndpointResultCm2PerS: null, deltaEsV: 0, deltaEtV: -0.06325 } as GittDirectPlotSourceV1['bundle']['whVoltageRows'][number],
+        ],
+      },
+    };
+    const flatEtaProgress = buildPulseOriginExportPayloadV1({
+      scope: 'gitt',
+      stylePreset: 'nature_clean',
+      gittXAxisMode: 'progress',
+      gittYMetricMode: 'overpotential',
+      includeTwoPhasePoints: true,
+      gittSources: [nullMedianPlateauSource],
+      dcrSources: [],
+    });
+    expect(flatEtaProgress.gitt_samples[0].d_li_x_values).toEqual([50]);
+    expect(flatEtaProgress.gitt_samples[0].d_li_cm2_s).toEqual([63.25]);
+    expect(flatEtaProgress.gitt_samples[0].median_voltage_v).toEqual([null]);
   });
 });

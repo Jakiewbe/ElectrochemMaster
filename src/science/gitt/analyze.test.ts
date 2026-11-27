@@ -1,9 +1,11 @@
 import type {
   CanonicalRowV1,
   GittPulseInputV1,
+  DiffusionGeometryModeV1,
   MaterialPresetV1,
 } from '../contracts';
 import { analyzeGittPulse } from './analyze';
+import { createPresetFromProfileId } from '../materialPresets';
 import { GITT_QC_POLICY_V1 } from './policy';
 import { recordStorageFloat32ResolutionEvidence } from '../measurementResolution';
 
@@ -146,7 +148,8 @@ function makeInput(options: InputOptions = {}): GittPulseInputV1 {
   };
 }
 
-function expectClose(actual: number | null, expected: number, rtol: number, atol: number): void {
+function expectClose(actual: number | null | undefined, expected: number, rtol: number, atol: number): void {
+  expect(actual).toBeDefined();
   expect(actual).not.toBeNull();
   expect(Math.abs((actual as number) - expected)).toBeLessThanOrEqual(atol + rtol * Math.abs(expected));
 }
@@ -402,5 +405,125 @@ describe('GITT V1 WH planar manual endpoint method', () => {
     expect(result.dodPrePulsePct).toBe(25);
     expect(result.cumulativeNetCapacityAh).toBe(-0.00025);
     expect(result.socCapacitySource).toBe('vendor');
+  });
+});
+
+
+describe('GITT multi-chemistry dual-geometry and plateau diagnostics', () => {
+  it('halves L and quarters D for double-sided coated planar electrodes', () => {
+    const single = analyzeGittPulse(makeInput());
+    const doubleInput = makeInput();
+    doubleInput.config.coatedSides = 2;
+    const double = analyzeGittPulse(doubleInput);
+
+    expect(double.coatedSides).toBe(2);
+    expect(double.singleFaceAreaCm2).toBeCloseTo(single.singleFaceAreaCm2 as number, 15);
+    expect(double.activeMaterialEquivalentThicknessCm).toBeCloseTo(
+      (single.activeMaterialEquivalentThicknessCm as number) / 2,
+      15,
+    );
+    expect(double.characteristicDiffusionLengthCm).toBeCloseTo(
+      (single.characteristicDiffusionLengthCm as number) / 2,
+      15,
+    );
+    expectClose(double.metricValueCm2PerS, (single.metricValueCm2PerS as number) / 4, 1e-12, 1e-18);
+  });
+
+  it('computes spherical particle diffusivity without activeMassG or qrefAh and keeps qcStatus at review', () => {
+    const input = makeInput({ qrefAh: null });
+    input.material = createPresetFromProfileId('ncm811');
+    input.config.activeMassG = 0;
+    input.config.electrodeDiameterCm = 0;
+    input.config.diffusionGeometryMode = 'spherical_particle';
+    input.config.particleRadiusUm = 5;
+
+    const result = analyzeGittPulse(input);
+    expect(result.calculationState).toBe('computed');
+    expect(result.qcStatus).toBe('review');
+    expect(result.modelFamily).toBe('WEPPNER_HUGGINS_SPHERICAL');
+    expect(result.calculationMethod).toBe('wh_spherical_manual_endpoint');
+    expect(result.diffusionGeometryMode).toBe('spherical_particle');
+    expect(result.particleRadiusUm).toBe(5);
+    expect(result.singleFaceAreaCm2).toBeNull();
+    expect(result.activeMaterialEquivalentThicknessCm).toBeNull();
+    expectClose(result.characteristicDiffusionLengthCm, 5e-4 / 3, 1e-12, 1e-18);
+    expect(result.metricValueCm2PerS).not.toBeNull();
+    const particleRadiusCm = 5 * 1e-4;
+    expectClose(
+      result.dimensionlessPulseTime,
+      ((result.metricValueCm2PerS as number) * (result.pulseDurationS as number)) / particleRadiusCm ** 2,
+      1e-12,
+      1e-18,
+    );
+    expectClose(
+      result.dimensionlessFitTime,
+      ((result.metricValueCm2PerS as number) * (result.fitEndTimeS as number)) / particleRadiusCm ** 2,
+      1e-12,
+      1e-18,
+    );
+
+    const qrefFinding = result.qcFindings.find((f) => f.code === 'pulse_capacity_qref_unavailable');
+    expect(qrefFinding?.status).toBe('review');
+    expect(result.primaryEndpointQcStatus).toBe('review');
+    expect(result.primaryComparisonEligibility).toBe('included_with_warnings');
+
+    const badRadiusInput = makeInput({ qrefAh: null });
+    badRadiusInput.config.diffusionGeometryMode = 'spherical_particle' as DiffusionGeometryModeV1;
+    badRadiusInput.config.particleRadiusUm = 0;
+    const rejected = analyzeGittPulse(badRadiusInput);
+    expect(rejected.calculationState).toBe('not_computable');
+    expect(rejected.qcCodes).toContain('particle_radius_invalid');
+  });
+
+  it('detects two-phase plateau suspected behavior and emits polarization companion metrics', () => {
+    const lfp = createPresetFromProfileId('lfp');
+    const base = makeInput({ deltaEsV: 0.0008, slope: 0.01 });
+    base.material = lfp;
+    const result = analyzeGittPulse(base);
+
+    expect(result.twoPhasePlateauSuspected).toBe(true);
+    expect(result.qcCodes).toContain('two_phase_plateau_suspected');
+    expectClose(result.irDropV, 0.005, 1e-12, 1e-12);
+    expectClose(result.polarizationOverpotentialV, Math.abs(0.1 - 0.0008), 1e-12, 1e-12);
+    expectClose(result.apparentPulseResistanceOhm, 0.105 / 1e-6, 1e-12, 1e-6);
+
+    const normalRamp = analyzeGittPulse(makeInput());
+    expect(normalRamp.twoPhasePlateauSuspected).toBe(false);
+    expect(normalRamp.qcCodes).not.toContain('two_phase_plateau_suspected');
+  });
+
+  it('classifies model applicability accurately across new material families', () => {
+    const zn = makeInput();
+    zn.material = createPresetFromProfileId('zn_cathode');
+    const znResult = analyzeGittPulse(zn);
+    expect(znResult.modelApplicability).toBe('limited');
+    expect(znResult.interpretationScope).toBe('model_dependent_apparent_transport');
+
+    for (const profileId of [
+      'lfp',
+      'graphite',
+      'hard_carbon',
+      'si_c',
+      'assb_cathode',
+      'mno2_primary',
+      'custom',
+    ] as const) {
+      const item = makeInput();
+      item.material = createPresetFromProfileId(profileId);
+      const res = analyzeGittPulse(item);
+      expect(res.modelApplicability).toBe('limited');
+      expect(res.interpretationScope).toBe('model_dependent_apparent_transport');
+    }
+  });
+
+  it('downgrades full-cell terminal voltage measurements to apparent cell kinetic response', () => {
+    const fullCell = makeInput();
+    fullCell.material = createPresetFromProfileId('ncm811');
+    fullCell.config.cellConfiguration = 'full_cell';
+    const result = analyzeGittPulse(fullCell);
+
+    expect(result.modelApplicability).toBe('limited');
+    expect(result.interpretationScope).toBe('full_cell_apparent_response');
+    expect(result.qcCodes).toContain('full_cell_terminal_voltage_apparent_response');
   });
 });

@@ -1,4 +1,5 @@
 import type {
+  DiffusionGeometryModeV1,
   GittPulseInputV1,
   GittResultV1,
   ModelAssessmentV1,
@@ -9,9 +10,12 @@ import { median, robustCoefficientOfVariation } from '../math/statistics';
 import { resolutionEvidenceFindings } from '../measurementResolution';
 import { qcFinding, resultStateFromFindings } from '../qc';
 import {
+  aggregatePulseUniqueTicks,
   aggregateUniqueTicks,
   buildPulseTimeline,
   maximumResolutionSeconds,
+  nanosecondsToSeconds,
+  tickNanoseconds,
   type TimedPulsePoint,
 } from './aggregation';
 import {
@@ -83,24 +87,36 @@ function lastObservedRestVoltage(rows: GittPulseInputV1['preRestRows']): number 
 function modelAssessment(input: GittPulseInputV1): ModelAssessmentV1 & {
   metricKind: GittResultV1['metricKind'];
 } {
+  const modelFamily: ModelAssessmentV1['modelFamily'] =
+    input.config.diffusionGeometryMode === 'spherical_particle'
+      ? 'WEPPNER_HUGGINS_SPHERICAL'
+      : 'WEPPNER_HUGGINS_PLANAR';
   if (input.material.materialFamily === 'cfx_conversion') {
     return {
-      modelFamily: 'WEPPNER_HUGGINS_PLANAR',
+      modelFamily,
       modelApplicability: 'limited',
       interpretationScope: 'comparative_index_only',
       metricKind: 'wh_comparative_transport_index',
     };
   }
+  if (input.config.cellConfiguration === 'full_cell') {
+    return {
+      modelFamily,
+      modelApplicability: 'limited',
+      interpretationScope: 'full_cell_apparent_response',
+      metricKind: 'apparent_chemical_diffusivity',
+    };
+  }
   if (input.material.materialFamily === 'layered_insertion') {
     return {
-      modelFamily: 'WEPPNER_HUGGINS_PLANAR',
+      modelFamily,
       modelApplicability: 'supported',
       interpretationScope: 'solid_state_chemical_diffusivity',
       metricKind: 'apparent_chemical_diffusivity',
     };
   }
   return {
-    modelFamily: 'WEPPNER_HUGGINS_PLANAR',
+    modelFamily,
     modelApplicability: 'limited',
     interpretationScope: 'model_dependent_apparent_transport',
     metricKind: 'apparent_chemical_diffusivity',
@@ -222,6 +238,16 @@ function relativeMetricUncertainty(
 export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
   const assessment = modelAssessment(input);
   const findings: QcFinding[] = [];
+  if (input.config.cellConfiguration === 'full_cell' && input.material.materialFamily !== 'cfx_conversion') {
+    findings.push(
+      qcFinding(
+        'full_cell_terminal_voltage_apparent_response',
+        'review',
+        null,
+        '全电池二电极端电压同时叠加正负极极化与浓差分布，当前输出仅代表整芯表观动力学响应，不能直接等同于单电极固相化学扩散系数。',
+      ),
+    );
+  }
   if (input.config.qcPolicyId !== POLICY.id) {
     findings.push(
       qcFinding(
@@ -269,7 +295,11 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
   const geometry = analyzeEquivalentGeometry(input);
   findings.push(...geometry.findings);
 
-  const pulseTicks = aggregateUniqueTicks(input.pulseRows);
+  const {
+    ticks: pulseTicks,
+    mixedUnloadedT0Filtered,
+    filteredUnloadedT0RowIds,
+  } = aggregatePulseUniqueTicks(input.pulseRows, input.config.currentResolutionA);
   const pulseStepIds = new Set(pulseTicks.map((point) => point.analysisStepId));
   if (pulseTicks.length === 0) findings.push(qcFinding('pulse_absent', 'rejected'));
   if (pulseStepIds.size !== 1) {
@@ -279,6 +309,16 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
         'rejected',
         pulseStepIds.size,
         'GITT pulse input must contain exactly one analysis step; equal ticks across steps are never merged.',
+      ),
+    );
+  }
+  if (mixedUnloadedT0Filtered) {
+    findings.push(
+      qcFinding(
+        'ENDPOINT_T0_MIXED_UNLOADED_FILTERED',
+        'review',
+        filteredUnloadedT0RowIds.length,
+        'Unloaded switching record(s) sharing the t=0 physical tick were excluded from the loaded t=0 onset average.',
       ),
     );
   }
@@ -318,6 +358,28 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     );
   }
   const pulseT0Point = t0Selection.point;
+  if (pulseT0Point !== null) {
+    let preRestLastNs: bigint | null = null;
+    for (const preRow of input.preRestRows) {
+      if (!finite(preRow.voltageV) || !finite(preRow.currentA) || preRow.timeResolutionNs <= 0n) continue;
+      const absNs = tickNanoseconds(preRow.elapsedTimeTicks, preRow.timeResolutionNs);
+      if (preRestLastNs === null || absNs > preRestLastNs) preRestLastNs = absNs;
+    }
+    const noIndependentTransitionClock =
+      pulseT0Point.stepElapsedTimeNs === null ||
+      input.pulseRows[0]?.sourceStream === 'land:cex:binary';
+    if (noIndependentTransitionClock && preRestLastNs !== null && pulseT0Point.elapsedTimeNs > preRestLastNs) {
+      const gapS = nanosecondsToSeconds(pulseT0Point.elapsedTimeNs - preRestLastNs);
+      findings.push(
+        qcFinding(
+          'ENDPOINT_T0_DELAYED_FIRST_SAMPLE',
+          'review',
+          gapS,
+          'No step-boundary clock is available and the first loaded pulse sample occurs after an unrecorded gap from pre-rest end; onset iR and DeltaEt may include switching delay.',
+        ),
+      );
+    }
+  }
   const loadedPulsePoints = timeline.filter((point) => point.timeS > 0);
   const pulseStartPoint = loadedPulsePoints.length
     ? loadedPulsePoints.reduce(
@@ -384,7 +446,17 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
       ? postRestEndPotentialV - postRestLastRawVoltageV
       : null;
   const fitEndTimeS = fit ? fit.points[fit.points.length - 1].timeS : null;
-  const lengthCm = geometry.activeMaterialEquivalentThicknessCm;
+  const diffusionGeometryMode: DiffusionGeometryModeV1 = geometry.diffusionGeometryMode;
+  const isSphericalMode = diffusionGeometryMode === 'spherical_particle';
+  const lengthCm = isSphericalMode
+    ? geometry.characteristicDiffusionLengthCm
+    : geometry.activeMaterialEquivalentThicknessCm;
+  const effectiveLengthUncertaintyCm = isSphericalMode
+    ? null
+    : geometry.equivalentThicknessStandardUncertaintyCm;
+  const effectiveRelativeLengthUncertainty = isSphericalMode
+    ? null
+    : geometry.relativeEquivalentThicknessUncertainty;
   const deltaEtV =
     finite(pulseT0VoltageV) && finite(pulseEndVoltageV)
       ? pulseEndVoltageV - pulseT0VoltageV
@@ -488,13 +560,23 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
           5 * noiseFloorV,
         )
       : null;
+  const fourierLengthCm =
+    isSphericalMode && finite(geometry.particleRadiusUm) && geometry.particleRadiusUm > 0
+      ? geometry.particleRadiusUm * 1e-4
+      : lengthCm;
   const dimensionlessFitTime =
-    finite(diagnosticCandidateMetricValueCm2PerS) && finite(fitEndTimeS) && finite(lengthCm) && lengthCm > 0
-      ? (diagnosticCandidateMetricValueCm2PerS * fitEndTimeS) / lengthCm ** 2
+    finite(diagnosticCandidateMetricValueCm2PerS) &&
+    finite(fitEndTimeS) &&
+    finite(fourierLengthCm) &&
+    fourierLengthCm > 0
+      ? (diagnosticCandidateMetricValueCm2PerS * fitEndTimeS) / fourierLengthCm ** 2
       : null;
   const dimensionlessPulseTime =
-    finite(diagnosticCandidateMetricValueCm2PerS) && finite(pulseDurationS) && finite(lengthCm) && lengthCm > 0
-      ? (diagnosticCandidateMetricValueCm2PerS * pulseDurationS) / lengthCm ** 2
+    finite(diagnosticCandidateMetricValueCm2PerS) &&
+    finite(pulseDurationS) &&
+    finite(fourierLengthCm) &&
+    fourierLengthCm > 0
+      ? (diagnosticCandidateMetricValueCm2PerS * pulseDurationS) / fourierLengthCm ** 2
       : null;
 
   const medianVoltageV =
@@ -512,7 +594,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     findings.push(
       qcFinding(
         'pulse_capacity_qref_unavailable',
-        'rejected',
+        isSphericalMode || input.material.theoreticalSpecificCapacityMahPerG === null ? 'review' : 'rejected',
         input.config.qrefAh,
         'Small-perturbation applicability cannot be established without an explicit positive Qref.',
       ),
@@ -550,7 +632,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
   const relativeUncertainty = relativeMetricUncertainty(
     diagnosticCandidateMetricValueCm2PerS,
     lengthCm,
-    geometry.equivalentThicknessStandardUncertaintyCm,
+    effectiveLengthUncertaintyCm,
     deltaEsV,
     deltaEsStandardUncertaintyV,
     deltaEtV,
@@ -686,6 +768,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     pulseCapacityFraction,
     POLICY.pulseCapacityFraction.validMaximum,
     POLICY.pulseCapacityFraction.reviewMaximum,
+    isSphericalMode ? 'review' : 'rejected',
   );
   addUpperBoundFinding(
     findings,
@@ -704,7 +787,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
   addUpperBoundFinding(
     findings,
     'relative_equivalent_length_uncertainty',
-    geometry.relativeEquivalentThicknessUncertainty,
+    effectiveRelativeLengthUncertainty,
     POLICY.relativeLengthUncertainty.validMaximum,
     POLICY.relativeLengthUncertainty.reviewMaximum,
     'review',
@@ -774,6 +857,41 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     }
   }
 
+  const irDropV =
+    finite(preRestEndPotentialV) && finite(pulseT0VoltageV)
+      ? pulseT0VoltageV - preRestEndPotentialV
+      : null;
+  const polarizationOverpotentialV =
+    finite(deltaEtV) && finite(deltaEsV)
+      ? Math.abs(deltaEtV - deltaEsV)
+      : null;
+  const apparentPulseResistanceOhm =
+    finite(preRestEndPotentialV) &&
+    finite(pulseEndVoltageV) &&
+    finite(medianPulseCurrentA) &&
+    medianPulseCurrentA !== 0
+      ? Math.abs(pulseEndVoltageV - preRestEndPotentialV) / Math.abs(medianPulseCurrentA)
+      : null;
+  const twoPhasePlateauSuspected =
+    finite(deltaEtV) &&
+    finite(deltaEsV) &&
+    ((Math.abs(deltaEsV) < Math.max(3 * noiseFloorV, 0.0015) &&
+      Math.abs(deltaEtV) >= Math.max(5 * noiseFloorV, 0.005)) ||
+      (input.material.twoPhaseDominant === true &&
+        Math.abs(deltaEtV) > 0 &&
+        Math.abs(deltaEsV / deltaEtV) < 0.04));
+
+  if (twoPhasePlateauSuspected) {
+    findings.push(
+      qcFinding(
+        'two_phase_plateau_suspected',
+        'review',
+        Math.abs(deltaEsV as number),
+        '稳态电位差 ΔEs 极小，疑似处于两相共存平台区；建议重点参考极化过电位与内阻，谨慎解释 WH 扩散系数。',
+      ),
+    );
+  }
+
   if (!finite(diagnosticCandidateMetricValueCm2PerS)) {
     findings.push(
       qcFinding(
@@ -821,7 +939,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     interpretationScope: assessment.interpretationScope,
     pulseId: input.pulseId,
     metricKind: assessment.metricKind,
-    calculationMethod: 'wh_planar_manual_endpoint',
+    calculationMethod: isSphericalMode ? 'wh_spherical_manual_endpoint' : 'wh_planar_manual_endpoint',
     metricValueCm2PerS,
     diagnosticCandidateMetricValueCm2PerS,
     regressionCandidateMetricValueCm2PerS,
@@ -833,7 +951,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     activeMassG: Number.isFinite(input.config.activeMassG) ? input.config.activeMassG : null,
     activeMassSourceId: input.config.activeMassSourceId ?? null,
     singleFaceAreaCm2: geometry.singleFaceAreaCm2,
-    activeMaterialEquivalentThicknessCm: lengthCm,
+    activeMaterialEquivalentThicknessCm: geometry.activeMaterialEquivalentThicknessCm,
     pulseDurationS,
     fitEndTimeS,
     preRestEndPotentialV,
@@ -906,5 +1024,13 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     cfx10SlopeQcStatus: cfx10sQuality.status,
     cfx10SlopeQcReasons: cfx10sQuality.reasons,
     primaryComparisonEligibility: endpointQuality.eligibility,
+    characteristicDiffusionLengthCm: lengthCm,
+    diffusionGeometryMode,
+    coatedSides: geometry.coatedSides,
+    particleRadiusUm: geometry.particleRadiusUm,
+    twoPhasePlateauSuspected,
+    irDropV,
+    polarizationOverpotentialV,
+    apparentPulseResistanceOhm,
   };
 }

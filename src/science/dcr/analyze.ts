@@ -84,6 +84,21 @@ export function defaultDcrRequestedMetricsV1(): DcrRequestedMetricV1[] {
   ];
 }
 
+export function standardSinglePulseDcrMetricsV1(
+  toleranceNs: bigint = 250_000_000n,
+): DcrRequestedMetricV1[] {
+  return [
+    { kind: 'first_sample' },
+    { kind: 'exact_time', offsetTicks: 1n, offsetResolutionNs: NANOSECONDS_PER_SECOND, label: 'DCR_1s', toleranceNs },
+    { kind: 'exact_time', offsetTicks: 2n, offsetResolutionNs: NANOSECONDS_PER_SECOND, label: 'DCR_2s', toleranceNs },
+    { kind: 'exact_time', offsetTicks: 5n, offsetResolutionNs: NANOSECONDS_PER_SECOND, label: 'DCR_5s', toleranceNs },
+    { kind: 'exact_time', offsetTicks: 10n, offsetResolutionNs: NANOSECONDS_PER_SECOND, label: 'DCR_10s', toleranceNs },
+    { kind: 'exact_time', offsetTicks: 18n, offsetResolutionNs: NANOSECONDS_PER_SECOND, label: 'DCR_18s', toleranceNs },
+    { kind: 'exact_time', offsetTicks: 30n, offsetResolutionNs: NANOSECONDS_PER_SECOND, label: 'DCR_30s', toleranceNs },
+    { kind: 'pulse_terminal', label: 'DCR_pulse_end' },
+  ];
+}
+
 function metricName(metric: DcrRequestedMetricV1): string {
   return metric.kind === 'first_sample' ? 'DCR_first_sample' : metric.label;
 }
@@ -112,6 +127,15 @@ function emptyResult(
     baselineRowId: null,
     targetRowIds: [],
     ...EMPTY_NUMERIC_FIELDS,
+    ...(input.pulsePolarity !== undefined ? { pulsePolarity: input.pulsePolarity } : {}),
+    ...(input.ocvBaselineV !== undefined ? { ocvBaselineV: input.ocvBaselineV } : {}),
+    ...(input.eventTimeS !== undefined ? { eventTimeS: input.eventTimeS } : {}),
+    ...(input.socPrePulsePct !== undefined ? { socPrePulsePct: input.socPrePulsePct } : {}),
+    ...(input.temperatureC !== undefined ? { temperatureC: input.temperatureC } : {}),
+    ...(input.earlyCutoffTerminated !== undefined
+      ? { earlyCutoffTerminated: input.earlyCutoffTerminated }
+      : {}),
+    ...(input.hppcPairId !== undefined ? { hppcPairId: input.hppcPairId } : {}),
     qcFindings: findings,
   };
 }
@@ -341,6 +365,65 @@ function prepareEvent(input: DcrEventInputV1): PreparedEvent | QcFinding[] {
   };
 }
 
+type ExactTimeSelection = {
+  point: AggregatedPoint | null;
+  excludedByLatencyBound: boolean;
+};
+
+function selectExactTimePoint(
+  points: AggregatedPoint[],
+  requestedNs: bigint | null,
+  toleranceNs?: bigint,
+  unknownLatencyLastPreRestNs?: bigint | null,
+): ExactTimeSelection {
+  if (requestedNs === null) return { point: null, excludedByLatencyBound: false };
+  const effectiveTolNs = toleranceNs !== undefined && toleranceNs > 0n ? toleranceNs : 0n;
+  if (effectiveTolNs === 0n && unknownLatencyLastPreRestNs == null) {
+    return {
+      point: points.find((candidate) => candidate.offsetNs === requestedNs) ?? null,
+      excludedByLatencyBound: false,
+    };
+  }
+  let best: AggregatedPoint | null = null;
+  let bestWorstDiff: bigint | null = null;
+  let bestOffsetDiff: bigint | null = null;
+  let excludedByLatencyBound = false;
+
+  for (const candidate of points) {
+    const offsetDiff =
+      candidate.offsetNs >= requestedNs
+        ? candidate.offsetNs - requestedNs
+        : requestedNs - candidate.offsetNs;
+    if (offsetDiff > effectiveTolNs) continue;
+
+    let worstDiff = offsetDiff;
+    if (unknownLatencyLastPreRestNs !== undefined && unknownLatencyLastPreRestNs !== null) {
+      const fromPreRestNs = candidate.timeNs - unknownLatencyLastPreRestNs;
+      const preRestDiff =
+        fromPreRestNs >= requestedNs
+          ? fromPreRestNs - requestedNs
+          : requestedNs - fromPreRestNs;
+      if (preRestDiff > effectiveTolNs) {
+        excludedByLatencyBound = true;
+        continue;
+      }
+      if (preRestDiff > worstDiff) worstDiff = preRestDiff;
+    }
+
+    if (
+      bestWorstDiff === null ||
+      bestOffsetDiff === null ||
+      worstDiff < bestWorstDiff ||
+      (worstDiff === bestWorstDiff && offsetDiff < bestOffsetDiff)
+    ) {
+      best = candidate;
+      bestWorstDiff = worstDiff;
+      bestOffsetDiff = offsetDiff;
+    }
+  }
+  return { point: best, excludedByLatencyBound };
+}
+
 function selectTarget(
   input: DcrEventInputV1,
   metric: DcrRequestedMetricV1,
@@ -355,12 +438,72 @@ function selectTarget(
     };
   }
 
+  let unknownLatencyLastPreRestNs: bigint | null = null;
+  if (metric.kind === 'exact_time' && requestedNs !== null) {
+    if (!input.config.transitionLatencyKnown) {
+      for (const preRow of input.preRestRows) {
+        const absNs = rowAbsoluteTimeNs(preRow);
+        if (absNs !== null && (unknownLatencyLastPreRestNs === null || absNs > unknownLatencyLastPreRestNs)) {
+          unknownLatencyLastPreRestNs = absNs;
+        }
+      }
+      const firstPulseNs = prepared.timeline.rows[0]?.absoluteTimeNs ?? null;
+      const effectiveTolNs =
+        metric.toleranceNs !== undefined && metric.toleranceNs > 0n ? metric.toleranceNs : 0n;
+      if (
+        unknownLatencyLastPreRestNs === null ||
+        firstPulseNs === null ||
+        firstPulseNs - unknownLatencyLastPreRestNs > 2n * effectiveTolNs
+      ) {
+        return {
+          point: null,
+          requestedNs,
+          findings: [
+            qcFinding('target_sample_absent', 'review'),
+            qcFinding('transition_latency_exceeds_tolerance', 'review'),
+          ],
+        };
+      }
+    }
+
+    if (
+      (input.earlyCutoffTerminated === true && prepared.observedPulseEndNs < requestedNs) ||
+      (prepared.expectedPulseDurationNs !== null &&
+        prepared.observedPulseEndNs + 500_000_000n < prepared.expectedPulseDurationNs &&
+        prepared.observedPulseEndNs < requestedNs)
+    ) {
+      return {
+        point: null,
+        requestedNs,
+        findings: [
+          qcFinding('target_sample_absent', 'review'),
+          qcFinding('pulse_truncated_before_target', 'review'),
+        ],
+      };
+    }
+  }
+
+  const exactSelection =
+    metric.kind === 'exact_time'
+      ? selectExactTimePoint(
+          prepared.pulsePoints,
+          requestedNs,
+          metric.toleranceNs,
+          input.config.transitionLatencyKnown ? null : unknownLatencyLastPreRestNs,
+        )
+      : null;
+
   const point = metric.kind === 'first_sample'
     ? prepared.pulsePoints[0] ?? null
-    : prepared.pulsePoints.find((candidate) => candidate.offsetNs === requestedNs) ?? null;
+    : metric.kind === 'pulse_terminal'
+      ? prepared.pulsePoints.at(-1) ?? null
+      : exactSelection?.point ?? null;
 
   if (!point) {
     const findings = [qcFinding('target_sample_absent', 'review')];
+    if (exactSelection?.excludedByLatencyBound) {
+      findings.push(qcFinding('transition_latency_exceeds_tolerance', 'review'));
+    }
     if (requestedNs !== null && prepared.expectedPulseDurationNs !== null && prepared.observedPulseEndNs < requestedNs) {
       findings.push(qcFinding('pulse_truncated_before_target', 'review'));
     }
@@ -529,9 +672,8 @@ function analyzeMetric(
   }
 
   const state = resultStateFromFindings(findings, calculationState);
-  const officialResistance = state.calculationState === 'computed'
-    ? candidateResistanceOhm
-    : null;
+  const officialResistance =
+    state.calculationState === 'computed' ? candidateResistanceOhm : null;
 
   return {
     ...state,
@@ -562,6 +704,15 @@ function analyzeMetric(
     pulseCurrentCv: prepared.pulseCurrentCv,
     targetCurrentDeviationFraction,
     relativeResistanceUncertainty,
+    ...(input.pulsePolarity !== undefined ? { pulsePolarity: input.pulsePolarity } : {}),
+    ocvBaselineV: input.ocvBaselineV ?? baseline.baselineRow.voltageV,
+    ...(input.eventTimeS !== undefined ? { eventTimeS: input.eventTimeS } : {}),
+    ...(input.socPrePulsePct !== undefined ? { socPrePulsePct: input.socPrePulsePct } : {}),
+    ...(input.temperatureC !== undefined ? { temperatureC: input.temperatureC } : {}),
+    ...(input.earlyCutoffTerminated !== undefined
+      ? { earlyCutoffTerminated: input.earlyCutoffTerminated }
+      : {}),
+    ...(input.hppcPairId !== undefined ? { hppcPairId: input.hppcPairId } : {}),
     qcFindings: findings,
   };
 }

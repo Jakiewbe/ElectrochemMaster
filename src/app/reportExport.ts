@@ -19,6 +19,8 @@ export type ReportSheetInputV1 = {
   /** Retained as an in-memory compatibility field; it is not exported as a sheet. */
   cfxProfile?: ReportRowV1[];
   manifest: ReportRowV1[];
+  gittDiffusivitySheetColumns?: string[];
+  dcrSheetColumns?: string[];
 };
 
 const FALLBACK_COLUMNS: Record<string, string[]> = {
@@ -34,16 +36,24 @@ const FALLBACK_COLUMNS: Record<string, string[]> = {
   Manifest: ['key', 'value'],
 };
 
-function sheet(name: string, rows: ReportRowV1[]): XlsxSheet {
+function sheet(
+  name: string,
+  rows: ReportRowV1[],
+  fallbackOverride?: string[],
+): XlsxSheet {
   const columns = rows.reduce<string[]>((ordered, row) => {
     for (const key of Object.keys(row)) {
       if (!ordered.includes(key)) ordered.push(key);
     }
     return ordered;
   }, []);
+  const fallback =
+    fallbackOverride && fallbackOverride.length > 0
+      ? fallbackOverride
+      : FALLBACK_COLUMNS[name];
   return {
     name,
-    columns: rows.length > 0 ? columns : FALLBACK_COLUMNS[name],
+    columns: rows.length > 0 ? columns : fallback,
     rows,
   };
 }
@@ -56,14 +66,14 @@ export function buildReportSheets(input: ReportSheetInputV1): XlsxSheet[] {
   if (input.scope === 'dcr' || input.scope === 'project') {
     sheets.push(sheet('DCR Results', input.dcrResults));
     sheets.push(sheet('DCR 时间-电压', input.dcrTimeVoltage));
-    sheets.push(sheet('DCR 时间-DCR', input.dcrTimeDcr));
+    sheets.push(sheet('DCR 时间-DCR', input.dcrTimeDcr, input.dcrSheetColumns));
   }
   if (input.scope === 'gitt' || input.scope === 'project') {
     sheets.push(sheet('GITT 时间-电压', input.gittTimeVoltage));
     sheets.push(sheet('GITT 静置-脉冲-静置', input.gittPulseResponse));
     sheets.push(sheet('GITT τ-电压', input.gittTauVoltage));
-    sheets.push(sheet('Full_Eligible_Data', input.gittMedianDli));
-    sheets.push(sheet('Common_Voltage_Range', input.gittMedianDliCommon));
+    sheets.push(sheet('Full_Eligible_Data', input.gittMedianDli, input.gittDiffusivitySheetColumns));
+    sheets.push(sheet('Common_Voltage_Range', input.gittMedianDliCommon, input.gittDiffusivitySheetColumns));
   }
   if (input.scope !== 'gitt') sheets.push(sheet('Manifest', input.manifest));
   return sheets;

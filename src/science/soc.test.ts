@@ -208,4 +208,17 @@ describe('SOC/DOD trajectory', () => {
     expect(verified.points[1].socPct).toBe(200);
     expect(verified.points[1].dodPct).toBe(-100);
   });
+
+  it('keeps validateVendorCapacity denominator finite when qrefAh is NaN or missing (spherical no-mass GITT)', () => {
+    const rows = [
+      row('r1', 0, 0, -0.001, '1', 'discharge', { chargeCapacityAh: 0, dischargeCapacityAh: 0 }),
+      row('r2', 3600, 3600, -0.001, '1', 'discharge', { chargeCapacityAh: 0, dischargeCapacityAh: 0.001 }),
+    ];
+    const integration = integrateBoundaryAwareCapacity(rows);
+    const validation = validateVendorCapacity(rows, integration, Number.NaN);
+    expect(validation.calculationState).toBe('computed');
+    expect(Number.isFinite(validation.relativeDifference)).toBe(true);
+    expect(validation.relativeDifference).toBe(0);
+    expect(validation.qcFindings.map((f) => f.code)).toContain('vendor_capacity_agrees_with_integration');
+  });
 });

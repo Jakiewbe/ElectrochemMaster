@@ -546,7 +546,7 @@ export default function App() {
       const archiveBlob = await packUnifiedWorkbenchProject(
         {
           kind: UNIFIED_PROJECT_SCHEMA,
-          version: '0.4.0',
+          version: '0.5.0',
           savedAtIso: new Date().toISOString(),
           eisSpectra,
           eisFitsByKey,
@@ -948,7 +948,7 @@ export default function App() {
 
         if (isStaleDataImport()) return;
 
-        const domain = classifyFileHeader(f.name, buf.subarray(0, 160));
+        const domain = classifyFileHeader(f.name, buf.subarray(0, 65536));
         if (domain === 'eis') {
           eisCandidates.push({ name: f.name, bytes: buf });
         } else if (domain === 'cc') {
@@ -1131,7 +1131,7 @@ export default function App() {
       <input
         ref={projectInputRef}
         type="file"
-        accept=".ecproject,.pulselab,.ecmaster,.json"
+        accept=".ecproject,.pulselab,.ecmaster,.gittdcr,.json"
         style={{ display: 'none' }}
         onChange={(e) => {
           if (e.target.files) void routeDroppedFiles(e.target.files);
@@ -1153,7 +1153,7 @@ export default function App() {
             </span>
             <span className="ecm-rail__brand-copy">
               <strong>ElectrochemMaster</strong>
-              <small>v0.4 · EIS / GITT·DCR / CC</small>
+              <small>v0.5 · EIS / GITT·DCR / CC</small>
             </span>
           </button>
           <button
@@ -1281,21 +1281,23 @@ export default function App() {
             </button>
           </div>
 
-          <button
-            type="button"
-            className="ecm-btn ecm-btn--ghost ecm-theme-cycle-btn"
-            onClick={cycleThemeMode}
-            aria-label={`界面外观：${themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色'}`}
-            title={`外观模式：${themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色'}（点击切换）`}
-          >
-            {themeMode === 'system' ? (
-              <Monitor size={14} />
-            ) : themeMode === 'light' ? (
-              <Sun size={14} />
-            ) : (
-              <Moon size={14} />
-            )}
-          </button>
+          {isRailCollapsed && (
+            <button
+              type="button"
+              className="ecm-btn ecm-btn--ghost ecm-theme-cycle-btn"
+              onClick={cycleThemeMode}
+              aria-label={`界面外观：${themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色'}`}
+              title={`外观模式：${themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色'}（点击切换）`}
+            >
+              {themeMode === 'system' ? (
+                <Monitor size={14} />
+              ) : themeMode === 'light' ? (
+                <Sun size={14} />
+              ) : (
+                <Moon size={14} />
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -1332,7 +1334,7 @@ export default function App() {
             className="ecm-btn ecm-btn--ghost"
             onClick={triggerOpenProject}
             aria-label="打开工程"
-            title="打开已保存的 .ecproject / .pulselab 工程"
+            title="打开已保存的 .ecproject / .pulselab / .gittdcr 工程"
           >
             <FolderOpen size={14} />
             <span>打开工程</span>
@@ -1370,7 +1372,7 @@ export default function App() {
             <div className="ecm-drop-overlay__card">
               <Upload size={28} />
               <strong>松开导入实验数据或工程归档</strong>
-              <span>支持 EIS (.bin / .txt / .csv)、GITT / DCR (.ndax / .cex)、CC 分段及 .ecproject / .pulselab 工程</span>
+              <span>支持 EIS (.bin / .txt / .csv)、GITT / DCR (.ndax / .cex / .mpt / .csv / .txt / .tsv / .xlsx)、CC 分段及 .ecproject / .pulselab / .gittdcr 工程</span>
             </div>
           </div>
         )}

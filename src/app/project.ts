@@ -1,6 +1,7 @@
 import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
-import type { CanonicalRowV1 } from '../science/contracts';
+import type { CanonicalRowV1, MaterialFamilyV1, MobileIonSpeciesV1 } from '../science/contracts';
 import { hashCanonicalDataset } from '../science/hash';
+import { listBuiltinMaterialProfiles } from '../science/materialPresets';
 import type { WorkbenchSettings } from './analyze';
 import { APP_VERSION } from './buildInfo';
 import {
@@ -44,6 +45,33 @@ const PROJECT_SETTINGS_RECOVERY =
   '请在当前版本中重新设置该参数并保存新项目；不要直接修改 Canonical 行或科学哈希。';
 const PROJECT_DATASET_RECOVERY =
   '请重新导入原始 NDAX 并保存新项目，或从未经修改的项目备份恢复。';
+
+const BUILTIN_MATERIAL_PROFILE_IDS = listBuiltinMaterialProfiles().map(
+  (profile) => profile.profileId,
+);
+
+const ALL_MATERIAL_FAMILIES = [
+  'cfx_conversion',
+  'primary_conversion',
+  'layered_insertion',
+  'two_phase_insertion',
+  'staged_insertion',
+  'alloying_composite',
+  'disordered_carbon',
+  'solid_state_composite',
+  'multivalent_insertion',
+  'custom',
+] as const satisfies readonly MaterialFamilyV1[];
+
+const ALL_MOBILE_IONS = [
+  'Li+',
+  'Na+',
+  'K+',
+  'Zn2+',
+  'Mg2+',
+  'H+',
+  'app',
+] as const satisfies readonly MobileIonSpeciesV1[];
 
 export class WorkbenchProjectValidationError extends Error {
   readonly code: string;
@@ -156,6 +184,13 @@ function requireStringUnion<const T extends readonly string[]>(
   return value as T[number];
 }
 
+function requireCoatedSides(value: unknown, name: string): 1 | 2 {
+  if (value !== 1 && value !== 2) {
+    failProjectValidation(`${name}_must_be_1_or_2`, PROJECT_SETTINGS_RECOVERY);
+  }
+  return value;
+}
+
 function hasOwn(value: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
 }
@@ -197,7 +232,7 @@ function reviveRecipeMaterialConfirmation(
   const profileId = requireNullableStringUnion(
     normalizedRawProfileId,
     `${name}_profileId`,
-    ['cf1', 'mod_cf1_reference'] as const,
+    BUILTIN_MATERIAL_PROFILE_IDS,
   );
 
   const revived: NonNullable<WorkbenchDatasetRecipeSelectionV1['materialConfirmation']> = {
@@ -221,13 +256,58 @@ function reviveRecipeMaterialConfirmation(
   return revived;
 }
 
+function reviveRecipeGeometryInput(
+  value: unknown,
+  name: string,
+): WorkbenchDatasetRecipeSelectionV1['geometry'] {
+  if (value === null) return null;
+  const geom = requireRecord(value, name);
+  const revived: NonNullable<WorkbenchDatasetRecipeSelectionV1['geometry']> = {};
+  if (hasOwn(geom, 'inputMode') && geom.inputMode !== undefined) {
+    revived.inputMode = requireStringUnion(
+      geom.inputMode,
+      `${name}_inputMode`,
+      ['diameter', 'area', 'spherical_particle'] as const,
+    );
+  }
+  if (hasOwn(geom, 'diffusionGeometryMode') && geom.diffusionGeometryMode !== undefined) {
+    revived.diffusionGeometryMode = requireStringUnion(
+      geom.diffusionGeometryMode,
+      `${name}_diffusionGeometryMode`,
+      ['planar_equivalent', 'spherical_particle'] as const,
+    );
+  }
+  if (hasOwn(geom, 'electrodeDiameterMm') && geom.electrodeDiameterMm !== undefined) {
+    revived.electrodeDiameterMm = requireNullablePositiveFiniteNumber(
+      geom.electrodeDiameterMm,
+      `${name}_electrodeDiameterMm`,
+    );
+  }
+  if (hasOwn(geom, 'electrodeAreaCm2') && geom.electrodeAreaCm2 !== undefined) {
+    revived.electrodeAreaCm2 = requireNullablePositiveFiniteNumber(
+      geom.electrodeAreaCm2,
+      `${name}_electrodeAreaCm2`,
+    );
+  }
+  if (hasOwn(geom, 'coatedSides') && geom.coatedSides !== undefined) {
+    revived.coatedSides = requireCoatedSides(geom.coatedSides, `${name}_coatedSides`);
+  }
+  if (hasOwn(geom, 'particleRadiusUm') && geom.particleRadiusUm !== undefined) {
+    revived.particleRadiusUm = requireNullablePositiveFiniteNumber(
+      geom.particleRadiusUm,
+      `${name}_particleRadiusUm`,
+    );
+  }
+  return revived;
+}
+
 function reviveRecipeDatasetSelection(
   value: unknown,
   name: string,
   legacyRecipe: boolean,
 ): WorkbenchDatasetRecipeSelectionV1 {
   const selection = requireRecord(value, name);
-  return {
+  const revived: WorkbenchDatasetRecipeSelectionV1 = {
     materialConfirmation: reviveRecipeMaterialConfirmation(
       selection.materialConfirmation,
       `${name}_materialConfirmation`,
@@ -245,6 +325,16 @@ function reviveRecipeDatasetSelection(
         ),
     soc: selection.soc === null ? null : reviveRecipeSoc(selection.soc, `${name}_soc`),
   };
+  if (hasOwn(selection, 'geometry') && selection.geometry !== undefined) {
+    revived.geometry = reviveRecipeGeometryInput(selection.geometry, `${name}_geometry`);
+  }
+  if (hasOwn(selection, 'dcrAreaCm2') && selection.dcrAreaCm2 !== undefined) {
+    revived.dcrAreaCm2 = requireNullablePositiveFiniteNumber(
+      selection.dcrAreaCm2,
+      `${name}_dcrAreaCm2`,
+    );
+  }
+  return revived;
 }
 
 function reviveRecipeMaterialParameters(value: unknown): WorkbenchRecipeV1['materialParametersByProfileId'] {
@@ -252,30 +342,51 @@ function reviveRecipeMaterialParameters(value: unknown): WorkbenchRecipeV1['mate
   const revived: WorkbenchRecipeV1['materialParametersByProfileId'] = {};
   for (const [rawProfileId, parametersValue] of Object.entries(parametersByProfile)) {
     const profileId = rawProfileId.endsWith('_cf1_reference') ? 'mod_cf1_reference' : rawProfileId;
-    if (profileId !== 'cf1' && profileId !== 'mod_cf1_reference') {
+    if (!BUILTIN_MATERIAL_PROFILE_IDS.includes(profileId as (typeof BUILTIN_MATERIAL_PROFILE_IDS)[number])) {
       failProjectValidation(
-        'project_recipe_materialParametersByProfileId_key_must_be_cf1_or_mod_cf1_reference',
+        'project_recipe_materialParametersByProfileId_key_must_be_a_valid_builtin_profile',
         PROJECT_SETTINGS_RECOVERY,
       );
     }
+    const typedProfileId = profileId as (typeof BUILTIN_MATERIAL_PROFILE_IDS)[number];
     const parameters = requireRecord(
       parametersValue,
-      `project_recipe_materialParametersByProfileId_${profileId}`,
+      `project_recipe_materialParametersByProfileId_${typedProfileId}`,
     );
-    revived[profileId] = {
+    const entry: NonNullable<WorkbenchRecipeV1['materialParametersByProfileId'][typeof typedProfileId]> = {
       densityGPerCm3: hasOwn(parameters, 'densityGPerCm3')
         ? requireNullablePositiveFiniteNumber(
           parameters.densityGPerCm3,
-          `project_recipe_materialParametersByProfileId_${profileId}_densityGPerCm3`,
+          `project_recipe_materialParametersByProfileId_${typedProfileId}_densityGPerCm3`,
         )
         : null,
       molarMassGPerMol: hasOwn(parameters, 'molarMassGPerMol')
         ? requireNullablePositiveFiniteNumber(
           parameters.molarMassGPerMol,
-          `project_recipe_materialParametersByProfileId_${profileId}_molarMassGPerMol`,
+          `project_recipe_materialParametersByProfileId_${typedProfileId}_molarMassGPerMol`,
         )
         : null,
     };
+    if (hasOwn(parameters, 'theoreticalSpecificCapacityMahPerG') && parameters.theoreticalSpecificCapacityMahPerG !== undefined) {
+      entry.theoreticalSpecificCapacityMahPerG = requireNullablePositiveFiniteNumber(
+        parameters.theoreticalSpecificCapacityMahPerG,
+        `project_recipe_materialParametersByProfileId_${typedProfileId}_theoreticalSpecificCapacityMahPerG`,
+      );
+    }
+    if (hasOwn(parameters, 'mobileIon') && parameters.mobileIon !== undefined) {
+      entry.mobileIon = requireStringUnion(
+        parameters.mobileIon,
+        `project_recipe_materialParametersByProfileId_${typedProfileId}_mobileIon`,
+        ALL_MOBILE_IONS,
+      );
+    }
+    if (hasOwn(parameters, 'customDisplayName') && parameters.customDisplayName !== undefined) {
+      entry.customDisplayName = requireNullableString(
+        parameters.customDisplayName,
+        `project_recipe_materialParametersByProfileId_${typedProfileId}_customDisplayName`,
+      );
+    }
+    revived[typedProfileId] = entry;
   }
   return revived;
 }
@@ -312,7 +423,7 @@ function reviveWorkbenchRecipe(value: unknown): WorkbenchRecipeV1 {
       legacyRecipe,
     );
   }
-  return {
+  const revived: WorkbenchRecipeV1 = {
     schema: WORKBENCH_RECIPE_SCHEMA_V1,
     recipeVersion: WORKBENCH_RECIPE_VERSION_V1,
     cfxSystem: recipe.recipeVersion !== WORKBENCH_RECIPE_VERSION_V1
@@ -323,7 +434,7 @@ function reviveWorkbenchRecipe(value: unknown): WorkbenchRecipeV1 {
       : requireStringUnion(
         recipe.geometryInputMode,
         'project_recipe_geometryInputMode',
-        ['diameter', 'area'] as const,
+        ['diameter', 'area', 'spherical_particle'] as const,
       ),
     electrodeDiameterMm,
     electrodeAreaCm2: legacyRecipe
@@ -338,6 +449,46 @@ function reviveWorkbenchRecipe(value: unknown): WorkbenchRecipeV1 {
     soc: reviveRecipeSoc(recipe.soc, 'project_recipe_soc'),
     datasetSelectionsBySourceFileHash,
   };
+
+  if (hasOwn(recipe, 'defaultMaterialProfileId') && recipe.defaultMaterialProfileId !== undefined) {
+    revived.defaultMaterialProfileId = requireNullableStringUnion(
+      recipe.defaultMaterialProfileId,
+      'project_recipe_defaultMaterialProfileId',
+      BUILTIN_MATERIAL_PROFILE_IDS,
+    );
+  }
+  if (hasOwn(recipe, 'cellConfiguration') && recipe.cellConfiguration !== undefined) {
+    revived.cellConfiguration = requireStringUnion(
+      recipe.cellConfiguration,
+      'project_recipe_cellConfiguration',
+      ['half_cell', 'three_electrode', 'full_cell'] as const,
+    );
+  }
+  if (hasOwn(recipe, 'diffusionGeometryMode') && recipe.diffusionGeometryMode !== undefined) {
+    revived.diffusionGeometryMode = requireStringUnion(
+      recipe.diffusionGeometryMode,
+      'project_recipe_diffusionGeometryMode',
+      ['planar_equivalent', 'spherical_particle'] as const,
+    );
+  }
+  if (hasOwn(recipe, 'coatedSides') && recipe.coatedSides !== undefined) {
+    revived.coatedSides = requireCoatedSides(recipe.coatedSides, 'project_recipe_coatedSides');
+  }
+  if (hasOwn(recipe, 'particleRadiusUm') && recipe.particleRadiusUm !== undefined) {
+    revived.particleRadiusUm = requireNullablePositiveFiniteNumber(
+      recipe.particleRadiusUm,
+      'project_recipe_particleRadiusUm',
+    );
+  }
+  if (hasOwn(recipe, 'protocolOverride') && recipe.protocolOverride !== undefined) {
+    revived.protocolOverride = requireStringUnion(
+      recipe.protocolOverride,
+      'project_recipe_protocolOverride',
+      ['auto', 'gitt', 'dcr', 'hppc'] as const,
+    );
+  }
+
+  return revived;
 }
 
 /**
@@ -353,7 +504,7 @@ function reviveOrMigrateWorkbenchRecipe(root: Record<string, unknown>): Workbenc
 
 function reviveMaterialPreset(value: unknown): WorkbenchSettings['material'] {
   const material = requireRecord(value, 'project_settings_material');
-  return {
+  const revived: WorkbenchSettings['material'] = {
     materialPresetId: requireString(
       material.materialPresetId,
       'project_settings_material_materialPresetId',
@@ -361,7 +512,7 @@ function reviveMaterialPreset(value: unknown): WorkbenchSettings['material'] {
     materialFamily: requireStringUnion(
       material.materialFamily,
       'project_settings_material_materialFamily',
-      ['cfx_conversion', 'layered_insertion', 'custom'] as const,
+      ALL_MATERIAL_FAMILIES,
     ),
     displayName: requireString(material.displayName, 'project_settings_material_displayName'),
     molarMassGPerMol: requirePositiveFiniteNumber(
@@ -406,6 +557,29 @@ function reviveMaterialPreset(value: unknown): WorkbenchSettings['material'] {
       'project_settings_material_userOverridden',
     ),
   };
+
+  if (hasOwn(material, 'mobileIon') && material.mobileIon !== undefined) {
+    revived.mobileIon = requireStringUnion(
+      material.mobileIon,
+      'project_settings_material_mobileIon',
+      ALL_MOBILE_IONS,
+    );
+  }
+  if (hasOwn(material, 'electrodeRole') && material.electrodeRole !== undefined) {
+    revived.electrodeRole = requireStringUnion(
+      material.electrodeRole,
+      'project_settings_material_electrodeRole',
+      ['cathode', 'anode', 'unspecified'] as const,
+    );
+  }
+  if (hasOwn(material, 'twoPhaseDominant') && material.twoPhaseDominant !== undefined) {
+    revived.twoPhaseDominant = requireBoolean(
+      material.twoPhaseDominant,
+      'project_settings_material_twoPhaseDominant',
+    );
+  }
+
+  return revived;
 }
 
 function reviveWorkbenchSettings(value: unknown): WorkbenchSettings {
@@ -446,7 +620,7 @@ function reviveWorkbenchSettings(value: unknown): WorkbenchSettings {
       'project_settings_datasetStartsAtFreshCell',
     ),
   };
-  if (hasOwn(settings, 'regressionManualWindow')) {
+  if (hasOwn(settings, 'regressionManualWindow') && settings.regressionManualWindow !== undefined) {
     const manual = requireRecord(settings.regressionManualWindow, 'project_settings_regressionManualWindow');
     revived.regressionManualWindow = {
       startS: requireNullableFiniteNumber(
@@ -458,6 +632,36 @@ function reviveWorkbenchSettings(value: unknown): WorkbenchSettings {
         'project_settings_regressionManualWindow_endS',
       ),
     };
+  }
+  if (hasOwn(settings, 'diffusionGeometryMode') && settings.diffusionGeometryMode !== undefined) {
+    revived.diffusionGeometryMode = requireStringUnion(
+      settings.diffusionGeometryMode,
+      'project_settings_diffusionGeometryMode',
+      ['planar_equivalent', 'spherical_particle'] as const,
+    );
+  }
+  if (hasOwn(settings, 'coatedSides') && settings.coatedSides !== undefined) {
+    revived.coatedSides = requireCoatedSides(settings.coatedSides, 'project_settings_coatedSides');
+  }
+  if (hasOwn(settings, 'particleRadiusUm') && settings.particleRadiusUm !== undefined) {
+    revived.particleRadiusUm = requireNullablePositiveFiniteNumber(
+      settings.particleRadiusUm,
+      'project_settings_particleRadiusUm',
+    );
+  }
+  if (hasOwn(settings, 'cellConfiguration') && settings.cellConfiguration !== undefined) {
+    revived.cellConfiguration = requireStringUnion(
+      settings.cellConfiguration,
+      'project_settings_cellConfiguration',
+      ['half_cell', 'three_electrode', 'full_cell'] as const,
+    );
+  }
+  if (hasOwn(settings, 'protocolOverride') && settings.protocolOverride !== undefined) {
+    revived.protocolOverride = requireStringUnion(
+      settings.protocolOverride,
+      'project_settings_protocolOverride',
+      ['auto', 'gitt', 'dcr', 'hppc'] as const,
+    );
   }
   return revived;
 }

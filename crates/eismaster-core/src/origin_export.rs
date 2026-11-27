@@ -217,6 +217,7 @@ fn bundled_runtime_candidates(origin_bridge_dir: Option<&Path>) -> Vec<PathBuf> 
             }
         }
     }
+    #[cfg(debug_assertions)]
     cands.push(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")

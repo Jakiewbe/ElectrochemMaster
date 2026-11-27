@@ -213,4 +213,109 @@ describe('analysis cache', () => {
       createAnalysisCacheKey(dataset, settings, buildB),
     );
   });
+
+  it('differentiates GITT cache identity for spherical particle mode, coated sides, and cell configuration without affecting DCR', () => {
+    const gitt = gittIdentityDataset();
+    const baseGitt = createAnalysisCacheKey(gitt, settings);
+    const spherical = createAnalysisCacheKey(gitt, {
+      ...settings,
+      diffusionGeometryMode: 'spherical_particle',
+      particleRadiusUm: 5,
+    });
+    const doubleCoated = createAnalysisCacheKey(gitt, {
+      ...settings,
+      coatedSides: 2,
+    });
+    expect(spherical).not.toBe(baseGitt);
+    expect(doubleCoated).not.toBe(baseGitt);
+
+    const dcr = dcrIdentityDataset();
+    expect(
+      createAnalysisCacheKey(dcr, {
+        ...settings,
+        diffusionGeometryMode: 'spherical_particle',
+        particleRadiusUm: 5,
+        coatedSides: 2,
+        cellConfiguration: 'full_cell',
+      }),
+    ).toBe(createAnalysisCacheKey(dcr, settings));
+  });
+
+  it('invalidates analysisInputHash and cache key when dataset programSteps or remark changes with identical rows and settings', () => {
+    const base = dcrIdentityDataset();
+    base.metadata.programSteps = [
+      { stepId: 4, stepTypeCode: 2, recordIntervalMs: null, durationMs: 12_000, currentMa: null },
+    ];
+    const modifiedDuration = dcrIdentityDataset();
+    modifiedDuration.metadata.programSteps = [
+      { stepId: 4, stepTypeCode: 2, recordIntervalMs: null, durationMs: 8_000, currentMa: null },
+    ];
+    const modifiedRemark = dcrIdentityDataset();
+    modifiedRemark.metadata.programSteps = [
+      { stepId: 4, stepTypeCode: 2, recordIntervalMs: null, durationMs: 12_000, currentMa: null },
+    ];
+    modifiedRemark.metadata.remark = 'Program B';
+
+    const idBase = createNewareAnalysisIdentity(base, settings);
+    const idDuration = createNewareAnalysisIdentity(modifiedDuration, settings);
+    const idRemark = createNewareAnalysisIdentity(modifiedRemark, settings);
+
+    expect(idDuration.analysisInputHash).not.toBe(idBase.analysisInputHash);
+    expect(idRemark.analysisInputHash).not.toBe(idBase.analysisInputHash);
+    expect(createAnalysisCacheKey(modifiedDuration, settings)).not.toBe(
+      createAnalysisCacheKey(base, settings),
+    );
+    expect(createAnalysisCacheKey(modifiedRemark, settings)).not.toBe(
+      createAnalysisCacheKey(base, settings),
+    );
+  });
+
+  it('differentiates cache identity when filename protocol hints change across identical file contents', () => {
+    const makeWithFileName = (sourceFileId: string): NewareCanonicalDataset => {
+      const ds = dcrIdentityDataset();
+      ds.rows = [
+        {
+          sourceFileId,
+          sourceFileHash: 'source-hash',
+          instrumentId: null,
+          channelId: null,
+          sourceStream: 'tabular:csv',
+          sourceSheet: null,
+          sourceRowIndex: 0n,
+          sourceRecordSequence: 0n,
+          parserVersion: '0.1.1-provisional',
+          elapsedTimeTicks: 0n,
+          stepElapsedTimeTicks: 0n,
+          timeResolutionNs: 1_000_000n,
+          recordSequence: 0n,
+          elapsedTimeS: 0,
+          rowId: 'r0',
+          voltageV: 3.6,
+          currentA: 0,
+          temperatureC: null,
+          vendorStepId: '1',
+          vendorStepType: 'Rest',
+          analysisStepId: 's0',
+          canonicalStepType: 'rest',
+          chargeCapacityAh: null,
+          dischargeCapacityAh: null,
+          netCapacityAh: null,
+        },
+      ];
+      return ds;
+    };
+    const plain = makeWithFileName('cell.csv');
+    const hinted = makeWithFileName('cell-GITT.csv');
+    const neutralRename = makeWithFileName('cell_sample_2.csv');
+
+    expect(createNewareAnalysisIdentity(hinted, settings).analysisInputHash).not.toBe(
+      createNewareAnalysisIdentity(plain, settings).analysisInputHash,
+    );
+    expect(createAnalysisCacheKey(hinted, settings)).not.toBe(
+      createAnalysisCacheKey(plain, settings),
+    );
+    expect(createNewareAnalysisIdentity(neutralRename, settings).analysisInputHash).toBe(
+      createNewareAnalysisIdentity(plain, settings).analysisInputHash,
+    );
+  });
 });

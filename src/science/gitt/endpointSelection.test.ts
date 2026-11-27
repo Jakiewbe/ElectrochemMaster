@@ -188,4 +188,78 @@ describe('loaded t=0 Endpoint selection', () => {
     );
     expect(audit.initialObservedDropV).toBeCloseTo(audit.preRestToFirstPositiveDropV, 12);
   });
+
+  it('excludes unloaded 0 mA switching row sharing t=0 physical tick instead of averaging iR in half', () => {
+    const input = makeInput({ t0VoltageV: 3.68, t0CurrentA: -1e-3, pulseTimes: [0, 10, 20] });
+    // Overwrite preRest to 3.70 V and pulse rows to -1 mA so onset iR drop is 20 mV
+    input.preRestRows = input.preRestRows.map((r) => ({ ...r, voltageV: 3.70, currentA: 0 }));
+    input.pulseRows = [
+      row({ id: 'pulse-unloaded-boundary', stepId: 'pulse', stepType: 'discharge', absoluteTimeS: 100, stepTimeS: 0, sequence: 100, voltageV: 3.70, currentA: 0 }),
+      row({ id: 'pulse-loaded-0', stepId: 'pulse', stepType: 'discharge', absoluteTimeS: 100, stepTimeS: 0, sequence: 101, voltageV: 3.68, currentA: -1e-3 }),
+      row({ id: 'pulse-loaded-10', stepId: 'pulse', stepType: 'discharge', absoluteTimeS: 110, stepTimeS: 10, sequence: 102, voltageV: 3.66, currentA: -1e-3 }),
+      row({ id: 'pulse-loaded-20', stepId: 'pulse', stepType: 'discharge', absoluteTimeS: 120, stepTimeS: 20, sequence: 103, voltageV: 3.65, currentA: -1e-3 }),
+    ];
+    input.postRestRows = input.postRestRows.map((r) => ({ ...r, voltageV: 3.69, currentA: 0 }));
+
+    const result = analyzeGittPulse(input);
+    expect(result.pulseStartVoltageV).toBeCloseTo(3.68, 12);
+    expect(result.onsetObservedDropV).toBeCloseTo(0.02, 12);
+    expect(result.deltaEtV).toBeCloseTo(-0.03, 12);
+    expect(result.qcCodes).toContain('ENDPOINT_T0_MIXED_UNLOADED_FILTERED');
+    expect(result.primaryComparisonEligibility).toBe('included_with_warnings');
+  });
+
+  it('flags delayed first pulse sample when stepElapsedTimeTicks is null and transition has unrecorded gap', () => {
+    const input = makeInput({ pulseTimes: [0, 10, 20] });
+    input.pulseRows = input.pulseRows.map((r, index) => ({
+      ...r,
+      stepElapsedTimeTicks: null,
+      elapsedTimeTicks: BigInt(102 + index * 10),
+      elapsedTimeS: 102 + index * 10,
+    }));
+    // preRest ends at 1 s, first loaded pulse sample starts at 102 s -> 101 s gap
+    const result = analyzeGittPulse(input);
+    expect(result.calculationState).toBe('computed');
+    expect(result.qcCodes).toContain('ENDPOINT_T0_DELAYED_FIRST_SAMPLE');
+    expect(result.primaryEndpointQcStatus).toBe('review');
+  });
+
+  it('filters unloaded t=0 switching row even when its stepElapsedTimeTicks is null alongside loaded 0n row, and flags 0.10 s delayed CEX start', () => {
+    const input = makeInput({ pulseTimes: [0, 10, 20] });
+    input.preRestRows = input.preRestRows.map((r) => ({ ...r, voltageV: 3.7, currentA: 0 }));
+    input.pulseRows = [
+      row({ id: 'pulse-unloaded-null', stepId: 'pulse', stepType: 'discharge', absoluteTimeS: 100, stepTimeS: 0, sequence: 100, voltageV: 3.7, currentA: 0 }),
+      row({ id: 'pulse-loaded-0', stepId: 'pulse', stepType: 'discharge', absoluteTimeS: 100, stepTimeS: 0, sequence: 101, voltageV: 3.68, currentA: -1e-3 }),
+      row({ id: 'pulse-loaded-10', stepId: 'pulse', stepType: 'discharge', absoluteTimeS: 110, stepTimeS: 10, sequence: 102, voltageV: 3.66, currentA: -1e-3 }),
+      row({ id: 'pulse-loaded-20', stepId: 'pulse', stepType: 'discharge', absoluteTimeS: 120, stepTimeS: 20, sequence: 103, voltageV: 3.65, currentA: -1e-3 }),
+    ];
+    input.pulseRows[0] = { ...input.pulseRows[0], stepElapsedTimeTicks: null };
+    input.postRestRows = input.postRestRows.map((r) => ({ ...r, voltageV: 3.69, currentA: 0 }));
+
+    const mixedResult = analyzeGittPulse(input);
+    expect(mixedResult.pulseStartVoltageV).toBeCloseTo(3.68, 12);
+    expect(mixedResult.qcCodes).toContain('ENDPOINT_T0_MIXED_UNLOADED_FILTERED');
+
+    // 0.10 s unrecorded gap with stepElapsedTimeTicks: null still triggers ENDPOINT_T0_DELAYED_FIRST_SAMPLE
+    const subTolGapInput = makeInput({ pulseTimes: [0, 10, 20] });
+    subTolGapInput.preRestRows = [
+      { ...subTolGapInput.preRestRows[0], elapsedTimeTicks: 0n, timeResolutionNs: 1_000_000n, elapsedTimeS: 0 },
+      { ...subTolGapInput.preRestRows[1], elapsedTimeTicks: 10_000n, timeResolutionNs: 1_000_000n, elapsedTimeS: 10 },
+    ];
+    subTolGapInput.pulseRows = subTolGapInput.pulseRows.map((r, idx) => ({
+      ...r,
+      stepElapsedTimeTicks: null,
+      elapsedTimeTicks: BigInt(10_100 + idx * 10_000),
+      timeResolutionNs: 1_000_000n,
+      elapsedTimeS: 10.1 + idx * 10,
+    }));
+    subTolGapInput.postRestRows = subTolGapInput.postRestRows.map((r, idx) => ({
+      ...r,
+      elapsedTimeTicks: BigInt(40_100 + idx * 10_000),
+      timeResolutionNs: 1_000_000n,
+      elapsedTimeS: 40.1 + idx * 10,
+    }));
+    const delayedSmallGap = analyzeGittPulse(subTolGapInput);
+    expect(delayedSmallGap.qcCodes).toContain('ENDPOINT_T0_DELAYED_FIRST_SAMPLE');
+  });
 });

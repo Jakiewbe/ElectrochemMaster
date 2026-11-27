@@ -1,13 +1,16 @@
+import type { DcrProtocolKindV1 } from '../../adapters/neware/events';
 import type { NewareAnalysisBundle } from '../../app/analyze';
 import type { WorkbenchDatasetV1 } from '../../app/project';
 import type {
   CalculationState,
+  CanonicalRowV1,
   DcrMetricResultV1,
   QcStatus,
 } from '../../science/contracts';
+import { computeSocTrajectory } from '../../science/soc';
 
 /**
- * Product-layer projection for batch DCR review. It deliberately does not
+ * Product-layer projection for batch DCR/HPPC review. It deliberately does not
  * calculate, repair, interpolate, or reclassify scientific results.
  */
 
@@ -38,6 +41,57 @@ export const DCR_BATCH_STANDARD_POINT_SPECS_V1 = [
   },
 ] as const;
 
+export const DCR_BATCH_EXTENDED_POINT_SPECS_V1 = [
+  {
+    key: 'first_sample',
+    requestedMetric: 'DCR_first_sample',
+    displayLabel: '首个采样点',
+    requestedOffsetS: null,
+  },
+  {
+    key: '1s',
+    requestedMetric: 'DCR_1s',
+    displayLabel: '1 s',
+    requestedOffsetS: 1,
+  },
+  {
+    key: '2s',
+    requestedMetric: 'DCR_2s',
+    displayLabel: '2 s',
+    requestedOffsetS: 2,
+  },
+  {
+    key: '5s',
+    requestedMetric: 'DCR_5s',
+    displayLabel: '5 s',
+    requestedOffsetS: 5,
+  },
+  {
+    key: '10s',
+    requestedMetric: 'DCR_10s',
+    displayLabel: '10 s',
+    requestedOffsetS: 10,
+  },
+  {
+    key: '18s',
+    requestedMetric: 'DCR_18s',
+    displayLabel: '18 s',
+    requestedOffsetS: 18,
+  },
+  {
+    key: '30s',
+    requestedMetric: 'DCR_30s',
+    displayLabel: '30 s',
+    requestedOffsetS: 30,
+  },
+  {
+    key: 'pulse_end',
+    requestedMetric: 'DCR_pulse_end',
+    displayLabel: '脉冲末点',
+    requestedOffsetS: null,
+  },
+] as const;
+
 export const DCR_BATCH_DIFFERENTIAL_POINT_SPEC_V1 = {
   key: 'terminal',
   requestedMetric: 'DCR_terminal',
@@ -45,11 +99,19 @@ export const DCR_BATCH_DIFFERENTIAL_POINT_SPEC_V1 = {
   requestedOffsetS: null,
 } as const;
 
+const EXTENDED_METRIC_NAMES = new Set<string>([
+  'DCR_1s',
+  'DCR_2s',
+  'DCR_18s',
+  'DCR_pulse_end',
+]);
+
 export type DcrBatchPointKeyV1 =
-  | (typeof DCR_BATCH_STANDARD_POINT_SPECS_V1)[number]['key']
+  | (typeof DCR_BATCH_EXTENDED_POINT_SPECS_V1)[number]['key']
   | typeof DCR_BATCH_DIFFERENTIAL_POINT_SPEC_V1['key'];
 type DcrBatchPointSpecV1 =
   | (typeof DCR_BATCH_STANDARD_POINT_SPECS_V1)[number]
+  | (typeof DCR_BATCH_EXTENDED_POINT_SPECS_V1)[number]
   | typeof DCR_BATCH_DIFFERENTIAL_POINT_SPEC_V1;
 export type DcrBatchPointStateV1 = 'usable' | 'review' | 'missing';
 export type DcrBatchInsightToneV1 = 'information' | 'caution';
@@ -61,7 +123,9 @@ export type DcrBatchDatasetSourceV1 = Pick<
   canonical: Pick<
     WorkbenchDatasetV1['canonical'],
     'sourceFileHash' | 'canonicalDatasetHash' | 'normalizationReceiptHash' | 'metadata'
-  >;
+  > & {
+    rows?: readonly CanonicalRowV1[];
+  };
 };
 
 export type DcrBatchAnalysisSourceV1 = Pick<
@@ -72,12 +136,19 @@ export type DcrBatchAnalysisSourceV1 = Pick<
   | 'analysisInputHash'
   | 'resultHash'
   | 'versions'
->;
+> & {
+  socTrajectory?: NewareAnalysisBundle['socTrajectory'];
+};
 
 /** A structural subset of the existing dataset + analysis pair. */
 export type DcrBatchDatasetInputV1 = {
   dataset: DcrBatchDatasetSourceV1;
   analysis: DcrBatchAnalysisSourceV1;
+  /** Optional nominal capacity & initial SOC basis for multi-SOC DCIR / HPPC axes. */
+  socBasis?: {
+    qrefAh?: number | null;
+    initialSocPct?: number | null;
+  };
 };
 
 export type DcrBatchDatasetIdentityV1 = {
@@ -136,6 +207,14 @@ export type DcrBatchEventV1 = {
   state: DcrBatchPointStateV1;
   points: readonly DcrBatchPointV1[];
   sourceResultCount: number;
+  protocolKind?: DcrProtocolKindV1;
+  pulsePolarity?: 'discharge' | 'charge';
+  ocvBaselineV?: number | null;
+  eventTimeMin?: number | null;
+  socPrePulsePct?: number | null;
+  temperatureC?: number | null;
+  earlyCutoffTerminated?: boolean;
+  hppcPairId?: string | null;
 };
 
 export type DcrBatchDatasetViewV1 = {
@@ -201,11 +280,15 @@ export type DcrBatchEventFilterV1 = {
   qcCodes?: readonly string[];
 };
 
+function finite(value: number | null | undefined): value is number {
+  return value !== null && value !== undefined && Number.isFinite(value);
+}
+
 function pointState(result: DcrMetricResultV1 | null): DcrBatchPointStateV1 {
   if (result === null || result.resistanceOhm === null) return 'missing';
-  if (result.calculationState === 'computed' && result.qcStatus === 'valid') return 'usable';
-  if (result.calculationState === 'computed') return 'review';
-  return 'missing';
+  if (result.calculationState !== 'computed' || result.qcStatus === 'rejected') return 'missing';
+  if (result.qcStatus === 'valid') return 'usable';
+  return 'review';
 }
 
 function eventState(points: readonly DcrBatchPointV1[]): DcrBatchPointStateV1 {
@@ -286,9 +369,12 @@ function pointFor(
 
   const result = sourceResults[0];
   const state = pointState(result);
-  const reportedResistanceOhm = result.calculationState === 'computed'
-    ? result.resistanceOhm
-    : null;
+  const isReported =
+    result.calculationState === 'computed' &&
+    result.qcStatus !== 'rejected' &&
+    result.resistanceOhm !== null &&
+    Number.isFinite(result.resistanceOhm);
+  const reportedResistanceOhm = isReported ? result.resistanceOhm : null;
   return {
     ...spec,
     state,
@@ -300,7 +386,7 @@ function pointFor(
     qcStatus: result.qcStatus,
     qcCodes: result.qcCodes,
     reportedResistanceOhm,
-    comparisonResistanceOhm: result.calculationState === 'computed' ? result.resistanceOhm : null,
+    comparisonResistanceOhm: isReported ? result.resistanceOhm : null,
     auditCandidateResistanceOhm: result.diagnosticCandidateResistanceOhm,
     actualElapsedFromTransitionS: result.actualElapsedFromTransitionS,
     transitionLatencyKnown: result.transitionLatencyKnown,
@@ -348,7 +434,7 @@ function makeInsights(counts: DcrBatchCountsV1): DcrBatchInsightV1[] {
     insights.push({
       code: 'dcr_batch_no_events',
       tone: 'caution',
-      message: '没有识别到“小电流放电 → 静置 → 大电流放电”的 NDAX DCR 配对事件。',
+      message: '没有识别到有效的直流内阻脉冲事件（支持两电流差分、单脉冲 DCIR 与双向 HPPC）。',
     });
   }
   return insights;
@@ -381,6 +467,80 @@ function makeFilterFacets(
     eventStates,
     qcCodes: [...qcCodes].sort(),
   };
+}
+
+function resolveDatasetRowContext(
+  input: DcrBatchDatasetInputV1,
+): {
+  rowById: Map<string, CanonicalRowV1>;
+  socByRowId: Map<string, number | null>;
+} {
+  const rows = input.dataset.canonical.rows ?? [];
+  const rowById = new Map(rows.map((row) => [row.rowId, row]));
+  const socByRowId = new Map<string, number | null>();
+
+  if (input.analysis.socTrajectory) {
+    for (const point of input.analysis.socTrajectory.points) {
+      if (point.rowId !== null && finite(point.socPct)) {
+        socByRowId.set(point.rowId, point.socPct);
+      }
+    }
+    return { rowById, socByRowId };
+  }
+
+  if (rows.length === 0) {
+    return { rowById, socByRowId };
+  }
+
+  const explicitQref = finite(input.socBasis?.qrefAh) && (input.socBasis?.qrefAh ?? 0) > 0
+    ? (input.socBasis?.qrefAh as number)
+    : null;
+  const explicitInitialSoc = finite(input.socBasis?.initialSocPct)
+    ? (input.socBasis?.initialSocPct as number)
+    : null;
+
+  if (explicitQref !== null && explicitInitialSoc !== null) {
+    const trajectory = computeSocTrajectory(rows, {
+      qrefAh: explicitQref,
+      qrefSource: 'rated',
+      initialSocPct: explicitInitialSoc,
+      initialSocSource: 'user_input',
+      integrationMode: 'net_coulomb',
+      chargeCoulombicEfficiency: 1,
+      dischargeCoulombicEfficiency: 1,
+    });
+    for (const point of trajectory.points) {
+      if (point.rowId !== null && finite(point.socPct)) {
+        socByRowId.set(point.rowId, point.socPct);
+      }
+    }
+    return { rowById, socByRowId };
+  }
+
+  return { rowById, socByRowId };
+}
+
+function inferProtocolKind(
+  input: DcrBatchDatasetInputV1,
+  results: readonly DcrMetricResultV1[],
+): DcrProtocolKindV1 {
+  const fromClassification = input.analysis.classification.dcrProtocolKind;
+  if (fromClassification) return fromClassification;
+  if (results.some((r) => r.requestedMetric === 'DCR_terminal')) return 'two_current_differential';
+  if (results.some((r) => r.hppcPairId != null)) return 'hppc_bidirectional';
+  return 'single_pulse';
+}
+
+function inferPulsePolarity(
+  results: readonly DcrMetricResultV1[],
+): 'discharge' | 'charge' | undefined {
+  const explicit = results.find((r) => r.pulsePolarity !== undefined)?.pulsePolarity;
+  if (explicit) return explicit;
+  const firstWithCurrent = results.find((r) => finite(r.deltaCurrentA) && r.deltaCurrentA !== 0);
+  if (firstWithCurrent?.deltaCurrentA !== undefined && firstWithCurrent.deltaCurrentA !== null) {
+    return firstWithCurrent.deltaCurrentA > 0 ? 'charge' : 'discharge';
+  }
+  return undefined;
 }
 
 /**
@@ -423,14 +583,55 @@ export function buildDcrBatchWorkbenchViewModelV1(
       else byEvent.set(result.eventId, [result]);
     }
 
+    const { rowById, socByRowId } = resolveDatasetRowContext(input);
     const datasetEvents: DcrBatchEventV1[] = [];
     for (const [eventId, results] of byEvent) {
-      const pointSpecs = results.some((result) => result.requestedMetric === 'DCR_terminal')
+      const isDifferential = results.some((result) => result.requestedMetric === 'DCR_terminal');
+      const isExtended = !isDifferential && results.some((result) =>
+        EXTENDED_METRIC_NAMES.has(result.requestedMetric),
+      );
+      const pointSpecs = isDifferential
         ? [DCR_BATCH_DIFFERENTIAL_POINT_SPEC_V1]
-        : DCR_BATCH_STANDARD_POINT_SPECS_V1;
+        : isExtended
+          ? DCR_BATCH_EXTENDED_POINT_SPECS_V1
+          : DCR_BATCH_STANDARD_POINT_SPECS_V1;
       const points = pointSpecs.map((spec) =>
         pointFor(spec, results.filter((result) => result.requestedMetric === spec.requestedMetric)),
       );
+
+      const firstWithBaseline = results.find((r) => r.baselineRowId !== null) ?? results[0];
+      const baselineRowId = firstWithBaseline?.baselineRowId ?? null;
+      const targetRowId = firstWithBaseline?.targetRowIds[0] ?? null;
+      const eventRow =
+        (baselineRowId !== null ? rowById.get(baselineRowId) : undefined) ??
+        (targetRowId !== null ? rowById.get(targetRowId) : undefined);
+
+      const explicitEventTimeS = results.find((r) => finite(r.eventTimeS))?.eventTimeS ?? null;
+      const eventTimeMin = explicitEventTimeS !== null
+        ? explicitEventTimeS / 60
+        : eventRow !== undefined && finite(eventRow.elapsedTimeS)
+          ? eventRow.elapsedTimeS / 60
+          : null;
+
+      const explicitSoc = results.find((r) => finite(r.socPrePulsePct))?.socPrePulsePct ?? null;
+      const socPrePulsePct = explicitSoc !== null
+        ? explicitSoc
+        : baselineRowId !== null
+          ? socByRowId.get(baselineRowId) ?? null
+          : null;
+
+      const ocvBaselineV =
+        results.find((r) => finite(r.ocvBaselineV))?.ocvBaselineV ??
+        results.find((r) => finite(r.baselineVoltageV))?.baselineVoltageV ??
+        null;
+      const temperatureC =
+        results.find((r) => finite(r.temperatureC))?.temperatureC ??
+        (eventRow !== undefined && finite(eventRow.temperatureC) ? eventRow.temperatureC : null);
+      const earlyCutoffTerminated = results.some((r) => r.earlyCutoffTerminated === true);
+      const hppcPairId = results.find((r) => r.hppcPairId !== undefined)?.hppcPairId ?? null;
+      const protocolKind = inferProtocolKind(input, results);
+      const pulsePolarity = inferPulsePolarity(results);
+
       const event: DcrBatchEventV1 = {
         eventKey: `${identity.datasetId}\u0000${eventId}`,
         eventId,
@@ -438,6 +639,14 @@ export function buildDcrBatchWorkbenchViewModelV1(
         state: eventState(points),
         points,
         sourceResultCount: results.length,
+        protocolKind,
+        ...(pulsePolarity !== undefined ? { pulsePolarity } : {}),
+        ocvBaselineV,
+        eventTimeMin,
+        socPrePulsePct,
+        temperatureC,
+        earlyCutoffTerminated,
+        hppcPairId,
       };
       datasetEvents.push(event);
       events.push(event);

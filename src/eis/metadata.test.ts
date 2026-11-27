@@ -10,8 +10,28 @@ describe('EIS filename coordinate extraction & demo generator', () => {
 
     const c2 = extractSpectrumCoords('Ag_S03_EIS_T120M_25C.txt');
     expect(c2.sampleId).toBe('S03');
+    expect(c2.hasExplicitSampleId).toBe(true);
     expect(c2.timeMin).toBeCloseTo(120, 4);
     expect(c2.temperatureC).toBeCloseTo(25, 4);
+
+    const negZn = extractSpectrumCoords('Zn_S01_EIS_-0.05V.bin');
+    expect(negZn.sampleId).toBe('S01');
+    expect(negZn.hasExplicitSampleId).toBe(true);
+    expect(negZn.voltageV).toBeCloseTo(-0.05, 4);
+    expect(negZn.shortLabel).toBe('-0.05V');
+
+    const negP = extractSpectrumCoords('Zn_S01_EIS_-0p05V.bin');
+    expect(negP.voltageV).toBeCloseTo(-0.05, 4);
+
+    const hyphenPos = extractSpectrumCoords('LFP-3.4V.bin');
+    expect(hyphenPos.voltageV).toBeCloseTo(3.4, 4);
+    expect(hyphenPos.hasExplicitSampleId).toBe(false);
+
+    const subzero = extractSpectrumCoords('Cell1_-10degC_3.8V.bin');
+    expect(subzero.sampleId).toBe('CELL1');
+    expect(subzero.hasExplicitSampleId).toBe(true);
+    expect(subzero.temperatureC).toBeCloseTo(-10, 4);
+    expect(subzero.voltageV).toBeCloseTo(3.8, 4);
   });
 
   it('generates physically consistent 5-stage operando EIS and CC demo datasets', () => {

@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import type { CanonicalRowV1 } from '../science/contracts';
 import { createCf1MaterialPreset } from '../science/material';
+import { createPresetFromProfileId } from '../science/materialPresets';
 import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
 import {
   analyzeNewareDataset,
   buildGittRegressionWindowSpecs,
+  buildPulseRegressionWindowSpecs,
   createNewareAnalysisIdentity,
   type WorkbenchSettings,
 } from './analyze';
@@ -329,5 +331,136 @@ describe('analysis recipe integration', () => {
       displayComparisonEligibility: 'included',
       auditDAppCandidateCm2PerS: expect.any(Number),
     });
+    expect(analysis.gittSequenceProfile).toMatchObject({
+      isCfxComparative: true,
+      mobileIon: 'Li+',
+    });
+    expect(analysis.gittSequenceProfile?.pulses).toHaveLength(3);
+  });
+
+  it('keeps legacy CFx configHash, analysisInputHash, and resultHash identical when new optional fields are absent or at default', () => {
+    const dataset = cfxGittDataset();
+    const baseline = analyzeNewareDataset(dataset, settings());
+    const withDefaultOptionalFields = analyzeNewareDataset(dataset, settings({
+      diffusionGeometryMode: 'planar_equivalent',
+      coatedSides: 1,
+      particleRadiusUm: null,
+      cellConfiguration: 'half_cell',
+      protocolOverride: 'auto',
+    }));
+
+    expect(withDefaultOptionalFields.configHash).toBe(baseline.configHash);
+    expect(withDefaultOptionalFields.analysisInputHash).toBe(baseline.analysisInputHash);
+    expect(withDefaultOptionalFields.resultHash).toBe(baseline.resultHash);
+  });
+
+  it('computes finite resultHash for spherical-particle GITT without active mass when vendor cumulative capacity is present', () => {
+    const sphericalDs = cfxGittDataset();
+    sphericalDs.metadata.activeMassMg = null;
+    sphericalDs.metadata.remark = 'NCM811 GITT';
+    sphericalDs.metadata.programSteps = [
+      { stepId: 1, stepTypeCode: 4, recordIntervalMs: 10_000, durationMs: 300_000, currentMa: 0 },
+      { stepId: 2, stepTypeCode: 2, recordIntervalMs: 100_000, durationMs: 1_200_000, currentMa: -0.2 },
+      { stepId: 3, stepTypeCode: 4, recordIntervalMs: 600_000, durationMs: 1_800_000, currentMa: 0 },
+    ];
+    let cumDischargeAh = 0;
+    let prevTimeS = 0;
+    let prevCurrentA = 0;
+    sphericalDs.rows = sphericalDs.rows.map((r, idx) => {
+      if (idx > 0 && r.elapsedTimeS > prevTimeS) {
+        const dtS = r.elapsedTimeS - prevTimeS;
+        if (prevCurrentA < 0 && r.currentA < 0) {
+          cumDischargeAh += (Math.abs(r.currentA) * dtS) / 3600;
+        }
+      }
+      prevTimeS = r.elapsedTimeS;
+      prevCurrentA = r.currentA;
+      return {
+        ...r,
+        sourceFileId: 'spherical_nomass.csv',
+        chargeCapacityAh: 0,
+        dischargeCapacityAh: cumDischargeAh,
+        netCapacityAh: -cumDischargeAh,
+      };
+    });
+
+    const result = analyzeNewareDataset(
+      sphericalDs,
+      settings({
+        material: createPresetFromProfileId('ncm811'),
+        diffusionGeometryMode: 'spherical_particle',
+        particleRadiusUm: 5,
+        activeMassOverrideG: null,
+        activeMassSourceId: null,
+      }),
+    );
+
+    expect(result.resultHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.gittResults).toHaveLength(1);
+    expect(result.gittResults[0].calculationState).toBe('computed');
+    expect(Number.isFinite(result.socTrajectory?.vendorValidation.relativeDifference)).toBe(true);
+  });
+
+  it('adds adaptive_early_sqrt_t window for short non-CFx GITT pulses while preserving CFx default windows', async () => {
+    const { normalizeCyclerTabular } = await import('../adapters/tabular/cyclerTabular');
+    const shortCsv = [
+      'Step Index,Step Type,Total Time(s),Step Time(s),Voltage(V),Current(mA)',
+      '1,Rest,0,0,3.800,0',
+      '1,Rest,60,60,3.800,0',
+      '2,CC_DChg,60,0,3.760,-0.5',
+      '2,CC_DChg,62,2,3.750,-0.5',
+      '2,CC_DChg,64,4,3.743,-0.5',
+      '2,CC_DChg,66,6,3.738,-0.5',
+      '2,CC_DChg,69,9,3.732,-0.5',
+      '2,CC_DChg,72,12,3.727,-0.5',
+      '2,CC_DChg,75,15,3.723,-0.5',
+      '2,CC_DChg,120,60,3.700,-0.5',
+      '3,Rest,120,0,3.735,0',
+      '3,Rest,720,600,3.765,0',
+    ].join('\n');
+    const ds = await normalizeCyclerTabular(new TextEncoder().encode(shortCsv), 'ncm_short_gitt.csv');
+    const analysis = analyzeNewareDataset(
+      ds,
+      settings({
+        material: createPresetFromProfileId('ncm811'),
+        activeMassOverrideG: 0.002,
+        activeMassSourceId: 'test',
+      }),
+    );
+    expect(analysis.gittResults).toHaveLength(1);
+    const adaptive = analysis.gittResults[0].regressionWindows.find((w) => w.windowId === 'adaptive_early_sqrt_t');
+    expect(adaptive).toBeDefined();
+    expect(adaptive?.requestedEndS).toBe(15);
+    expect(adaptive?.windowCoverageIncomplete).toBe(false);
+    expect(adaptive?.samplingCoverage).toBe('full');
+
+    // Exact unrounded formula: clamp(0.25 * tau, 5, 64)
+    const nonCfx = settings({ material: createPresetFromProfileId('ncm811') });
+    const w219 = buildPulseRegressionWindowSpecs(nonCfx, 21.9).find((w) => w.kind === 'fixed_time' && w.id === 'adaptive_early_sqrt_t');
+    expect(w219?.kind === 'fixed_time' ? w219.endS : null).toBeCloseTo(5.475, 12);
+    const w4 = buildPulseRegressionWindowSpecs(nonCfx, 4).find((w) => w.kind === 'fixed_time' && w.id === 'adaptive_early_sqrt_t');
+    expect(w4?.kind === 'fixed_time' ? w4.endS : null).toBe(5);
+
+    // Exact HEAD hash parity on legacy CFx 1200s GITT baseline (no datasetProgramContext or stepCurrentRangeMaByStepId leakage)
+    const { hashAnalysisInput, hashScientificResult } = await import('../science/hash');
+    const cfxDs = cfxGittDataset();
+    const cfxResult = analyzeNewareDataset(cfxDs, settings());
+    const expectedLegacyInputHash = hashAnalysisInput({
+      canonicalDatasetHash: cfxDs.canonicalDatasetHash,
+      configHash: cfxResult.configHash,
+      versions: cfxResult.versions,
+    });
+    expect(cfxResult.analysisInputHash).toBe(expectedLegacyInputHash);
+    const expectedLegacyResultHash = hashScientificResult({
+      schema: 'workbench-result-v1',
+      analysisInputHash: expectedLegacyInputHash,
+      classification: cfxResult.classification,
+      dcrResults: cfxResult.dcrResults,
+      gittResults: cfxResult.gittResults,
+      cfxLiterature1200s: cfxResult.cfxLiterature1200s,
+      activeMassProvenance: cfxResult.activeMassProvenance,
+      socTrajectory: cfxResult.socTrajectory,
+    });
+    expect(cfxResult.resultHash).toBe(expectedLegacyResultHash);
   });
 });

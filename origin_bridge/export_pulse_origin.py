@@ -112,7 +112,74 @@ def _downsample_trace_extrema(
     return out_x, out_y
 
 
+_ION_ORIGIN_SYMBOLS: Dict[str, str] = {
+    "Li+": r"\i(D)\-(Li\+(+))",
+    "Na+": r"\i(D)\-(Na\+(+))",
+    "K+": r"\i(D)\-(K\+(+))",
+    "Zn2+": r"\i(D)\-(Zn\+(2+))",
+    "Mg2+": r"\i(D)\-(Mg\+(2+))",
+    "H+": r"\i(D)\-(H\+(+))",
+    "app": r"\i(D)\-(app)",
+}
+
+
 def _clean_dli_series(
+    xs: List[Any],
+    ys: List[Any],
+    polarities: Optional[List[Any]],
+    require_positive_y: bool = True,
+) -> Tuple[List[float], List[float], List[str]]:
+    out_x: List[float] = []
+    out_y: List[float] = []
+    out_p: List[str] = []
+    pol_list = polarities or []
+    for idx, (x, y) in enumerate(zip(xs or [], ys or [])):
+        try:
+            fx = float(x)
+            fy = float(y)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fx) and math.isfinite(fy) and (not require_positive_y or fy > 0.0):
+            out_x.append(fx)
+            out_y.append(fy)
+            raw_p = str(pol_list[idx]).lower() if idx < len(pol_list) else "discharge"
+            out_p.append("charge" if raw_p == "charge" else "discharge")
+    return out_x, out_y, out_p
+
+
+def _split_polarity_runs(
+    xs: List[float],
+    ys: List[float],
+    polarities: List[str],
+    target_polarity: str,
+) -> Tuple[List[float], List[float], List[Tuple[List[float], List[float]]]]:
+    """Collect points matching `target_polarity`, inserting NaN between separate half-cycle runs."""
+    runs: List[Tuple[List[float], List[float]]] = []
+    cur_x: List[float] = []
+    cur_y: List[float] = []
+    for x, y, pol in zip(xs, ys, polarities):
+        if pol == target_polarity:
+            cur_x.append(x)
+            cur_y.append(y)
+        elif cur_x:
+            runs.append((cur_x, cur_y))
+            cur_x = []
+            cur_y = []
+    if cur_x:
+        runs.append((cur_x, cur_y))
+
+    col_x: List[float] = []
+    col_y: List[float] = []
+    for run_idx, (rx, ry) in enumerate(runs):
+        if run_idx > 0:
+            col_x.append(float("nan"))
+            col_y.append(float("nan"))
+        col_x.extend(rx)
+        col_y.extend(ry)
+    return col_x, col_y, runs
+
+
+def _clean_dcr_series(
     xs: List[Any],
     ys: List[Any],
     polarities: Optional[List[Any]],
@@ -127,7 +194,7 @@ def _clean_dli_series(
             fy = float(y)
         except (TypeError, ValueError):
             continue
-        if math.isfinite(fx) and math.isfinite(fy) and fy > 0.0:
+        if math.isfinite(fx) and math.isfinite(fy):
             out_x.append(fx)
             out_y.append(fy)
             raw_p = str(pol_list[idx]).lower() if idx < len(pol_list) else "discharge"
@@ -428,17 +495,92 @@ def _build_gitt_section(
         )
 
     # -------------------------------------------------------------------------
-    # 2. Median Voltage vs D_Li (`GittDliData` + `G2GittDli`)
+    # 2. Median Voltage (or Capacity/SOC) vs D_app (`GittDliData` + `G2GittDli`)
     #    Respects UI `reverse_dli_y` direction (default True = bottom-high 10^-10 -> top-low 10^-15).
     #    Splits charge vs discharge branches per sample when bidirectional so curves do not cross-connect.
     # -------------------------------------------------------------------------
-    dli_series: List[Tuple[int, str, List[float], List[float], int]] = []
+    x_axis_mode = next(
+        (str(s.get("x_axis_mode")).strip().lower() for s in gitt_samples if s.get("x_axis_mode")),
+        "voltage",
+    )
+    if x_axis_mode not in ("voltage", "specific_capacity", "soc", "progress"):
+        x_axis_mode = "voltage"
+
+    explicit_x_label = next(
+        (str(s.get("x_axis_label")).strip() for s in gitt_samples if str(s.get("x_axis_label") or "").strip()),
+        "",
+    )
+    if explicit_x_label:
+        x_axis_label = explicit_x_label
+    elif x_axis_mode == "specific_capacity":
+        x_axis_label = r"Specific Capacity (mAh g\+(-1))"
+    elif x_axis_mode == "soc":
+        x_axis_label = "SOC (%)"
+    elif x_axis_mode == "progress":
+        x_axis_label = "Half-Cycle Progress (%)"
+    else:
+        x_axis_label = "Voltage (V)"
+
+    y_scale = next(
+        (str(s.get("y_scale")).strip().lower() for s in gitt_samples if s.get("y_scale")),
+        "log10",
+    )
+    if y_scale not in ("log10", "linear"):
+        y_scale = "log10"
+    y_metric_mode = next(
+        (str(s.get("y_metric_mode")).strip().lower() for s in gitt_samples if s.get("y_metric_mode")),
+        "d_app",
+    )
+
+    explicit_y_labels = [
+        str(s.get("y_axis_label")).strip()
+        for s in gitt_samples
+        if str(s.get("y_axis_label") or "").strip()
+    ]
+    explicit_ions = [
+        str(s.get("mobile_ion")).strip()
+        for s in gitt_samples
+        if str(s.get("mobile_ion") or "").strip()
+    ]
+    if y_metric_mode == "overpotential":
+        y_axis_label = explicit_y_labels[0] if explicit_y_labels else r"Overpotential \g(h) (mV)"
+        wks_y_lname, wks_y_units = "Overpotential", "mV"
+    elif y_metric_mode == "apparent_r":
+        y_axis_label = explicit_y_labels[0] if explicit_y_labels else r"Apparent Pulse R (\g(W))"
+        wks_y_lname, wks_y_units = "Apparent Pulse R", "Ω"
+    elif y_scale == "linear":
+        y_axis_label = explicit_y_labels[0] if explicit_y_labels else "Value"
+        wks_y_lname, wks_y_units = None, ""
+    else:
+        wks_y_lname, wks_y_units = None, "cm^2 s^-1"
+        if len(set(explicit_y_labels)) > 1 or len(set(explicit_ions)) > 1:
+            y_axis_label = r"\i(D)\-(app) (cm\+(2) s\+(-1))"
+        elif explicit_y_labels:
+            y_axis_label = explicit_y_labels[0]
+        elif explicit_ions and explicit_ions[0] in _ION_ORIGIN_SYMBOLS:
+            y_axis_label = f"{_ION_ORIGIN_SYMBOLS[explicit_ions[0]]} (cm\\+(2) s\\+(-1))"
+        else:
+            y_axis_label = r"\i(D)\-(Li\+(+)) (cm\+(2) s\+(-1))"
+
+    if x_axis_mode == "specific_capacity":
+        wks_x_lname, wks_x_units = "Specific Capacity", "mAh/g"
+    elif x_axis_mode == "soc":
+        wks_x_lname, wks_x_units = "SOC", "%"
+    elif x_axis_mode == "progress":
+        wks_x_lname, wks_x_units = "Half-Cycle Progress", "%"
+    else:
+        wks_x_lname, wks_x_units = "Median Voltage", "V"
+
+    # (orig_k, lbl, col_vx, col_dy, sym_kind, finite_runs)
+    dli_series: List[Tuple[int, str, List[float], List[float], int, List[Tuple[List[float], List[float]]]]] = []
     all_polarities: List[str] = []
     for k, s in enumerate(gitt_samples):
+        raw_x_vals = s["d_li_x_values"] if s.get("d_li_x_values") is not None else (s.get("median_voltage_v") or [])
         vx, dy, pol = _clean_dli_series(
-            s.get("median_voltage_v") or [],
+            raw_x_vals,
             s.get("d_li_cm2_s") or [],
             s.get("d_li_polarity"),
+            require_positive_y=(y_scale != "linear"),
         )
         if not vx:
             continue
@@ -446,16 +588,14 @@ def _build_gitt_section(
         has_chg = any(p == "charge" for p in pol)
         has_dchg = any(p == "discharge" for p in pol)
         if has_chg and has_dchg:
-            vx_c = [x for x, p in zip(vx, pol) if p == "charge"]
-            dy_c = [y for y, p in zip(dy, pol) if p == "charge"]
-            vx_d = [x for x, p in zip(vx, pol) if p == "discharge"]
-            dy_d = [y for y, p in zip(dy, pol) if p == "discharge"]
-            if vx_c:
-                dli_series.append((k, f"{labels[k]} (Chg)", vx_c, dy_c, 2))
-            if vx_d:
-                dli_series.append((k, f"{labels[k]} (DChg)", vx_d, dy_d, pulse_symbol_kind(preset, k)))
+            vx_c, dy_c, runs_c = _split_polarity_runs(vx, dy, pol, "charge")
+            vx_d, dy_d, runs_d = _split_polarity_runs(vx, dy, pol, "discharge")
+            if runs_c:
+                dli_series.append((k, f"{labels[k]} (Chg)", vx_c, dy_c, 2, runs_c))
+            if runs_d:
+                dli_series.append((k, f"{labels[k]} (DChg)", vx_d, dy_d, pulse_symbol_kind(preset, k), runs_d))
         else:
-            dli_series.append((k, labels[k], vx, dy, pulse_symbol_kind(preset, k)))
+            dli_series.append((k, labels[k], vx, dy, pulse_symbol_kind(preset, k), [(vx, dy)]))
 
     if dli_series:
         wb_dli = op.new_book("w", lname="GITT_MedianV_DLi_Data")
@@ -472,77 +612,133 @@ def _build_gitt_section(
         all_dy: List[float] = []
         leg_dli: List[str] = []
 
-        for slot, (orig_k, lbl, vx, dy, sym_kind) in enumerate(dli_series):
-            wks_dli.from_list(slot * 2, vx, lname="Median Voltage", units="V", comments=lbl, axis="X")
-            wks_dli.from_list(slot * 2 + 1, dy, lname=lbl, units="cm^2 s^-1", comments=lbl, axis="Y")
+        for slot, (orig_k, lbl, vx, dy, sym_kind, runs) in enumerate(dli_series):
+            wks_dli.from_list(slot * 2, vx, lname=wks_x_lname, units=wks_x_units, comments=lbl, axis="X")
+            wks_dli.from_list(
+                slot * 2 + 1,
+                dy,
+                lname=wks_y_lname or lbl,
+                units=wks_y_units,
+                comments=lbl,
+                axis="Y",
+            )
             p = gl_dli.add_plot(wks_dli, coly=slot * 2 + 1, colx=slot * 2, type="y")
             p.color = hex_to_ocolor(op, discrete_hex(preset, orig_k))
             p.symbol_kind = sym_kind
             p.symbol_size = sym_size_main
             p.set_cmd(lw_cmd)
             leg_dli.append(legend_entry(slot + 1, lbl, preset))
-            all_vx.extend(vx)
-            all_dy.extend(dy)
+            for rx, ry in runs:
+                all_vx.extend(rx)
+                all_dy.extend(ry)
 
         v_lo, v_hi = nice_bounds(all_vx, pad_ratio=0.05)
-        log_vals = [math.log10(v) for v in all_dy]
-        e_lo = math.floor(min(log_vals) + 1e-9)
-        e_hi = math.ceil(max(log_vals) - 1e-9)
-        if e_hi <= e_lo:
-            e_lo -= 1
-            e_hi += 1
-
-        gl_dli.rescale()
-        try:
-            gl_dli.axis("y").scale = "log10"
-        except Exception:
-            try:
-                gl_dli.lt_exec("layer.y.type = 2;")
-            except Exception:
-                pass
-
         charge_only = len(all_polarities) > 0 and all(p == "charge" for p in all_polarities)
-        dli_xlim = (v_lo, v_hi) if charge_only else (v_hi, v_lo)
-        dli_ylim = (10.0 ** e_hi, 10.0 ** e_lo) if reverse_dli_y else (10.0 ** e_lo, 10.0 ** e_hi)
-        gl_dli.set_xlim(*dli_xlim)
-        gl_dli.set_ylim(*dli_ylim)
+        has_both_polarities = any(p == "charge" for p in all_polarities) and any(p == "discharge" for p in all_polarities)
+        reverse_x = (
+            x_axis_mode == "voltage"
+            and not charge_only
+            and not has_both_polarities
+            and min(all_vx) >= 1.2
+        )
+        dli_xlim = (v_hi, v_lo) if reverse_x else (v_lo, v_hi)
 
-        style_2d_layer(
-            gl_dli,
-            preset,
-            "Voltage (V)",
-            "\\i(D)\\-(Li\\+(+)) (cm\\+(2) s\\+(-1))",
-            x_inc=nice_tick_step(abs(v_hi - v_lo), 5),
-            adjust_layer_box=True,
-        )
-        minor_tick_mask = 5 if preset.tick_style == 1 else 10
-        for lcmd in (
-            f"layer.y.inc = {-1 if reverse_dli_y else 1};",
-            f"layer.y.ticks = {minor_tick_mask};",
-            "layer.y.minorTicks = 8;",
-        ):
+        if y_scale == "linear":
+            y_lo, y_hi = nice_bounds(all_dy, pad_ratio=0.10)
+            if all_dy and min(all_dy) >= 0.0:
+                y_lo = max(0.0, y_lo)
+            if y_hi <= y_lo:
+                y_hi = y_lo + 1.0
+            dli_ylim = (y_lo, y_hi)
+            gl_dli.rescale()
+            gl_dli.set_xlim(*dli_xlim)
+            gl_dli.set_ylim(*dli_ylim)
+            style_2d_layer(
+                gl_dli,
+                preset,
+                x_axis_label,
+                y_axis_label,
+                x_inc=nice_tick_step(abs(v_hi - v_lo), 5),
+                y_inc=nice_tick_step(y_hi - y_lo, 5),
+                adjust_layer_box=True,
+            )
+            poly_vx: List[float] = []
+            poly_dy: List[float] = []
+            for _, _, _, _, _, runs in dli_series:
+                for rx, ry in runs:
+                    sx, sy = _sample_polyline(rx, ry, log_y=False, subdiv=8)
+                    poly_vx.extend(sx)
+                    poly_dy.extend(sy)
+            dli_leg_text = "\r\n".join(leg_dli)
+            dli_leg_fsize = max(14, preset.legend_pt - (3 if len(dli_series) > 4 else 2))
+            leg_anchor = choose_open_legend_anchor(
+                poly_vx,
+                poly_dy,
+                dli_xlim,
+                dli_ylim,
+                log_y=False,
+                legend_text=dli_leg_text,
+                fsize=dli_leg_fsize,
+                preferred="top-right",
+            )
+        else:
+            log_vals = [math.log10(v) for v in all_dy]
+            e_lo = math.floor(min(log_vals) + 1e-9)
+            e_hi = math.ceil(max(log_vals) - 1e-9)
+            if e_hi <= e_lo:
+                e_lo -= 1
+                e_hi += 1
+
+            gl_dli.rescale()
             try:
-                gl_dli.lt_exec(lcmd)
+                gl_dli.axis("y").scale = "log10"
             except Exception:
-                pass
-        poly_vx: List[float] = []
-        poly_dy: List[float] = []
-        for _, _, vx, dy, _ in dli_series:
-            sx, sy = _sample_polyline(vx, dy, log_y=True, subdiv=8)
-            poly_vx.extend(sx)
-            poly_dy.extend(sy)
-        dli_leg_text = "\r\n".join(leg_dli)
-        dli_leg_fsize = max(14, preset.legend_pt - (3 if len(dli_series) > 4 else 2))
-        leg_anchor = choose_open_legend_anchor(
-            poly_vx,
-            poly_dy,
-            dli_xlim,
-            dli_ylim,
-            log_y=True,
-            legend_text=dli_leg_text,
-            fsize=dli_leg_fsize,
-            preferred="top-right" if reverse_dli_y else "bottom-left",
-        )
+                try:
+                    gl_dli.lt_exec("layer.y.type = 2;")
+                except Exception:
+                    pass
+
+            dli_ylim = (10.0 ** e_hi, 10.0 ** e_lo) if reverse_dli_y else (10.0 ** e_lo, 10.0 ** e_hi)
+            gl_dli.set_xlim(*dli_xlim)
+            gl_dli.set_ylim(*dli_ylim)
+
+            style_2d_layer(
+                gl_dli,
+                preset,
+                x_axis_label,
+                y_axis_label,
+                x_inc=nice_tick_step(abs(v_hi - v_lo), 5),
+                adjust_layer_box=True,
+            )
+            minor_tick_mask = 5 if preset.tick_style == 1 else 10
+            for lcmd in (
+                f"layer.y.inc = {-1 if reverse_dli_y else 1};",
+                f"layer.y.ticks = {minor_tick_mask};",
+                "layer.y.minorTicks = 8;",
+            ):
+                try:
+                    gl_dli.lt_exec(lcmd)
+                except Exception:
+                    pass
+            poly_vx = []
+            poly_dy = []
+            for _, _, _, _, _, runs in dli_series:
+                for rx, ry in runs:
+                    sx, sy = _sample_polyline(rx, ry, log_y=True, subdiv=8)
+                    poly_vx.extend(sx)
+                    poly_dy.extend(sy)
+            dli_leg_text = "\r\n".join(leg_dli)
+            dli_leg_fsize = max(14, preset.legend_pt - (3 if len(dli_series) > 4 else 2))
+            leg_anchor = choose_open_legend_anchor(
+                poly_vx,
+                poly_dy,
+                dli_xlim,
+                dli_ylim,
+                log_y=True,
+                legend_text=dli_leg_text,
+                fsize=dli_leg_fsize,
+                preferred="top-right" if reverse_dli_y else "bottom-left",
+            )
         style_borderless_legend(
             gl_dli,
             preset,
@@ -1182,7 +1378,9 @@ def _build_dcr_section(
                     sample_zoom_ends.append(fze)
             except (TypeError, ValueError):
                 pass
-        dx_tmp, _ = _clean_xy(s.get("dcr_time_min") or [], s.get("dcr_ohm") or [])
+        raw_dx_tmp = s["dcr_time_min"] if s.get("dcr_time_min") is not None else (s.get("dcr_x_values") or [])
+        raw_dy_tmp = s["dcr_ohm"] if s.get("dcr_ohm") is not None else (s.get("dcr_y_values") or [])
+        dx_tmp, _ = _clean_xy(raw_dx_tmp, raw_dy_tmp)
         if dx_tmp:
             sample_dcr_max_t.append(max(dx_tmp))
 
@@ -1321,40 +1519,132 @@ def _build_dcr_section(
     # 2. DCR Comparison Table (`DcrSummaryData`) + Grouped Column Chart (`D2DcrBar`)
     #    + Evolution Line-Symbol Chart (`D3DcrTrend`)
     # -------------------------------------------------------------------------
-    # Build union of sorted numeric time positions across all samples
-    all_t_set = set()
-    sample_maps: List[Tuple[int, str, Dict[float, float]]] = []
-    for k, s in enumerate(dcr_samples):
-        dx, dy = _clean_xy(s.get("dcr_time_min") or [], s.get("dcr_ohm") or [])
-        if dx:
-            mp = {round(t, 4): r for t, r in zip(dx, dy)}
-            all_t_set.update(mp.keys())
-            sample_maps.append((k, labels[k], mp))
+    dcr_x_label = next(
+        (str(s.get("dcr_x_label")).strip() for s in dcr_samples if str(s.get("dcr_x_label") or "").strip()),
+        "Discharge Time (min)",
+    )
+    dcr_y_label = next(
+        (str(s.get("dcr_y_label")).strip() for s in dcr_samples if str(s.get("dcr_y_label") or "").strip()),
+        "DCR (\\g(W))",
+    )
+    x_label_low = dcr_x_label.lower()
+    y_label_low = dcr_y_label.lower()
+    if "soc" in x_label_low:
+        x_col_lname, x_col_units, cat_col_lname, bar_x_title = "SOC", "%", "SOC", "SOC (%)"
+        format_cat = lambda v: f"{int(round(v))}%" if abs(v - round(v)) < 1e-3 else f"{v:g}%"
+    elif "ocv" in x_label_low:
+        x_col_lname, x_col_units, cat_col_lname, bar_x_title = "OCV", "V", "OCV", "OCV (V)"
+        format_cat = lambda v: f"{v:g} V"
+    elif "pulse" in x_label_low:
+        x_col_lname, x_col_units, cat_col_lname, bar_x_title = "Pulse", "", "Pulse #", "Pulse #"
+        format_cat = lambda v: f"#{int(round(v))}" if abs(v - round(v)) < 1e-3 else f"#{v:g}"
+    else:
+        is_discharge_time = "discharge" in x_label_low
+        x_col_lname = "Discharge Time" if is_discharge_time else "Time"
+        x_col_units = "min"
+        cat_col_lname = "Time Point"
+        bar_x_title = "Discharge Time" if is_discharge_time else "Time (min)"
+        format_cat = lambda v: f"{int(round(v))} min" if abs(v - round(v)) < 1e-3 else f"{v:g} min"
 
-    if sample_maps and all_t_set:
-        sorted_times = sorted(all_t_set)
-        time_labels = [f"{int(round(t))} min" if abs(t - round(t)) < 1e-3 else f"{t:g} min" for t in sorted_times]
+    y_col_units = "Ω·cm²" if ("asr" in y_label_low or "cm" in y_label_low) else "Ω"
+
+    def _index_dcr_occurrences(pts: List[Tuple[float, float]]) -> Tuple[Dict[Tuple[float, int], float], bool]:
+        counts_for_x: Dict[float, int] = {}
+        indexed: Dict[Tuple[float, int], float] = {}
+        has_dup = False
+        for t, r in pts:
+            rt = round(t, 4)
+            occ = counts_for_x.get(rt, 0)
+            if occ > 0:
+                has_dup = True
+            counts_for_x[rt] = occ + 1
+            indexed[(rt, occ)] = r
+        return indexed, has_dup
+
+    # Build union of sorted (rounded_x, occurrence_index) keys across all series
+    all_t_keys: set[Tuple[float, int]] = set()
+    # (orig_k, lbl, mp, sym_kind, chron_pts)
+    sample_maps: List[Tuple[int, str, Dict[Tuple[float, int], float], int, List[Tuple[float, float]]]] = []
+    any_bidirectional = False
+    any_duplicate_x = False
+    for k, s in enumerate(dcr_samples):
+        raw_xs = s["dcr_x_values"] if s.get("dcr_x_values") is not None else (s.get("dcr_time_min") or [])
+        raw_ys = s["dcr_y_values"] if s.get("dcr_y_values") is not None else (s.get("dcr_ohm") or [])
+        dx, dy, pol = _clean_dcr_series(raw_xs, raw_ys, s.get("dcr_polarity"))
+        if not dx:
+            continue
+        has_chg = any(p == "charge" for p in pol)
+        has_dchg = any(p == "discharge" for p in pol)
+        if has_chg and has_dchg:
+            any_bidirectional = True
+            pts_dchg = [(t, r) for t, r, p in zip(dx, dy, pol) if p == "discharge"]
+            pts_chg = [(t, r) for t, r, p in zip(dx, dy, pol) if p == "charge"]
+            if pts_dchg:
+                mp_dchg, dup_d = _index_dcr_occurrences(pts_dchg)
+                any_duplicate_x = any_duplicate_x or dup_d
+                all_t_keys.update(mp_dchg.keys())
+                sample_maps.append((k, f"{labels[k]} (DChg)", mp_dchg, pulse_symbol_kind(preset, k), pts_dchg))
+            if pts_chg:
+                mp_chg, dup_c = _index_dcr_occurrences(pts_chg)
+                any_duplicate_x = any_duplicate_x or dup_c
+                all_t_keys.update(mp_chg.keys())
+                sample_maps.append((k, f"{labels[k]} (Chg)", mp_chg, 2, pts_chg))
+        else:
+            pts_all = list(zip(dx, dy))
+            mp, dup_u = _index_dcr_occurrences(pts_all)
+            any_duplicate_x = any_duplicate_x or dup_u
+            all_t_keys.update(mp.keys())
+            sample_maps.append((k, labels[k], mp, pulse_symbol_kind(preset, k), pts_all))
+
+    if sample_maps and all_t_keys:
+        sorted_keys = sorted(all_t_keys)
+        sorted_times = [t_val for t_val, _ in sorted_keys]
+        time_labels = [
+            format_cat(t_val) if occ_idx == 0 else f"{format_cat(t_val)} (#{occ_idx + 1})"
+            for t_val, occ_idx in sorted_keys
+        ]
 
         wb_dcr = op.new_book("w", lname="DCR_Summary_Data")
         wb_dcr.name = "DcrSummaryData"
         wks_dcr = wb_dcr[0]
         wks_dcr.name = "TimeDCR"
-        # Col 0: numeric time (X for trend line), Col 1: categorical time label (X for grouped bars), Col 2+: samples
-        wks_dcr.cols = 2 + len(sample_maps)
-        wks_dcr.from_list(0, sorted_times, lname="Discharge Time", units="min", axis="X")
-        wks_dcr.from_list(1, time_labels, lname="Time Point", axis="X")
+        # Col 0: numeric X (for trend line when X is unique), Col 1: categorical X label (for grouped bars),
+        # Col 2..2+N-1: samples, and when duplicate X exists, Trend_X_<i>/Trend_Y_<i> pairs follow.
+        n_series = len(sample_maps)
+        wks_dcr.cols = (2 + n_series * 3) if any_duplicate_x else (2 + n_series)
+        wks_dcr.from_list(0, sorted_times, lname=x_col_lname, units=x_col_units, axis="X")
+        wks_dcr.from_list(1, time_labels, lname=cat_col_lname, axis="X")
 
         all_dcr_vals: List[float] = []
         bar_xs: List[float] = []
         bar_ys: List[float] = []
-        for slot, (_, lbl, mp) in enumerate(sample_maps):
-            col_vals = [mp.get(t, float("nan")) for t in sorted_times]
-            wks_dcr.from_list(2 + slot, col_vals, lname=lbl, units="Ω", comments=lbl, axis="Y")
+        for slot, (_, lbl, mp, _, chron_pts) in enumerate(sample_maps):
+            col_vals = [mp.get(key, float("nan")) for key in sorted_keys]
+            wks_dcr.from_list(2 + slot, col_vals, lname=lbl, units=y_col_units, comments=lbl, axis="Y")
             for cat_i, v in enumerate(col_vals):
                 if math.isfinite(v):
                     all_dcr_vals.append(v)
                     bar_xs.append(float(cat_i + 1))
                     bar_ys.append(v)
+            if any_duplicate_x:
+                tx_col = 2 + n_series + slot * 2
+                ty_col = tx_col + 1
+                wks_dcr.from_list(
+                    tx_col,
+                    [pt_x for pt_x, _ in chron_pts],
+                    lname=f"Trend_X_{slot + 1}",
+                    units=x_col_units,
+                    comments=f"{lbl} {x_col_lname}",
+                    axis="X",
+                )
+                wks_dcr.from_list(
+                    ty_col,
+                    [pt_y for _, pt_y in chron_pts],
+                    lname=f"Trend_Y_{slot + 1}",
+                    units=y_col_units,
+                    comments=f"{lbl} Trend",
+                    axis="Y",
+                )
 
         y_top = nice_upper(max(all_dcr_vals) * 1.35, 10.0) if all_dcr_vals else 10.0
         y_step = nice_tick_step(y_top, 4)
@@ -1365,11 +1655,12 @@ def _build_dcr_section(
         gl_bar = gp_bar[0]
 
         leg_bar: List[str] = []
-        bar_plots: List[Any] = []
-        for slot, (orig_k, lbl, _) in enumerate(sample_maps):
+        bar_plots: List[Tuple[int, Any]] = []
+        for slot, (orig_k, lbl, _, _, _) in enumerate(sample_maps):
+            color_idx = slot if any_bidirectional else orig_k
             p_bar = gl_bar.add_plot(wks_dcr, coly=2 + slot, colx=1, type="c")
-            p_bar.color = hex_to_ocolor(op, discrete_hex(preset, orig_k))
-            bar_plots.append((orig_k, p_bar))
+            p_bar.color = hex_to_ocolor(op, discrete_hex(preset, color_idx))
+            bar_plots.append((color_idx, p_bar))
             leg_bar.append(legend_entry(slot + 1, lbl, preset))
 
         # Group multiple column plots cleanly side-by-side AND switch group edit mode to
@@ -1381,9 +1672,9 @@ def _build_dcr_section(
                 gl_bar.lt_exec("layer.plot1.gap = 30;")
             except Exception:
                 pass
-            for orig_k, p_bar in bar_plots:
+            for color_idx, p_bar in bar_plots:
                 try:
-                    p_bar.color = hex_to_ocolor(op, discrete_hex(preset, orig_k))
+                    p_bar.color = hex_to_ocolor(op, discrete_hex(preset, color_idx))
                 except Exception:
                     pass
 
@@ -1392,8 +1683,8 @@ def _build_dcr_section(
         style_2d_layer(
             gl_bar,
             preset,
-            "Discharge Time",
-            "DCR (\\g(W))",
+            bar_x_title,
+            dcr_y_label,
             y_inc=y_step,
             adjust_layer_box=True,
         )
@@ -1402,7 +1693,7 @@ def _build_dcr_section(
         bar_anchor = choose_open_legend_anchor(
             bar_xs,
             bar_ys,
-            (0.5, len(sorted_times) + 0.5),
+            (0.5, len(sorted_keys) + 0.5),
             (0.0, y_top),
             is_bar=True,
             legend_text=bar_leg_text,
@@ -1419,32 +1710,50 @@ def _build_dcr_section(
         leg_ln: List[str] = []
         trend_px: List[float] = []
         trend_py: List[float] = []
-        for slot, (orig_k, lbl, mp) in enumerate(sample_maps):
-            p_ln = gl_ln.add_plot(wks_dcr, coly=2 + slot, colx=0, type="y")
-            p_ln.color = hex_to_ocolor(op, discrete_hex(preset, orig_k))
-            p_ln.symbol_kind = pulse_symbol_kind(preset, orig_k)
+        all_trend_xs: List[float] = []
+        for slot, (orig_k, lbl, mp, sym_kind, chron_pts) in enumerate(sample_maps):
+            color_idx = slot if any_bidirectional else orig_k
+            if any_duplicate_x:
+                tx_col = 2 + n_series + slot * 2
+                ty_col = tx_col + 1
+                p_ln = gl_ln.add_plot(wks_dcr, coly=ty_col, colx=tx_col, type="y")
+                s_xs = [pt_x for pt_x, _ in chron_pts]
+                s_ys = [pt_y for _, pt_y in chron_pts]
+            else:
+                p_ln = gl_ln.add_plot(wks_dcr, coly=2 + slot, colx=0, type="y")
+                s_xs = [t_val for t_val, occ_idx in sorted_keys if math.isfinite(mp.get((t_val, occ_idx), float("nan")))]
+                s_ys = [mp[(t_val, occ_idx)] for t_val, occ_idx in sorted_keys if math.isfinite(mp.get((t_val, occ_idx), float("nan")))]
+            p_ln.color = hex_to_ocolor(op, discrete_hex(preset, color_idx))
+            p_ln.symbol_kind = sym_kind
             p_ln.symbol_size = 11 if preset.key == "classic_heavy" else (preset.symbol_size_base + 2)
             p_ln.set_cmd(lw_cmd)
             leg_ln.append(legend_entry(slot + 1, lbl, preset))
-            s_xs = [t for t in sorted_times if math.isfinite(mp.get(t, float("nan")))]
-            s_ys = [mp[t] for t in s_xs]
+            all_trend_xs.extend(s_xs)
             sx, sy = _sample_polyline(s_xs, s_ys, log_y=False, subdiv=8)
             trend_px.extend(sx)
             trend_py.extend(sy)
 
-        x_min_t = min(sorted_times)
-        x_max_t = max(sorted_times)
-        x_span = max(x_max_t - x_min_t, 50.0)
+        bound_xs = all_trend_xs if all_trend_xs else sorted_times
+        x_min_t = min(bound_xs)
+        x_max_t = max(bound_xs)
+        raw_x_span = x_max_t - x_min_t
+        if raw_x_span > 1e-9:
+            x_span = raw_x_span
+        else:
+            x_span = 50.0 if x_col_units == "min" else max(abs(x_max_t) * 0.2, 1.0)
         x_pad = x_span * 0.08
-        ln_xlim = (max(0.0, x_min_t - x_pad), x_max_t + x_pad)
+        ln_x_lo = x_min_t - x_pad
+        if x_min_t >= 0.0 and ln_x_lo < 0.0:
+            ln_x_lo = 0.0
+        ln_xlim = (ln_x_lo, x_max_t + x_pad)
         gl_ln.rescale()
         gl_ln.set_xlim(*ln_xlim)
         gl_ln.set_ylim(0.0, y_top)
         style_2d_layer(
             gl_ln,
             preset,
-            "Discharge Time (min)",
-            "DCR (\\g(W))",
+            dcr_x_label,
+            dcr_y_label,
             x_inc=nice_tick_step(x_span, 4),
             y_inc=y_step,
             adjust_layer_box=True,

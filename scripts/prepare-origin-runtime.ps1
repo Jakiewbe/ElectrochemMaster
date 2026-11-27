@@ -4,12 +4,24 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$env:PYTHONDONTWRITEBYTECODE = '1'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $runtimeDir = Join-Path $repoRoot 'origin_runtime'
+$bridgeDir = Join-Path $repoRoot 'origin_bridge'
 $pyExe = Join-Path $runtimeDir 'python.exe'
 $siteDir = Join-Path $runtimeDir 'site-packages'
 
+function Clear-PythonBytecodeCaches {
+    foreach ($dir in @($runtimeDir, $bridgeDir)) {
+        if (Test-Path -LiteralPath $dir) {
+            Get-ChildItem -Path $dir -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -Path $dir -File -Recurse -Filter '*.pyc' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 if ((-not $Force) -and (Test-Path -LiteralPath $pyExe) -and (Test-Path -LiteralPath (Join-Path $siteDir 'originpro\__init__.py')) -and (Test-Path -LiteralPath (Join-Path $siteDir 'OriginExt\_OriginExt.pyd'))) {
+    Clear-PythonBytecodeCaches
     Write-Host "[origin_runtime] Already provisioned at $runtimeDir"
     exit 0
 }
@@ -107,8 +119,8 @@ if ((Test-Path -LiteralPath (Join-Path $condaSite 'originpro')) -and (Test-Path 
     }
 }
 
-# Remove __pycache__ inside site-packages to keep installer lean
-Get-ChildItem -Path $siteDir -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+# Remove __pycache__ and *.pyc across runtime & bridge to keep installer lean and path-free
+Clear-PythonBytecodeCaches
 
 # Write hardware-isolated python311._pth (blocks host PYTHONPATH / PYTHONHOME / user-site pollution)
 $pthPath = Join-Path $runtimeDir 'python311._pth'
@@ -125,10 +137,11 @@ $oldPyPath = $env:PYTHONPATH
 try {
     $env:PYTHONHOME = 'C:\NonExistentBrokenPythonHome'
     $env:PYTHONPATH = 'C:\Program Files\PerkinElmerInformatics\ChemOffice2020\ChemScript\Lib'
-    $verifyOut = & $pyExe -c "import sys, json, originpro, OriginExt; print(json.dumps({'ver': sys.version.split()[0], 'isolated_ok': 'ChemOffice' not in ';'.join(sys.path), 'originpro': originpro.__file__}))"
+    $verifyOut = & $pyExe -B -c "import sys, json, originpro, OriginExt; print(json.dumps({'ver': sys.version.split()[0], 'isolated_ok': 'ChemOffice' not in ';'.join(sys.path), 'originpro': originpro.__file__}))"
     if ($LASTEXITCODE -ne 0) {
         throw "Self-test of bundled origin_runtime failed with exit code $LASTEXITCODE"
     }
+    Clear-PythonBytecodeCaches
     Write-Host "[origin_runtime] Provisioned & verified: $verifyOut"
 } finally {
     $env:PYTHONHOME = $oldPyHome

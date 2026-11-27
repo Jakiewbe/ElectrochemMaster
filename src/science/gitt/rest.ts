@@ -59,7 +59,21 @@ export function diagnoseRest(
   );
   const effectiveTailS = Math.min(durationS, requestedTailS);
   const tailStartNs = lastNs - BigInt(Math.round(effectiveTailS * 1_000_000_000));
-  const tail = aggregated.filter((point) => point.elapsedTimeNs >= tailStartNs);
+  let tail = aggregated.filter((point) => point.elapsedTimeNs >= tailStartNs);
+  if (
+    tail.length < POLICY.restTail.minimumRegressionTickCount &&
+    aggregated.length >= POLICY.restTail.minimumRegressionTickCount
+  ) {
+    tail = aggregated.slice(-POLICY.restTail.minimumRegressionTickCount);
+    findings.push(
+      qcFinding(
+        `${prefix}_tail_widened_sparse_sampling`,
+        'review',
+        tail.length,
+        'Standard rest tail window contained fewer than two unique ticks due to coarse sampling; widened to the last two unique rest ticks.',
+      ),
+    );
+  }
   const sourceRowCount = tail.reduce((sum, point) => sum + point.sourceRowCount, 0);
   const rowIds = tail.flatMap((point) => point.contributingRowIds);
   const voltages = tail.map((point) => point.voltageV);

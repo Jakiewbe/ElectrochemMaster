@@ -78,7 +78,14 @@ function estimateRestEndFromAggregated(
   const durationS = Math.max(0, nanosecondsToSeconds(lastNs - firstNs));
   const effectiveTailS = Math.min(durationS, requestedWindowS(durationS, window));
   const tailStartNs = lastNs - BigInt(Math.round(effectiveTailS * 1_000_000_000));
-  const tail = aggregated.filter((point) => point.elapsedTimeNs >= tailStartNs);
+  let tail = aggregated.filter((point) => point.elapsedTimeNs >= tailStartNs);
+  if (
+    window === 'current' &&
+    tail.length < POLICY.restTail.minimumRegressionTickCount &&
+    aggregated.length >= POLICY.restTail.minimumRegressionTickCount
+  ) {
+    tail = aggregated.slice(-POLICY.restTail.minimumRegressionTickCount);
+  }
   if (tail.length < POLICY.restTail.minimumRegressionTickCount) return null;
 
   const voltages = tail.map((point) => point.voltageV);
@@ -115,12 +122,28 @@ export function analyzeRestEndSensitivity(
     ? null
     : Math.min(durationS, requestedWindowS(durationS, 'current'));
   const currentV = estimateRestEndFromAggregated(aggregated, singleStepValid, 'current');
+  const currentTailSpanS = (() => {
+    if (!singleStepValid || aggregated.length < POLICY.restTail.minimumRegressionTickCount) return null;
+    const firstNs = aggregated[0].elapsedTimeNs;
+    const lastNs = aggregated[aggregated.length - 1].elapsedTimeNs;
+    const spanS = Math.max(0, nanosecondsToSeconds(lastNs - firstNs));
+    const effTailS = Math.min(spanS, requestedWindowS(spanS, 'current'));
+    const tailStartNs = lastNs - BigInt(Math.round(effTailS * 1_000_000_000));
+    let tail = aggregated.filter((point) => point.elapsedTimeNs >= tailStartNs);
+    if (tail.length < POLICY.restTail.minimumRegressionTickCount) {
+      tail = aggregated.slice(-POLICY.restTail.minimumRegressionTickCount);
+    }
+    return tail.length >= 2
+      ? Math.max(0, nanosecondsToSeconds(tail[tail.length - 1].elapsedTimeNs - tail[0].elapsedTimeNs))
+      : null;
+  })();
   const fifteenMinV = estimateRestEndFromAggregated(aggregated, singleStepValid, '15min');
   const fiveMinV = estimateRestEndFromAggregated(aggregated, singleStepValid, '5min');
   const rawLastV = rawLastPointVoltageV(rows);
 
   return {
     restEndCurrentWindowS: currentWindowS,
+    restEndActualTailSpanS: currentTailSpanS,
     restEndCurrentWindowV: currentV,
     restEnd15minV: fifteenMinV,
     restEnd5minV: fiveMinV,

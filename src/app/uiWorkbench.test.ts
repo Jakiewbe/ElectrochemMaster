@@ -706,4 +706,69 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
     reconciled = reconcileVisibleSeriesIdsV1(reconciled.visibleIds, reconciled.knownIds, ['g1', 'g2', 'g3']);
     expect([...reconciled.visibleIds]).toEqual(['g1', 'g2', 'g3']);
   });
+
+  it('wires multi-chemistry material presets, demo loader, bidirectional GITT axes, DCR/HPPC controls, and CrossModal mobile-ion metadata', () => {
+    const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
+    const crossModal = readProjectFile('workspaces/CrossModalWorkbench.tsx');
+    const appTsx = readProjectFile('App.tsx');
+
+    // Multi-format import & routing
+    expect(pulseWorkbench).toContain('RAW_PULSE_FILE_REGEX');
+    expect(pulseWorkbench).toContain('accept=".ndax,.cex,.mpt,.csv,.txt,.tsv,.xlsx"');
+    expect(appTsx).toContain('.ndax / .cex / .mpt / .csv / .txt / .tsv / .xlsx');
+
+    // Built-in demo scenarios moved to topbar dropdown & multi-chemistry recipe controls
+    expect(pulseWorkbench).toContain('listMultiChemistryDemoScenarios');
+    expect(pulseWorkbench).toContain('内置示例');
+    expect(pulseWorkbench).not.toContain('product-demo-bar');
+    expect(pulseWorkbench).toContain('材料体系预设');
+    expect(pulseWorkbench).toContain('spherical_particle');
+    expect(pulseWorkbench).toContain('coatedSides');
+
+    // Data page order: global config bar -> focused params (left) -> compact files (right)
+    const dataPageIdx = pulseWorkbench.indexOf('const renderDataPage = () =>');
+    const dcrPageIdx = pulseWorkbench.indexOf('const renderDcrPage = () =>', dataPageIdx);
+    const dataPageSlice = pulseWorkbench.slice(dataPageIdx, dcrPageIdx);
+    const configBarIdx = dataPageSlice.indexOf('renderGlobalRecipeConfigBar()');
+    const workspaceIdx = dataPageSlice.indexOf('product-data-workspace');
+    const paramsIdx = dataPageSlice.indexOf('product-data-workspace__params');
+    const filesIdx = dataPageSlice.indexOf('product-data-workspace__files');
+    const compactListIdx = dataPageSlice.indexOf('product-dataset-list--compact');
+    expect(configBarIdx).toBeGreaterThan(-1);
+    expect(workspaceIdx).toBeGreaterThan(configBarIdx);
+    expect(paramsIdx).toBeGreaterThan(workspaceIdx);
+    expect(filesIdx).toBeGreaterThan(paramsIdx);
+    expect(compactListIdx).toBeGreaterThan(filesIdx);
+
+    // Universal GITT controls + two-phase filtering + DCR/HPPC axis/metric controls
+    expect(pulseWorkbench).toContain('隐藏疑似两相平台点');
+    expect(pulseWorkbench).toContain('扩散极化 η_diff');
+    expect(pulseWorkbench).toContain('半周进度 (%)');
+    expect(pulseWorkbench).toContain('overpotentialEligible');
+    expect(pulseWorkbench).toContain('resolveBatchDcrEffectiveXModeV1');
+    expect(pulseWorkbench).toContain('yMetricMode: gittYMetricMode');
+    expect(pulseWorkbench).toContain('ASR / Ω·cm²');
+    expect(pulseWorkbench).toContain('触发早截断');
+    expect(pulseWorkbench).toContain('earlyCutoffTerminated');
+    expect(pulseWorkbench).toContain('onCrossModalChange');
+    expect(pulseWorkbench).toContain('visibleInPulse: effectiveGittVisibleIds.has(entry.loaded.id)');
+    expect(crossModal).toContain('diffusivityLabel');
+    expect(crossModal).toContain('strokeDasharray');
+    expect(crossModal).toContain('ecm-cross-await-card');
+    expect(crossModal).toContain('ecm-cross-gitt-legend');
+    expect(crossModal).toContain('选择参与联合的 GITT 曲线');
+
+    // Material auto-matching, per-file geometry/ASR isolation, and sample-grouped cross-modal EIS
+    expect(pulseWorkbench).toContain('reconcileRecipeAfterFileImport');
+    expect(pulseWorkbench).toContain('suggestMaterialProfilesFromElectrochemistry');
+    expect(pulseWorkbench).toContain('suggestMaterialProfilesFromTextHints');
+    expect(pulseWorkbench).toContain('resolveEffectiveDatasetGeometry');
+    expect(pulseWorkbench).toContain('resolveGeometryFieldsForMaterialSwitch');
+    expect(pulseWorkbench).toContain('resolveConfirmedDcrAreaCm2');
+    expect(pulseWorkbench).toContain('persistUserRecipeHabits');
+    expect(pulseWorkbench).toContain('isGittExportScopePending');
+    expect(pulseWorkbench).toContain('sanitizeRecipeForPersistence(recipe)');
+    expect(pulseWorkbench).toContain('ecm.pulseRecipe.v2');
+    expect(crossModal).toContain('hasExplicitSampleId');
+  });
 });

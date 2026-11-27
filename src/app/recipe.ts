@@ -1,6 +1,10 @@
 import type { NewareProfileClassification } from '../adapters/neware/events';
 import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
-import type { SocBasisV1 } from '../science/contracts';
+import type {
+  DiffusionGeometryModeV1,
+  SocBasisV1,
+} from '../science/contracts';
+import type { BuiltinMaterialProfileIdV1 } from '../science/materialPresets';
 import {
   buildMinimalExperimentRecipe,
   createMinimalExperimentRecipeInputFromNeware,
@@ -9,10 +13,13 @@ import {
   type MinimalRecipeBlockingV1,
   type MinimalRecipeQuestionV1,
   type MinimalRecipeResolvedFactsV1,
-  type CfxRecipeMaterialProfileIdV1,
+  type RecipeCellConfigurationV1,
   type RecipeGeometryInputModeV1,
+  type RecipeGeometryInputV1,
   type RecipeMaterialPhysicalParametersV1,
+  type RecipeMaterialProfileIdV1,
   type RecipeMaterialSelectionV1,
+  type RecipeProtocolOverrideV1,
   type RecipeSocInputV1,
 } from '../product/recipe';
 import type { WorkbenchSettings } from './analyze';
@@ -34,6 +41,10 @@ export type WorkbenchDatasetRecipeSelectionV1 = {
   activeMassOverrideMg: number | null;
   /** Optional dataset-specific SOC facts; omitted facts remain unknown. */
   soc: RecipeSocInputV1 | null;
+  /** Optional per-file GITT geometry & coating override (used in mixed-material or custom files). */
+  geometry?: RecipeGeometryInputV1 | null;
+  /** Optional per-file confirmed active electrode area (cm²) for DCR ASR normalization. */
+  dcrAreaCm2?: number | null;
 };
 
 export type WorkbenchRecipeV1 = {
@@ -47,12 +58,19 @@ export type WorkbenchRecipeV1 = {
   electrodeAreaCm2: number | null;
   /** Shared physical defaults per material profile; null fields use preset values. */
   materialParametersByProfileId: Partial<
-    Record<CfxRecipeMaterialProfileIdV1, RecipeMaterialPhysicalParametersV1>
+    Record<RecipeMaterialProfileIdV1, RecipeMaterialPhysicalParametersV1>
   >;
   /** SOC is opt-in because it is not required to analyze DCR or CFx GITT. */
   soc: RecipeSocInputV1;
   /** User selections are isolated by immutable source-file identity. */
   datasetSelectionsBySourceFileHash: Record<string, WorkbenchDatasetRecipeSelectionV1>;
+  /** Optional multi-chemistry defaults; omitted from CFx defaults to keep legacy compatibility. */
+  defaultMaterialProfileId?: BuiltinMaterialProfileIdV1 | null;
+  cellConfiguration?: RecipeCellConfigurationV1;
+  diffusionGeometryMode?: DiffusionGeometryModeV1;
+  coatedSides?: 1 | 2;
+  particleRadiusUm?: number | null;
+  protocolOverride?: RecipeProtocolOverrideV1;
 };
 
 export type DatasetRecipePlanAnalysisKindV1 = 'dcr' | 'gitt' | 'unknown';
@@ -129,6 +147,11 @@ function createEmptyResolvedFacts(): MinimalRecipeResolvedFactsV1 {
       initialSocSource: 'unknown',
       available: false,
     },
+    diffusionGeometryMode: null,
+    coatedSides: null,
+    particleRadiusUm: null,
+    cellConfiguration: null,
+    protocolOverride: null,
   };
 }
 
@@ -137,6 +160,72 @@ function resolveDatasetSelection(
   sourceFileHash: string,
 ): WorkbenchDatasetRecipeSelectionV1 | null {
   return recipe.datasetSelectionsBySourceFileHash[sourceFileHash] ?? null;
+}
+
+export type EffectiveDatasetGeometryV1 = {
+  inputMode: RecipeGeometryInputModeV1;
+  diffusionGeometryMode: DiffusionGeometryModeV1;
+  electrodeDiameterMm: number | null;
+  electrodeAreaCm2: number | null;
+  coatedSides: 1 | 2;
+  particleRadiusUm: number | null;
+};
+
+/**
+ * Resolves effective GITT geometry for one file by layering any per-file
+ * `geometry` override above project-level defaults without cross-file leakage.
+ */
+export function resolveEffectiveDatasetGeometry(
+  recipe: WorkbenchRecipeV1,
+  sourceFileHash: string | null,
+): EffectiveDatasetGeometryV1 {
+  const selection = sourceFileHash ? resolveDatasetSelection(recipe, sourceFileHash) : null;
+  const perFileGeom = selection?.geometry ?? null;
+  const projectInputMode = recipe.geometryInputMode;
+  const projectDiffusionMode: DiffusionGeometryModeV1 =
+    recipe.diffusionGeometryMode ??
+    (projectInputMode === 'spherical_particle' ? 'spherical_particle' : 'planar_equivalent');
+
+  const inputMode: RecipeGeometryInputModeV1 =
+    perFileGeom?.inputMode !== undefined
+      ? perFileGeom.inputMode
+      : perFileGeom?.diffusionGeometryMode === 'planar_equivalent' && projectInputMode === 'spherical_particle'
+        ? (perFileGeom.electrodeAreaCm2 !== undefined && perFileGeom.electrodeAreaCm2 !== null
+            ? 'area'
+            : 'diameter')
+        : perFileGeom?.diffusionGeometryMode === 'spherical_particle'
+          ? 'spherical_particle'
+          : projectInputMode;
+
+  const diffusionGeometryMode: DiffusionGeometryModeV1 =
+    perFileGeom?.diffusionGeometryMode !== undefined
+      ? perFileGeom.diffusionGeometryMode
+      : perFileGeom?.inputMode === 'spherical_particle'
+        ? 'spherical_particle'
+        : perFileGeom?.inputMode !== undefined
+          ? 'planar_equivalent'
+          : projectDiffusionMode;
+
+  return {
+    inputMode,
+    diffusionGeometryMode,
+    electrodeDiameterMm:
+      perFileGeom && perFileGeom.electrodeDiameterMm !== undefined
+        ? perFileGeom.electrodeDiameterMm
+        : recipe.electrodeDiameterMm,
+    electrodeAreaCm2:
+      perFileGeom && perFileGeom.electrodeAreaCm2 !== undefined
+        ? perFileGeom.electrodeAreaCm2
+        : recipe.electrodeAreaCm2,
+    coatedSides:
+      perFileGeom && perFileGeom.coatedSides !== undefined
+        ? perFileGeom.coatedSides
+        : (recipe.coatedSides === 2 ? 2 : 1),
+    particleRadiusUm:
+      perFileGeom && perFileGeom.particleRadiusUm !== undefined
+        ? perFileGeom.particleRadiusUm
+        : (recipe.particleRadiusUm ?? null),
+  };
 }
 
 function mergeSocInput(
@@ -177,12 +266,12 @@ function resolvedSocSettings(
   };
 }
 
-/** Visible project defaults explicitly requested for the CFx workbench. */
+/** Visible project defaults: automatic per-file material recognition with 12 mm planar fallback. */
 export function createDefaultWorkbenchRecipe(): WorkbenchRecipeV1 {
   return {
     schema: WORKBENCH_RECIPE_SCHEMA_V1,
     recipeVersion: WORKBENCH_RECIPE_VERSION_V1,
-    cfxSystem: true,
+    cfxSystem: null,
     geometryInputMode: 'diameter',
     electrodeDiameterMm: 12,
     electrodeAreaCm2: null,
@@ -193,7 +282,7 @@ export function createDefaultWorkbenchRecipe(): WorkbenchRecipeV1 {
 }
 
 /**
- * Builds one dataset's minimal analysis plan.  CFx material inference and all
+ * Builds one dataset's minimal analysis plan.  Material inference and all
  * material/mass conflict decisions are delegated to `product/recipe`; this
  * bridge merely supplies persisted confirmations by source-file hash.
  */
@@ -203,7 +292,20 @@ export function buildDatasetRecipePlan(
   recipe: WorkbenchRecipeV1,
 ): DatasetRecipePlanV1 {
   const analysisKind = classification.analysisKind;
-  if (analysisKind === 'unknown' || (analysisKind === 'gitt' && recipe.cfxSystem === false)) {
+  const selection = resolveDatasetSelection(recipe, dataset.sourceFileHash);
+  const hasDefaultMaterialProfile =
+    recipe.defaultMaterialProfileId !== undefined && recipe.defaultMaterialProfileId !== null;
+  const hasPerFileMaterialConfirmation =
+    selection?.materialConfirmation?.profileId !== undefined &&
+    selection?.materialConfirmation?.profileId !== null;
+
+  if (
+    analysisKind === 'unknown' ||
+    (analysisKind === 'gitt' &&
+      recipe.cfxSystem === false &&
+      !hasDefaultMaterialProfile &&
+      !hasPerFileMaterialConfirmation)
+  ) {
     return {
       recipeVersion: WORKBENCH_RECIPE_VERSION_V1,
       sourceFileHash: dataset.sourceFileHash,
@@ -215,7 +317,7 @@ export function buildDatasetRecipePlan(
           code: analysisKind === 'unknown' ? 'analysis_kind_not_supported' : 'cfx_system_not_confirmed',
           message: analysisKind === 'unknown'
             ? 'This file does not match an approved DCR or GITT analysis profile.'
-            : '当前 GITT 工作台只计算已确认的 CFx 体系；非 CFx 不套用 CFx 物性，DCR 不受影响。',
+            : '当前未确认材料体系：请开启 CFx 体系、选择默认材料体系或为文件确认材料后再开始 GITT 分析（DCR 不受影响）。',
           questionId: null,
         },
       ],
@@ -225,22 +327,56 @@ export function buildDatasetRecipePlan(
     };
   }
 
-  const selection = resolveDatasetSelection(recipe, dataset.sourceFileHash);
+  const effectiveMaterialConfirmation: RecipeMaterialSelectionV1 | undefined =
+    hasPerFileMaterialConfirmation
+      ? selection!.materialConfirmation!
+      : hasDefaultMaterialProfile
+        ? {
+            profileId: recipe.defaultMaterialProfileId!,
+            confidence: 'confirmed',
+            evidence: ['project_default_material_profile'],
+          }
+        : recipe.cfxSystem === true
+          ? {
+              profileId: 'cf1',
+              confidence: 'confirmed',
+              evidence: ['project_cfx_system_confirmation'],
+            }
+          : selection?.materialConfirmation ?? undefined;
+
+  const effectiveGeometry = resolveEffectiveDatasetGeometry(recipe, dataset.sourceFileHash);
+  const perFileGeom = selection?.geometry ?? null;
+
   const result = buildMinimalExperimentRecipe(
     createMinimalExperimentRecipeInputFromNeware(dataset, {
       analysisKind,
-      materialConfirmation: recipe.cfxSystem === true
-        ? { profileId: 'cf1', confidence: 'confirmed', evidence: ['project_cfx_system_confirmation'] }
-        : selection?.materialConfirmation ?? undefined,
+      materialConfirmation: effectiveMaterialConfirmation,
       selectedActiveMassSourceId: selection?.selectedActiveMassSourceId ?? undefined,
       userOverrideActiveMassMg: selection?.activeMassOverrideMg ?? undefined,
       geometry: {
-        inputMode: recipe.geometryInputMode,
-        electrodeDiameterMm: recipe.electrodeDiameterMm,
-        electrodeAreaCm2: recipe.electrodeAreaCm2,
+        inputMode: effectiveGeometry.inputMode,
+        electrodeDiameterMm: effectiveGeometry.electrodeDiameterMm,
+        electrodeAreaCm2: effectiveGeometry.electrodeAreaCm2,
+        ...(perFileGeom?.coatedSides !== undefined || recipe.coatedSides !== undefined
+          ? { coatedSides: effectiveGeometry.coatedSides }
+          : {}),
+        ...(perFileGeom?.particleRadiusUm !== undefined || recipe.particleRadiusUm !== undefined
+          ? { particleRadiusUm: effectiveGeometry.particleRadiusUm }
+          : {}),
+        ...(perFileGeom?.diffusionGeometryMode !== undefined ||
+        perFileGeom?.inputMode !== undefined ||
+        recipe.diffusionGeometryMode !== undefined
+          ? { diffusionGeometryMode: effectiveGeometry.diffusionGeometryMode }
+          : {}),
       },
       materialParametersByProfileId: recipe.materialParametersByProfileId,
       soc: mergeSocInput(recipe.soc, selection?.soc ?? null),
+      ...(recipe.cellConfiguration !== undefined
+        ? { cellConfiguration: recipe.cellConfiguration }
+        : {}),
+      ...(recipe.protocolOverride !== undefined
+        ? { protocolOverride: recipe.protocolOverride }
+        : {}),
     }),
   );
 
@@ -272,6 +408,7 @@ export function applyRecipePlanToWorkbenchSettings(
   }
 
   if (plan.analysisKind === 'dcr') {
+    const protocolOverride = plan.resolved.protocolOverride ?? undefined;
     return {
       ...baseSettings,
       recipeSourceFileHash: plan.sourceFileHash,
@@ -283,6 +420,9 @@ export function applyRecipePlanToWorkbenchSettings(
       activeMassOverrideG: null,
       activeMassSourceId: null,
       socRequested: false,
+      ...(protocolOverride !== undefined && protocolOverride !== null && protocolOverride !== 'auto'
+        ? { protocolOverride }
+        : {}),
     };
   }
 
@@ -291,8 +431,19 @@ export function applyRecipePlanToWorkbenchSettings(
   const electrodeAreaCm2 = plan.resolved.electrodeAreaCm2;
   const activeMassG = plan.resolved.activeMassG;
   const activeMassSourceId = plan.resolved.activeMassSourceId;
-  if (
-    material === null ||
+  const diffusionGeometryMode = plan.resolved.diffusionGeometryMode ?? 'planar_equivalent';
+  const isSphericalMode = diffusionGeometryMode === 'spherical_particle';
+  const particleRadiusUm = plan.resolved.particleRadiusUm ?? null;
+
+  if (material === null) {
+    throw new RecipePlanNotReadyError(plan);
+  }
+
+  if (isSphericalMode) {
+    if (particleRadiusUm === null || !Number.isFinite(particleRadiusUm) || particleRadiusUm <= 0) {
+      throw new RecipePlanNotReadyError(plan);
+    }
+  } else if (
     electrodeDiameterCm === null ||
     electrodeAreaCm2 === null ||
     activeMassG === null ||
@@ -301,10 +452,14 @@ export function applyRecipePlanToWorkbenchSettings(
     throw new RecipePlanNotReadyError(plan);
   }
 
+  const coatedSides = plan.resolved.coatedSides ?? 1;
+  const cellConfiguration = plan.resolved.cellConfiguration ?? undefined;
+  const protocolOverride = plan.resolved.protocolOverride ?? undefined;
+
   return {
     ...baseSettings,
     material: material.preset,
-    electrodeDiameterCm,
+    electrodeDiameterCm: electrodeDiameterCm ?? baseSettings.electrodeDiameterCm,
     ...resolvedSocSettings(plan.resolved.soc),
     recipeSourceFileHash: plan.sourceFileHash,
     recipeAnalysisKind: 'gitt',
@@ -315,6 +470,15 @@ export function applyRecipePlanToWorkbenchSettings(
     activeMassOverrideG: activeMassG,
     activeMassSourceId,
     socRequested: plan.resolved.soc.requested,
+    diffusionGeometryMode,
+    coatedSides,
+    particleRadiusUm,
+    ...(cellConfiguration !== undefined && cellConfiguration !== null
+      ? { cellConfiguration }
+      : {}),
+    ...(protocolOverride !== undefined && protocolOverride !== null
+      ? { protocolOverride }
+      : {}),
   };
 }
 

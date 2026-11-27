@@ -412,6 +412,8 @@ export type AnalysisInputHashInput = {
   canonicalDatasetHash: string;
   configHash: string;
   versions: AnalysisVersionsV1;
+  datasetProgramContext?: unknown;
+  stepCurrentRangeMaByStepId?: Record<string, number>;
 };
 
 /**
@@ -446,6 +448,12 @@ export function hashAnalysisInput(input: AnalysisInputHashInput): string {
     canonicalDatasetHash: input.canonicalDatasetHash,
     configHash: input.configHash,
     scientificVersions: scientificVersionIdentity(input.versions),
+    ...(input.datasetProgramContext !== undefined
+      ? { datasetProgramContext: input.datasetProgramContext }
+      : {}),
+    ...(input.stepCurrentRangeMaByStepId !== undefined
+      ? { stepCurrentRangeMaByStepId: input.stepCurrentRangeMaByStepId }
+      : {}),
   });
 }
 

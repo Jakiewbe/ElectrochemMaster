@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GittPlotExportBundleV1 } from '../product/gitt/literaturePlotModel';
+import type { UniversalGittSequenceProfileV1 } from '../product/gitt/universalGittProfile';
 import { buildDirectGittPlotRowsV1 } from './gittPlotExport';
 
 function bundle(overrides: Partial<GittPlotExportBundleV1>): GittPlotExportBundleV1 {
@@ -228,5 +229,281 @@ describe('direct GITT plot export rows', () => {
     ]);
     expect(missingData.commonVoltageWindow).toEqual({ minV: null, maxV: null, sampleCount: 1, status: 'no_eligible_data' });
     expect(missingData.medianDliCommon).toEqual([]);
+  });
+
+  it('supports dynamic mobile-ion headers, specific capacity / SOC X axes, two-phase filtering, and bidirectional splitting', () => {
+    const seqProfile = {
+      schema: 'universal-gitt-sequence-profile-v1',
+      profileVersion: '1.0.0',
+      isCfxComparative: false,
+      materialPresetId: 'hard_carbon',
+      materialFamily: 'disordered_carbon',
+      materialDisplayName: 'Hard Carbon',
+      mobileIon: 'Na+',
+      diffusivitySymbolPlain: 'D_Na',
+      diffusivitySymbolUi: 'D_Na⁺',
+      diffusivitySymbolOrigin: '\\i(D)\\-(Na\\+(+))',
+      electrodeRole: 'anode',
+      cellConfiguration: 'half_cell',
+      diffusionGeometryMode: 'planar_equivalent',
+      coatedSides: 1,
+      particleRadiusUm: null,
+      activeMassG: 0.002,
+      qrefAh: 0.0006,
+      twoPhaseDominant: false,
+      branches: [],
+      pulses: [
+        {
+          pulseId: 'p1',
+          sourceOrder: 1,
+          polarity: 'discharge',
+          halfCycleIndex: 0,
+          branchId: 'discharge-1',
+          twoPhasePlateauSuspected: false,
+          cumulativeSpecificCapacityMahPerG: 40,
+          socPct: 85,
+          halfCycleProgressPct: 25,
+        },
+        {
+          pulseId: 'p2',
+          sourceOrder: 2,
+          polarity: 'discharge',
+          halfCycleIndex: 0,
+          branchId: 'discharge-1',
+          twoPhasePlateauSuspected: true,
+          cumulativeSpecificCapacityMahPerG: 120,
+          socPct: null,
+          halfCycleProgressPct: 60,
+        },
+        {
+          pulseId: 'p3',
+          sourceOrder: 3,
+          polarity: 'charge',
+          halfCycleIndex: 1,
+          branchId: 'charge-1',
+          twoPhasePlateauSuspected: false,
+          cumulativeSpecificCapacityMahPerG: 200,
+          socPct: 30,
+          halfCycleProgressPct: 50,
+        },
+      ],
+      summary: {} as UniversalGittSequenceProfileV1['summary'],
+      advisories: [],
+    } as unknown as UniversalGittSequenceProfileV1;
+
+    const source = {
+      sourceId: 'hc',
+      fileName: 'HC-Na.ndax',
+      mobileIon: 'Na+' as const,
+      sequenceProfile: seqProfile,
+      eligibleMedianPulseIds: new Set(['p1', 'p2', 'p3']),
+      bundle: bundle({
+        whVoltageRows: [
+          whRow({ pulseId: 'p1', pulseOrder: 1, medianVoltageV: 0.55, whEndpointResultCm2PerS: 1.4e-11, deltaEtV: -0.08 }),
+          whRow({ pulseId: 'p2', pulseOrder: 2, medianVoltageV: 0.12, whEndpointResultCm2PerS: 9.0e-13, deltaEtV: -0.04 }),
+          whRow({ pulseId: 'p3', pulseOrder: 3, medianVoltageV: 0.25, whEndpointResultCm2PerS: 2.1e-11, deltaEtV: 0.06 }),
+        ],
+      }),
+    };
+
+    const splitVoltage = buildDirectGittPlotRowsV1([source]);
+    expect(Object.keys(splitVoltage.medianDli[0])).toEqual([
+      'HC-Na.ndax (Chg) | Median voltage / V',
+      'HC-Na.ndax (Chg) | D_Na / cm²·s^-1',
+      'HC-Na.ndax (DChg) | Median voltage / V',
+      'HC-Na.ndax (DChg) | D_Na / cm²·s^-1',
+    ]);
+    expect(splitVoltage.medianDli).toEqual([
+      {
+        'HC-Na.ndax (Chg) | Median voltage / V': 0.25,
+        'HC-Na.ndax (Chg) | D_Na / cm²·s^-1': 2.1e-11,
+        'HC-Na.ndax (DChg) | Median voltage / V': 0.55,
+        'HC-Na.ndax (DChg) | D_Na / cm²·s^-1': 1.4e-11,
+      },
+      {
+        'HC-Na.ndax (Chg) | Median voltage / V': null,
+        'HC-Na.ndax (Chg) | D_Na / cm²·s^-1': null,
+        'HC-Na.ndax (DChg) | Median voltage / V': 0.12,
+        'HC-Na.ndax (DChg) | D_Na / cm²·s^-1': 9.0e-13,
+      },
+    ]);
+
+    const capFiltered = buildDirectGittPlotRowsV1([source], {
+      xAxisMode: 'specific_capacity',
+      includeTwoPhasePoints: false,
+      splitBidirectionalBranches: false,
+    });
+    expect(capFiltered.commonVoltageWindow.status).toBe('no_eligible_data');
+    expect(capFiltered.medianDliCommon).toEqual([]);
+    expect(capFiltered.medianDli).toEqual([
+      {
+        'HC-Na.ndax | Specific capacity / mAh·g^-1': 40,
+        'HC-Na.ndax | D_Na / cm²·s^-1': 1.4e-11,
+      },
+      {
+        'HC-Na.ndax | Specific capacity / mAh·g^-1': null,
+        'HC-Na.ndax | D_Na / cm²·s^-1': null,
+      },
+      {
+        'HC-Na.ndax | Specific capacity / mAh·g^-1': 200,
+        'HC-Na.ndax | D_Na / cm²·s^-1': 2.1e-11,
+      },
+    ]);
+
+    const socRows = buildDirectGittPlotRowsV1([source], {
+      xAxisMode: 'soc',
+      splitBidirectionalBranches: false,
+    });
+    expect(socRows.medianDli.map((r) => r['HC-Na.ndax | SOC / %'])).toEqual([85, null, 30]);
+
+    const progressRows = buildDirectGittPlotRowsV1([source], {
+      xAxisMode: 'progress',
+      splitBidirectionalBranches: false,
+    });
+    expect(progressRows.medianDli.map((r) => r['HC-Na.ndax | Half-cycle progress / %'])).toEqual([25, 60, null, 50]);
+
+    // Pure unidirectional sample keeps original column name without (DChg) suffix
+    const uniSource = {
+      sourceId: 'zn',
+      fileName: 'Zn-MnO2.ndax',
+      mobileIon: 'Zn2+' as const,
+      eligibleMedianPulseIds: new Set(['z1']),
+      bundle: bundle({
+        whVoltageRows: [whRow({ pulseId: 'z1', pulseOrder: 1, medianVoltageV: 1.35, whEndpointResultCm2PerS: 3.2e-11, deltaEtV: -0.05 })],
+      }),
+    };
+    const uniRows = buildDirectGittPlotRowsV1([uniSource]);
+    expect(Object.keys(uniRows.medianDli[0])).toEqual([
+      'Zn-MnO2.ndax | Median voltage / V',
+      'Zn-MnO2.ndax | D_Zn / cm²·s^-1',
+    ]);
+  });
+
+  it('keeps SOC empty when uncalibrated (never falls back to halfCycleProgressPct) and exports plateau eta / R_app without requiring D_app > 0', () => {
+    const seqProfile = {
+      schema: 'universal-gitt-sequence-profile-v1',
+      profileVersion: '1.0.0',
+      isCfxComparative: false,
+      materialPresetId: 'lfp',
+      materialFamily: 'olivine_two_phase',
+      materialDisplayName: 'LFP',
+      mobileIon: 'Li+',
+      diffusivitySymbolPlain: 'D_Li',
+      diffusivitySymbolUi: 'D_Li⁺',
+      diffusivitySymbolOrigin: '\\i(D)\\-(Li\\+(+))',
+      electrodeRole: 'cathode',
+      cellConfiguration: 'half_cell',
+      diffusionGeometryMode: 'planar_equivalent',
+      coatedSides: 1,
+      particleRadiusUm: null,
+      activeMassG: 0.002,
+      qrefAh: null,
+      twoPhaseDominant: true,
+      branches: [],
+      pulses: [
+        {
+          pulseId: 'p1',
+          sourceOrder: 1,
+          polarity: 'discharge',
+          halfCycleIndex: 1,
+          branchId: 'discharge-1',
+          twoPhasePlateauSuspected: false,
+          displayEligible: true,
+          overpotentialEligible: true,
+          polarizationOverpotentialMv: 24,
+          apparentPulseResistanceOhm: 12,
+          cumulativeSpecificCapacityMahPerG: 20,
+          socPct: null,
+          halfCycleProgressPct: 25,
+        },
+        {
+          pulseId: 'p2',
+          sourceOrder: 2,
+          polarity: 'discharge',
+          halfCycleIndex: 1,
+          branchId: 'discharge-1',
+          twoPhasePlateauSuspected: true,
+          displayEligible: false,
+          overpotentialEligible: true,
+          polarizationOverpotentialMv: 58,
+          apparentPulseResistanceOhm: 31,
+          cumulativeSpecificCapacityMahPerG: 80,
+          socPct: null,
+          halfCycleProgressPct: 75,
+        },
+      ],
+      summary: {} as UniversalGittSequenceProfileV1['summary'],
+      advisories: [],
+    } as unknown as UniversalGittSequenceProfileV1;
+
+    const source = {
+      sourceId: 'lfp',
+      fileName: 'LFP.ndax',
+      mobileIon: 'Li+' as const,
+      sequenceProfile: seqProfile,
+      eligibleMedianPulseIds: new Set(['p1']),
+      bundle: bundle({
+        whVoltageRows: [
+          whRow({ pulseId: 'p1', pulseOrder: 1, medianVoltageV: 3.55, whEndpointResultCm2PerS: 1e-11, deltaEsV: -0.02, deltaEtV: -0.044 }),
+          whRow({ pulseId: 'p2', pulseOrder: 2, medianVoltageV: 3.41, whEndpointResultCm2PerS: null, deltaEsV: 0, deltaEtV: -0.058 }),
+        ],
+      }),
+    };
+
+    const uncalibratedSoc = buildDirectGittPlotRowsV1([source], { xAxisMode: 'soc' });
+    expect(uncalibratedSoc.medianDli).toEqual([]);
+
+    const progress = buildDirectGittPlotRowsV1([source], { xAxisMode: 'progress' });
+    expect(progress.medianDli).toEqual([
+      {
+        'LFP.ndax | Half-cycle progress / %': 25,
+        'LFP.ndax | D_Li / cm²·s^-1': 1e-11,
+      },
+    ]);
+
+    const etaRows = buildDirectGittPlotRowsV1([source], { yMetricMode: 'overpotential' });
+    expect(etaRows.medianDli).toEqual([
+      {
+        'LFP.ndax | Median voltage / V': 3.55,
+        'LFP.ndax | Polarization overpotential η / mV': 24,
+      },
+      {
+        'LFP.ndax | Median voltage / V': 3.41,
+        'LFP.ndax | Polarization overpotential η / mV': 58,
+      },
+    ]);
+
+    const rAppRows = buildDirectGittPlotRowsV1([source], { yMetricMode: 'apparent_r' });
+    expect(rAppRows.medianDli).toEqual([
+      {
+        'LFP.ndax | Median voltage / V': 3.55,
+        'LFP.ndax | Apparent pulse R / Ω': 12,
+      },
+      {
+        'LFP.ndax | Median voltage / V': 3.41,
+        'LFP.ndax | Apparent pulse R / Ω': 31,
+      },
+    ]);
+
+    // When whVoltageRows.medianVoltageV is null (no CSV capacity column), voltage-axis export uses pulseProfile fallback
+    const noCapSource = {
+      ...source,
+      sequenceProfile: {
+        ...seqProfile,
+        pulses: seqProfile.pulses.map((p) => (p.pulseId === 'p1' ? { ...p, medianVoltageV: 3.55 } : p)),
+      } as unknown as UniversalGittSequenceProfileV1,
+      bundle: bundle({
+        whVoltageRows: [
+          whRow({ pulseId: 'p1', pulseOrder: 1, medianVoltageV: null, whEndpointResultCm2PerS: 1e-11, deltaEsV: -0.02, deltaEtV: -0.044 }),
+        ],
+      }),
+    };
+    const voltageExport = buildDirectGittPlotRowsV1([noCapSource], { xAxisMode: 'voltage' });
+    expect(voltageExport.medianDli).toEqual([
+      {
+        'LFP.ndax | Median voltage / V': 3.55,
+        'LFP.ndax | D_Li / cm²·s^-1': 1e-11,
+      },
+    ]);
   });
 });

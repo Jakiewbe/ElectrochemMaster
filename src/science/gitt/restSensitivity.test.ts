@@ -96,4 +96,24 @@ describe('Rest-end window sensitivity audit', () => {
     expect(GITT_QC_POLICY_V1.restTail.windowFraction).toBe(0.2);
     expect(GITT_QC_POLICY_V1.restTail.minimumWindowS).toBe(60);
   });
+
+  it('widens sparse-sampling rest tail to last two ticks instead of returning not_computable', async () => {
+    const { diagnoseRest } = await import('./rest');
+    const sparseRows = [
+      restRow(0, 3.70, 0),
+      restRow(600, 3.74, 1),
+      restRow(1200, 3.76, 2),
+      restRow(1800, 3.77, 3),
+    ];
+    const restAudit = analyzeRestEndSensitivity(sparseRows);
+    expect(restAudit.restEndCurrentWindowS).toBe(360);
+    expect(restAudit.restEndActualTailSpanS).toBe(600);
+    expect(restAudit.restEndCurrentWindowV).not.toBeNull();
+    expect(restAudit.restEndCurrentWindowV as number).toBeCloseTo(3.77, 8);
+
+    const diagnosed = diagnoseRest(sparseRows, 'post_rest', 1e-6);
+    expect(diagnosed.diagnostics.calculationState).toBe('computed');
+    expect(diagnosed.diagnostics.restEndPotentialV).toBeCloseTo(3.77, 8);
+    expect(diagnosed.findings.some((f) => f.code === 'post_rest_tail_widened_sparse_sampling' && f.status === 'review')).toBe(true);
+  });
 });

@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$env:PYTHONDONTWRITEBYTECODE = '1'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 
 $cargoTarget = Join-Path $repoRoot 'target'
@@ -40,6 +41,41 @@ if (Test-Path -LiteralPath $vswhere) {
 }
 
 & (Join-Path $PSScriptRoot 'prepare-origin-runtime.ps1')
+
+foreach ($pyDir in @((Join-Path $repoRoot 'origin_bridge'), (Join-Path $repoRoot 'origin_runtime'))) {
+    if (Test-Path -LiteralPath $pyDir) {
+        Get-ChildItem -Path $pyDir -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $pyDir -File -Recurse -Filter '*.pyc' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($Action -eq 'build' -and -not $DebugBuild) {
+    $extraFlags = [System.Collections.Generic.List[string]]::new()
+    $existingRustFlags = if ($env:RUSTFLAGS) { $env:RUSTFLAGS } else { '' }
+    $remapSpecs = @(
+        @{ Path = $env:USERPROFILE; Virtual = '/builder' },
+        @{ Path = $repoRoot; Virtual = '/workspace' },
+        @{ Path = $env:ECM_BUILD_DIR; Virtual = '/build-cache' }
+    )
+    $seenPrefixes = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($spec in $remapSpecs) {
+        if ([string]::IsNullOrWhiteSpace($spec.Path)) { continue }
+        foreach ($variant in @($spec.Path, $spec.Path.ToLowerInvariant())) {
+            if ($seenPrefixes.Add($variant)) {
+                $flag = "--remap-path-prefix=$variant=$($spec.Virtual)"
+                if (-not $existingRustFlags.Contains($flag)) {
+                    $extraFlags.Add($flag)
+                }
+            }
+        }
+    }
+    if (-not $existingRustFlags.Contains('/PDBALTPATH:%_PDB%')) {
+        $extraFlags.Add('-C link-arg=/PDBALTPATH:%_PDB%')
+    }
+    if ($extraFlags.Count -gt 0) {
+        $env:RUSTFLAGS = (($existingRustFlags, ($extraFlags -join ' ')) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' '
+    }
+}
 
 $tauriCli = Join-Path $repoRoot 'node_modules\.bin\tauri.cmd'
 Push-Location $repoRoot

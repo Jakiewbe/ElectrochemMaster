@@ -433,4 +433,62 @@ describe('workbench project', () => {
     mutate(project);
     expectValidationFailure(JSON.stringify(project), code);
   });
+
+  it('round-trips non-CFx multi-chemistry recipe fields and material presets without adding them to legacy defaults', () => {
+    const fixtureDataset = dataset();
+    const multiChemRecipe = {
+      ...createDefaultWorkbenchRecipe(),
+      cfxSystem: false,
+      defaultMaterialProfileId: 'ncm811' as const,
+      cellConfiguration: 'full_cell' as const,
+      diffusionGeometryMode: 'spherical_particle' as const,
+      geometryInputMode: 'spherical_particle' as const,
+      coatedSides: 2 as const,
+      particleRadiusUm: 8.5,
+      protocolOverride: 'gitt' as const,
+      materialParametersByProfileId: {
+        ncm811: {
+          densityGPerCm3: 4.8,
+          molarMassGPerMol: 97.5,
+          theoreticalSpecificCapacityMahPerG: 275,
+          mobileIon: 'Li+' as const,
+          customDisplayName: 'NCM811 Single Crystal',
+        },
+      },
+      datasetSelectionsBySourceFileHash: {
+        [fixtureDataset.canonical.sourceFileHash]: {
+          materialConfirmation: { profileId: 'hard_carbon' as const, confidence: 'confirmed' as const },
+          selectedActiveMassSourceId: null,
+          activeMassOverrideMg: null,
+          soc: null,
+          geometry: {
+            inputMode: 'diameter' as const,
+            diffusionGeometryMode: 'planar_equivalent' as const,
+            electrodeDiameterMm: 14,
+            coatedSides: 1 as const,
+          },
+          dcrAreaCm2: 1.54,
+        },
+      },
+    };
+    const multiChemSettings: WorkbenchSettings = {
+      ...settings(),
+      diffusionGeometryMode: 'spherical_particle',
+      coatedSides: 2,
+      particleRadiusUm: 8.5,
+      cellConfiguration: 'full_cell',
+      protocolOverride: 'gitt',
+      material: {
+        ...createCf1MaterialPreset(),
+        materialPresetId: 'LFP_V1',
+        materialFamily: 'two_phase_insertion',
+        mobileIon: 'Li+',
+        electrodeRole: 'cathode',
+        twoPhaseDominant: true,
+      },
+    };
+    const parsed = parseWorkbenchProject(serializeWorkbenchProject(multiChemSettings, [fixtureDataset], multiChemRecipe));
+    expect(parsed.recipe).toEqual(multiChemRecipe);
+    expect(parsed.settings).toEqual(multiChemSettings);
+  });
 });

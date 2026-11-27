@@ -136,7 +136,12 @@ function samplingCoverageFor(
   window: GittRegressionWindowSpecV1,
   uniqueTimePointCount: number,
 ): GittRegressionWindowResultV1['samplingCoverage'] {
-  if (window.kind !== 'fixed_time' || window.id !== 'cfx_10s') return 'not_applicable';
+  if (
+    window.kind !== 'fixed_time' ||
+    (window.id !== 'cfx_10s' && window.id !== 'adaptive_early_sqrt_t')
+  ) {
+    return 'not_applicable';
+  }
   if (uniqueTimePointCount >= POLICY.cfx10s.fullPointMinimum) return 'full';
   if (uniqueTimePointCount >= POLICY.cfx10s.partialPointMinimum) return 'partial';
   return 'infeasible';
@@ -344,7 +349,7 @@ export function evaluateRegressionWindow(
   const status =
     metricValueCm2PerS === null
       ? 'review'
-      : uniqueTimePointCount < (window.kind === 'fixed_time' && window.id === 'cfx_10s'
+      : uniqueTimePointCount < (window.kind === 'fixed_time' && (window.id === 'cfx_10s' || window.id === 'adaptive_early_sqrt_t')
         ? POLICY.cfx10s.fullPointMinimum
         : POLICY.fitPointCount.validMinimum) ||
           selection.windowCoverageIncomplete ||

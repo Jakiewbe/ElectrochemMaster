@@ -9,18 +9,34 @@ import { saveBlobWithNativeDialog } from '../eis/bridge';
 import { extractSpectrumCoords } from '../eis/metadata';
 import type { CCCurve, FitOutcome, SpectrumData } from '../eis/types';
 import { SERIES_PALETTE } from '../components/eis/EisPlots';
+import type { ElectrodeRoleV1, MobileIonSpeciesV1 } from '../science/contracts';
 
 export interface CrossModalGittSeries {
   seriesId: string;
+  datasetId?: string;
+  visibleInPulse?: boolean;
   seriesLabel: string;
   color: string;
-  points: Array<{ pulseOrder: number; medianVoltageV: number; dAppCm2PerS: number }>;
+  polarity?: 'charge' | 'discharge';
+  mobileIon?: MobileIonSpeciesV1;
+  diffusivityLabel?: string;
+  electrodeRole?: ElectrodeRoleV1;
+  points: Array<{
+    pulseOrder: number;
+    medianVoltageV: number;
+    xValue?: number;
+    dAppCm2PerS: number;
+  }>;
 }
 
 export interface CrossModalDcrRow {
   fileName: string;
   eventIndex: number;
   terminalOhm: number | null;
+  pulsePolarity?: 'discharge' | 'charge';
+  socPrePulsePct?: number | null;
+  ocvBaselineV?: number | null;
+  activeResistanceOhm?: number | null;
 }
 
 export interface PulseCrossModalPayload {
@@ -86,6 +102,10 @@ export function CrossModalWorkbench({
   const setTempOverrides = externalSetTempOverrides ?? setInternalTempOverrides;
   const [exportBusy, setExportBusy] = useState(false);
   const [hoveredArrKey, setHoveredArrKey] = useState<string | null>(null);
+  const [bottomPanelMode, setBottomPanelMode] = useState<'auto' | 'gitt' | 'cc'>('auto');
+  const [selectedGittScope, setSelectedGittScope] = useState<string>('synced');
+  const [hiddenCrossGittIds, setHiddenCrossGittIds] = useState<Set<string>>(() => new Set());
+  const [previewSingleModal, setPreviewSingleModal] = useState(false);
   const [hoveredSyncPt, setHoveredSyncPt] = useState<{
     key: string;
     source: string;
@@ -118,6 +138,7 @@ export function CrossModalWorkbench({
         key,
         fileName: key.replace(/^.*[\\/]/, ''),
         sampleId: auto.sampleId,
+        hasExplicitSampleId: auto.hasExplicitSampleId,
         shortLabel: auto.shortLabel,
         voltageV,
         temperatureC,
@@ -155,10 +176,43 @@ export function CrossModalWorkbench({
     return fitArrheniusActivationEnergy(samples, arrheniusForm);
   }, [eisPoints, arrheniusForm]);
 
-  const gittAllPts = useMemo(
-    () => pulsePayload.gittSeries.flatMap((s) => s.points),
+  const syncedGittSeries = useMemo(
+    () => pulsePayload.gittSeries.filter((s) => s.visibleInPulse !== false),
     [pulsePayload.gittSeries],
   );
+
+  const effectiveGittScope = useMemo(() => {
+    if (selectedGittScope === 'synced' || selectedGittScope === 'all') {
+      return selectedGittScope;
+    }
+    return pulsePayload.gittSeries.some((s) => s.seriesId === selectedGittScope)
+      ? selectedGittScope
+      : 'synced';
+  }, [pulsePayload.gittSeries, selectedGittScope]);
+
+  const candidateGittSeries = useMemo(() => {
+    if (effectiveGittScope === 'all') return pulsePayload.gittSeries;
+    if (effectiveGittScope === 'synced') return syncedGittSeries;
+    return pulsePayload.gittSeries.filter((s) => s.seriesId === effectiveGittScope);
+  }, [effectiveGittScope, pulsePayload.gittSeries, syncedGittSeries]);
+
+  const visibleGittSeries = useMemo(
+    () => candidateGittSeries.filter((s) => !hiddenCrossGittIds.has(s.seriesId)),
+    [candidateGittSeries, hiddenCrossGittIds],
+  );
+
+  const visibleGittPts = useMemo(
+    () => visibleGittSeries.flatMap((s) => s.points),
+    [visibleGittSeries],
+  );
+
+  const effectiveBottomMode: 'gitt' | 'cc' = useMemo(() => {
+    if (bottomPanelMode === 'cc' && ccCurves.length > 0) return 'cc';
+    if (bottomPanelMode === 'gitt' && pulsePayload.gittSeries.length > 0) return 'gitt';
+    if (pulsePayload.gittSeries.length > 0) return 'gitt';
+    if (ccCurves.length > 0) return 'cc';
+    return 'gitt';
+  }, [bottomPanelMode, ccCurves.length, pulsePayload.gittSeries.length]);
 
   const hasAnyData =
     eisSpectra.length > 0 ||
@@ -168,11 +222,12 @@ export function CrossModalWorkbench({
 
   // Shared voltage domain across EIS, GITT & CC
   const sharedVoltageBounds = useMemo(() => {
+    const activeGittPts = effectiveBottomMode === 'gitt' ? visibleGittPts : [];
     const vs: number[] = [
       ...validEisVoltagePts.map((p) => p.voltageV as number),
-      ...gittAllPts.map((p) => p.medianVoltageV),
+      ...activeGittPts.map((p) => p.medianVoltageV),
     ];
-    if (gittAllPts.length === 0 && ccCurves[0]?.voltage_v.length) {
+    if (effectiveBottomMode === 'cc' && ccCurves[0]?.voltage_v.length) {
       const [ccLo, ccHi] = arrayMinMax(ccCurves[0].voltage_v, 1.5, 3.5);
       vs.push(ccLo, ccHi);
     }
@@ -180,7 +235,7 @@ export function CrossModalWorkbench({
     const [lo, hi] = arrayMinMax(vs, 1.5, 3.5);
     const pad = Math.max((hi - lo) * 0.08, 0.08);
     return { minV: lo - pad, maxV: hi + pad };
-  }, [validEisVoltagePts, gittAllPts, ccCurves]);
+  }, [ccCurves, effectiveBottomMode, validEisVoltagePts, visibleGittPts]);
 
   const hasManualOverrides =
     Object.values(voltageOverrides).some((v) => v.trim() !== '') ||
@@ -256,11 +311,22 @@ export function CrossModalWorkbench({
         sheets.push({ name: '1_EIS_Kinetics', columns: cols, rows });
       }
 
-      if (pulsePayload.gittSeries.length > 0) {
-        const cols = ['Series', 'Pulse_Order', 'Median_Voltage_V', 'D_app_cm2_s', 'log10_D_app'];
-        const rows: Record<string, XlsxCellValue>[] = pulsePayload.gittSeries.flatMap((s) =>
+      const exportGittSeries = visibleGittSeries.length > 0 ? visibleGittSeries : pulsePayload.gittSeries;
+      if (exportGittSeries.length > 0) {
+        const cols = [
+          'Series',
+          'Polarity',
+          'Mobile_Ion',
+          'Pulse_Order',
+          'Median_Voltage_V',
+          'D_app_cm2_s',
+          'log10_D_app',
+        ];
+        const rows: Record<string, XlsxCellValue>[] = exportGittSeries.flatMap((s) =>
           s.points.map((pt) => ({
             Series: s.seriesLabel,
+            Polarity: s.polarity ?? null,
+            Mobile_Ion: s.mobileIon ?? null,
             Pulse_Order: pt.pulseOrder,
             Median_Voltage_V: pt.medianVoltageV,
             D_app_cm2_s: pt.dAppCm2PerS,
@@ -271,10 +337,22 @@ export function CrossModalWorkbench({
       }
 
       if (pulsePayload.dcrRows.length > 0) {
-        const cols = ['File', 'Event_Index', 'Terminal_DCR_Ohm'];
+        const cols = [
+          'File',
+          'Event_Index',
+          'Polarity',
+          'SOC_Pct',
+          'OCV_V',
+          'Active_DCR_Ohm',
+          'Terminal_DCR_Ohm',
+        ];
         const rows: Record<string, XlsxCellValue>[] = pulsePayload.dcrRows.map((r) => ({
           File: r.fileName,
           Event_Index: r.eventIndex,
+          Polarity: r.pulsePolarity ?? null,
+          SOC_Pct: r.socPrePulsePct ?? null,
+          OCV_V: r.ocvBaselineV ?? null,
+          Active_DCR_Ohm: r.activeResistanceOhm ?? r.terminalOhm,
           Terminal_DCR_Ohm: r.terminalOhm,
         }));
         sheets.push({ name: '3_DCR_Resistance', columns: cols, rows });
@@ -605,19 +683,41 @@ export function CrossModalWorkbench({
   // Render synchronized dual-panel SVG (Top: EIS R vs V; Bottom: GITT log10 D vs V or CC E(t))
   const renderSynchronizedCanvas = () => {
     const W = 780;
-    const H = 430;
-    const padL = 66;
+    const H = 440;
+    const padL = 82;
     const padR = 26;
     const plotW = W - padL - padR;
 
     const topY0 = 26;
-    const topH = 162;
-    const botY0 = 232;
+    const topH = 156;
+    const botY0 = 236;
     const botH = 158;
 
     const { minV, maxV } = sharedVoltageBounds;
-    // Standard battery discharge direction: high voltage on left -> low voltage on right
-    const toVX = (v: number) => padL + ((maxV - v) / (maxV - minV || 1)) * plotW;
+    const showCcInBottom = effectiveBottomMode === 'cc' && ccCurves.length > 0;
+    const activeGittSeries = showCcInBottom ? [] : visibleGittSeries;
+    const activeGittPts = showCcInBottom ? [] : visibleGittPts;
+
+    const isAnodeOnly =
+      activeGittSeries.length > 0 &&
+      activeGittSeries.some((s) => s.electrodeRole === 'anode') &&
+      !activeGittSeries.some((s) => s.electrodeRole === 'cathode');
+    const uniqueDiffLabels = new Set(
+      activeGittSeries
+        .map((s) => s.diffusivityLabel)
+        .filter((v): v is string => Boolean(v)),
+    );
+    const activeDiffLabel =
+      uniqueDiffLabels.size === 1 ? [...uniqueDiffLabels][0] : 'D_app';
+    const hasBidirectionalGitt =
+      activeGittSeries.some((s) => s.polarity === 'charge') &&
+      activeGittSeries.some((s) => s.polarity === 'discharge');
+
+    // Cathode discharge direction: high V -> low V; anode-only: low V -> high V ascending
+    const toVX = (v: number) =>
+      isAnodeOnly
+        ? padL + ((v - minV) / (maxV - minV || 1)) * plotW
+        : padL + ((maxV - v) / (maxV - minV || 1)) * plotW;
 
     const eisVals = validEisVoltagePts.map((p) => p.metricVal as number);
     const [rawMinEis, rawMaxEis] = arrayMinMax(eisVals, 0, 100);
@@ -625,7 +725,7 @@ export function CrossModalWorkbench({
     const maxEis = eisVals.length ? rawMaxEis * 1.15 : 100;
     const toTopY = (y: number) => topY0 + topH - ((y - minEis) / (maxEis - minEis || 1)) * topH;
 
-    const logDs = gittAllPts
+    const logDs = activeGittPts
       .filter((p) => p.dAppCm2PerS > 0)
       .map((p) => Math.log10(p.dAppCm2PerS));
     const [rawMinLogD, rawMaxLogD] = arrayMinMax(logDs, -14, -9);
@@ -634,28 +734,63 @@ export function CrossModalWorkbench({
     const toBotLogY = (ld: number) =>
       botY0 + botH - ((ld - minLogD) / (maxLogD - minLogD || 1)) * botH;
 
-    const vTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => maxV - (maxV - minV) * f);
-
-    const eisSortedByX = [...validEisVoltagePts].sort(
-      (a, b) => (b.voltageV ?? 0) - (a.voltageV ?? 0),
+    const vTicks = [0, 0.25, 0.5, 0.75, 1].map((f) =>
+      isAnodeOnly ? minV + (maxV - minV) * f : maxV - (maxV - minV) * f,
     );
-    const eisPath = eisSortedByX
-      .map(
-        (p, idx) =>
-          `${idx === 0 ? 'M' : 'L'}${toVX(p.voltageV as number).toFixed(2)},${toTopY(
-            p.metricVal as number,
-          ).toFixed(2)}`,
-      )
-      .join(' ');
 
-    // If no GITT loaded yet, bottom panel shows merged CC discharge curve E vs t with EIS sampling lines!
-    const showCcInBottom = gittAllPts.length === 0 && ccCurves.length > 0;
+    const eisSortedByX = [...validEisVoltagePts].sort((a, b) =>
+      isAnodeOnly
+        ? (a.voltageV ?? 0) - (b.voltageV ?? 0)
+        : (b.voltageV ?? 0) - (a.voltageV ?? 0),
+    );
+    const extractSampleToken = (text: string): string | null => {
+      const m = /(?:^|[_\-\s])(S\d+|Cell\d+|C\d+)(?:$|[_\-\s.])/i.exec(text);
+      return m ? m[1].toUpperCase() : null;
+    };
+    const singleSelectedGitt =
+      effectiveGittScope !== 'synced' && effectiveGittScope !== 'all'
+        ? visibleGittSeries[0] ?? null
+        : null;
+    const singleGittSampleToken = singleSelectedGitt
+      ? extractSampleToken(singleSelectedGitt.seriesLabel)
+      : null;
+
+    const eisGroupMap = new Map<string, { explicit: boolean; pts: typeof eisSortedByX }>();
+    for (const p of eisSortedByX) {
+      const gKey = p.hasExplicitSampleId ? p.sampleId : '__unpaired__';
+      const existing = eisGroupMap.get(gKey);
+      if (existing) {
+        existing.pts.push(p);
+      } else {
+        eisGroupMap.set(gKey, { explicit: p.hasExplicitSampleId, pts: [p] });
+      }
+    }
+    const eisGroups = [...eisGroupMap.entries()];
+    const hasMatchedGittSample =
+      singleGittSampleToken !== null && eisGroupMap.has(singleGittSampleToken);
+    const hasUnpairedOrMultiSampleEis =
+      eisGroups.some(([k, g]) => !g.explicit || (singleGittSampleToken !== null && k !== singleGittSampleToken)) ||
+      eisGroups.filter(([, g]) => g.explicit).length > 1;
+    const EIS_GROUP_COLORS = ['#DC2626', '#7C3AED', '#EA580C', '#0D9488'];
+
     const ccFirst = ccCurves[0];
     const maxCcMin = ccFirst
       ? Math.max((ccFirst.total_time_s[ccFirst.total_time_s.length - 1] ?? 60) / 60, 1e-3)
       : 60;
     const toCcX = (tMin: number) => padL + (tMin / maxCcMin) * plotW;
     const toCcY = (v: number) => botY0 + botH - ((v - minV) / (maxV - minV || 1)) * botH;
+
+    const toggleLegendSeries = (seriesId: string) => {
+      setHiddenCrossGittIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(seriesId)) {
+          next.delete(seriesId);
+        } else {
+          next.add(seriesId);
+        }
+        return next;
+      });
+    };
 
     return (
       <div className="ecm-chart-card">
@@ -666,11 +801,70 @@ export function CrossModalWorkbench({
                 ? '原位阻抗动力学参数 vs 恒流充放电平台联合图'
                 : '共电位轴界面阻抗与固相表观扩散系数联合演化图'}
             </strong>
-            <span>放电方向：高电位 → 低电位对齐</span>
+            <span>
+              {isAnodeOnly
+                ? '负极电位方向：低电位 → 高电位对齐'
+                : '正极放电方向：高电位 → 低电位对齐'}
+              {hasBidirectionalGitt ? ' · 虚线为充电分支' : ''}
+              {hasUnpairedOrMultiSampleEis ? ' · EIS 按样品分别连线（未配对谱仅作散点）' : ''}
+            </span>
           </div>
           <div className="ecm-row-gap" style={{ flexWrap: 'wrap' }}>
+            {eisSpectra.length === 0 && previewSingleModal && (
+              <button
+                type="button"
+                className="ecm-btn"
+                onClick={() => setPreviewSingleModal(false)}
+              >
+                返回引导
+              </button>
+            )}
+            {pulsePayload.gittSeries.length > 0 && ccCurves.length > 0 && (
+              <div className="ecm-cross-panel-switch" role="group" aria-label="切换下方联合模态">
+                <button
+                  type="button"
+                  className={!showCcInBottom ? 'is-active' : ''}
+                  aria-pressed={!showCcInBottom}
+                  onClick={() => setBottomPanelMode('gitt')}
+                >
+                  GITT 扩散
+                </button>
+                <button
+                  type="button"
+                  className={showCcInBottom ? 'is-active' : ''}
+                  aria-pressed={showCcInBottom}
+                  onClick={() => setBottomPanelMode('cc')}
+                >
+                  CC 曲线
+                </button>
+              </div>
+            )}
+            {!showCcInBottom && pulsePayload.gittSeries.length > 0 && (
+              <select
+                className="ecm-select ecm-select--compact"
+                aria-label="选择参与联合的 GITT 曲线"
+                value={effectiveGittScope}
+                onChange={(e) => {
+                  setSelectedGittScope(e.target.value);
+                  setHiddenCrossGittIds(new Set());
+                }}
+              >
+                <option value="synced">
+                  同步 GITT 页勾选 ({syncedGittSeries.length}/{pulsePayload.gittSeries.length})
+                </option>
+                <option value="all">
+                  全部 GITT 曲线 ({pulsePayload.gittSeries.length})
+                </option>
+                {pulsePayload.gittSeries.map((s) => (
+                  <option key={s.seriesId} value={s.seriesId}>
+                    单曲线: {s.seriesLabel.replace(/\.(ndax|cex|mpt|csv|txt|tsv|xlsx)$/i, '')}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               className="ecm-select ecm-select--compact"
+              aria-label="选择 EIS 演化指标"
               value={eisMetric}
               onChange={(e) => setEisMetric(e.target.value as 'Rct' | 'Rsei' | 'Rs' | 'Wo_R')}
             >
@@ -711,10 +905,10 @@ export function CrossModalWorkbench({
             })}
             <rect x={padL} y={topY0} width={plotW} height={topH} fill="none" stroke="var(--ecm-plot-axis)" strokeWidth="1.25" />
             <text
-              x={16}
+              x={18}
               y={topY0 + topH / 2}
               textAnchor="middle"
-              transform={`rotate(-90 16 ${topY0 + topH / 2})`}
+              transform={`rotate(-90 18 ${topY0 + topH / 2})`}
               className="ecm-axis-label"
             >
               {eisMetric} / Ω
@@ -723,36 +917,65 @@ export function CrossModalWorkbench({
               (a) 交流阻抗提取参数 {eisMetric}(E)
             </text>
 
-            {eisPath ? (
+            {eisSortedByX.length > 0 ? (
               <>
-                <path d={eisPath} fill="none" stroke="#DC2626" strokeWidth="2.2" />
-                {eisSortedByX.map((p) => {
-                  const ptKey = `eis:${p.key}`;
-                  const hovered = hoveredSyncPt?.key === ptKey;
+                {eisGroups.map(([groupKey, group], gIdx) => {
+                  const isConnected =
+                    group.explicit &&
+                    group.pts.length >= 2 &&
+                    (!hasMatchedGittSample || groupKey === singleGittSampleToken);
+                  const dimmed =
+                    hasMatchedGittSample && groupKey !== singleGittSampleToken;
+                  const strokeColor =
+                    !group.explicit || dimmed
+                      ? '#94A3B8'
+                      : EIS_GROUP_COLORS[gIdx % EIS_GROUP_COLORS.length];
+                  const pathD = isConnected
+                    ? group.pts
+                        .map(
+                          (p, idx) =>
+                            `${idx === 0 ? 'M' : 'L'}${toVX(p.voltageV as number).toFixed(2)},${toTopY(
+                              p.metricVal as number,
+                            ).toFixed(2)}`,
+                        )
+                        .join(' ')
+                    : '';
                   return (
-                    <circle
-                      key={p.key}
-                      cx={toVX(p.voltageV as number)}
-                      cy={toTopY(p.metricVal as number)}
-                      r={hovered ? 6.2 : 4.5}
-                      fill={p.isDirty ? '#D97706' : '#DC2626'}
-                      stroke="var(--ecm-plot-marker-bg)"
-                      strokeWidth="1.4"
-                      style={{ cursor: 'pointer' }}
-                      onMouseEnter={() =>
-                        setHoveredSyncPt({
-                          key: ptKey,
-                          source: 'EIS',
-                          label: p.shortLabel,
-                          voltageV: p.voltageV as number,
-                          metricText: `${eisMetric} = ${fmtVal(p.metricVal, 4)} Ω`,
-                          dirty: p.isDirty,
-                        })
-                      }
-                      onMouseLeave={() => setHoveredSyncPt(null)}
-                    >
-                      <title>{`${p.fileName}: E=${p.voltageV}V, ${eisMetric}=${fmtVal(p.metricVal, 4)} Ω${p.isDirty ? '（参数待重算）' : ''}`}</title>
-                    </circle>
+                    <g key={groupKey} opacity={dimmed ? 0.42 : 1}>
+                      {pathD && (
+                        <path d={pathD} fill="none" stroke={strokeColor} strokeWidth="2.2" />
+                      )}
+                      {group.pts.map((p) => {
+                        const ptKey = `eis:${p.key}`;
+                        const hovered = hoveredSyncPt?.key === ptKey;
+                        const fillColor = p.isDirty ? '#D97706' : strokeColor;
+                        return (
+                          <circle
+                            key={p.key}
+                            cx={toVX(p.voltageV as number)}
+                            cy={toTopY(p.metricVal as number)}
+                            r={hovered ? 6.2 : 4.5}
+                            fill={fillColor}
+                            stroke="var(--ecm-plot-marker-bg)"
+                            strokeWidth="1.4"
+                            style={{ cursor: 'pointer' }}
+                            onMouseEnter={() =>
+                              setHoveredSyncPt({
+                                key: ptKey,
+                                source: 'EIS',
+                                label: p.shortLabel,
+                                voltageV: p.voltageV as number,
+                                metricText: `${eisMetric} = ${fmtVal(p.metricVal, 4)} Ω`,
+                                dirty: p.isDirty,
+                              })
+                            }
+                            onMouseLeave={() => setHoveredSyncPt(null)}
+                          >
+                            <title>{`${p.fileName} (${p.hasExplicitSampleId ? p.sampleId : '未标注样品'}): E=${p.voltageV}V, ${eisMetric}=${fmtVal(p.metricVal, 4)} Ω${p.isDirty ? '（参数待重算）' : ''}`}</title>
+                          </circle>
+                        );
+                      })}
+                    </g>
                   );
                 })}
               </>
@@ -788,45 +1011,56 @@ export function CrossModalWorkbench({
                 );
               })}
               <text
-                x={16}
+                x={18}
                 y={botY0 + botH / 2}
                 textAnchor="middle"
-                transform={`rotate(-90 16 ${botY0 + botH / 2})`}
+                transform={`rotate(-90 18 ${botY0 + botH / 2})`}
                 className="ecm-axis-label"
               >
-                D_app / cm²·s⁻¹
+                {activeDiffLabel} / cm²·s⁻¹
               </text>
               <text x={padL + plotW / 2} y={H - 4} textAnchor="middle" className="ecm-axis-label">
-                电极电位 / 放电中值电压 E / V
+                电极电位 / 脉冲中值电压 E / V
               </text>
               <text x={padL + 10} y={botY0 + 16} fill="var(--ecm-plot-label)" fontFamily="var(--ecm-font-plot)" fontSize="11" fontWeight="700">
-                (b) GITT WH 端点法表观扩散系数 D_app(E)
+                (b) GITT WH 端点法表观扩散系数 {activeDiffLabel}(E)
               </text>
 
-              {pulsePayload.gittSeries.length > 0 ? (
-                pulsePayload.gittSeries.map((s, sIdx) => {
+              {activeGittSeries.length > 0 ? (
+                activeGittSeries.map((s, sIdx) => {
                   const color = s.color || SERIES_PALETTE[sIdx % SERIES_PALETTE.length];
+                  const seriesDiffLabel = s.diffusivityLabel ?? activeDiffLabel;
+                  const isChargeBranch = hasBidirectionalGitt && s.polarity === 'charge';
                   const valid = s.points
                     .filter((pt) => pt.dAppCm2PerS > 0)
-                    .sort((a, b) => b.medianVoltageV - a.medianVoltageV);
+                    .sort((a, b) => a.pulseOrder - b.pulseOrder);
                   const d = valid
                     .map(
                       (pt, i) =>
-                        `${i === 0 ? 'M' : 'L'}${toVX(pt.medianVoltageV).toFixed(2)},${toBotLogY(
+                        `${i === 0 ? 'M' : 'L'}${toVX(pt.xValue ?? pt.medianVoltageV).toFixed(2)},${toBotLogY(
                           Math.log10(pt.dAppCm2PerS),
                         ).toFixed(2)}`,
                     )
                     .join(' ');
                   return (
                     <g key={s.seriesId}>
-                      {d && <path d={d} fill="none" stroke={color} strokeWidth="2.1" />}
+                      {d && (
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth="2.1"
+                          strokeDasharray={isChargeBranch ? '4 3' : undefined}
+                        />
+                      )}
                       {valid.map((pt) => {
+                        const xVal = pt.xValue ?? pt.medianVoltageV;
                         const ptKey = `gitt:${s.seriesId}:${pt.pulseOrder}`;
                         const hovered = hoveredSyncPt?.key === ptKey;
                         return (
                           <circle
                             key={`${s.seriesId}-${pt.pulseOrder}`}
-                            cx={toVX(pt.medianVoltageV)}
+                            cx={toVX(xVal)}
                             cy={toBotLogY(Math.log10(pt.dAppCm2PerS))}
                             r={hovered ? 5.2 : 3.5}
                             fill={color}
@@ -839,12 +1073,12 @@ export function CrossModalWorkbench({
                                 source: 'GITT',
                                 label: `${s.seriesLabel} #${pt.pulseOrder}`,
                                 voltageV: pt.medianVoltageV,
-                                metricText: `D_app = ${pt.dAppCm2PerS.toExponential(3)} cm²·s⁻¹`,
+                                metricText: `${seriesDiffLabel} = ${pt.dAppCm2PerS.toExponential(3)} cm²·s⁻¹`,
                               })
                             }
                             onMouseLeave={() => setHoveredSyncPt(null)}
                           >
-                            <title>{`${s.seriesLabel} #${pt.pulseOrder}: E=${pt.medianVoltageV.toFixed(3)}V, D=${pt.dAppCm2PerS.toExponential(3)}`}</title>
+                            <title>{`${s.seriesLabel} #${pt.pulseOrder}: E=${pt.medianVoltageV.toFixed(3)}V, ${seriesDiffLabel}=${pt.dAppCm2PerS.toExponential(3)}`}</title>
                           </circle>
                         );
                       })}
@@ -853,7 +1087,9 @@ export function CrossModalWorkbench({
                 })
               ) : (
                 <text x={padL + plotW / 2} y={botY0 + botH / 2} textAnchor="middle" fill="var(--ecm-plot-sublabel)" fontFamily="var(--ecm-font-plot)" fontSize="12">
-                  在「脉冲动力学 GITT / DCR」模块导入 NDAX/CEX 并确认配方后，将自动同步绘制 D_app(E)
+                  {pulsePayload.gittSeries.length === 0
+                    ? `在「脉冲动力学 GITT / DCR」模块导入脉冲数据并确认计算后，将自动同步绘制 ${activeDiffLabel}(E)`
+                    : '当前筛选下无可见 GITT 曲线；请点击下方图例或切换筛选范围恢复显示'}
                 </text>
               )}
             </>
@@ -909,10 +1145,10 @@ export function CrossModalWorkbench({
                 />
               )}
               <text
-                x={16}
+                x={18}
                 y={botY0 + botH / 2}
                 textAnchor="middle"
-                transform={`rotate(-90 16 ${botY0 + botH / 2})`}
+                transform={`rotate(-90 18 ${botY0 + botH / 2})`}
                 className="ecm-axis-label"
               >
                 CC 电压 / V
@@ -920,12 +1156,39 @@ export function CrossModalWorkbench({
               <text x={padL + plotW / 2} y={H - 4} textAnchor="middle" className="ecm-axis-label">
                 恒流充放电时间 / min（红色虚线对应上方原位 EIS 采样电位）
               </text>
-              <text x={padL + 10} y={botY0 + 16} fill="var(--ecm-plot-label)" fontFamily="var(--ecm-font-plot)" fontSize="11" fontWeight="700">
+              <text x={padL + plotW - 10} y={botY0 + 16} textAnchor="end" fill="var(--ecm-plot-label)" fontFamily="var(--ecm-font-plot)" fontSize="11" fontWeight="700">
                 (b) 同步恒流充放电曲线 E(t) ({ccFirst.sample_id})
               </text>
             </>
           )}
           </svg>
+          {!showCcInBottom && candidateGittSeries.length > 0 && (
+            <div className="ecm-cross-gitt-legend" role="group" aria-label="GITT 联合图例显隐控制">
+              {candidateGittSeries.map((s, idx) => {
+                const color = s.color || SERIES_PALETTE[idx % SERIES_PALETTE.length];
+                const hidden = hiddenCrossGittIds.has(s.seriesId);
+                const isCharge = s.polarity === 'charge';
+                const shortTitle = s.seriesLabel.replace(/\.(ndax|cex|mpt|csv|txt|tsv|xlsx)$/i, '');
+                return (
+                  <button
+                    key={s.seriesId}
+                    type="button"
+                    className={`ecm-cross-gitt-legend__item ${hidden ? 'is-hidden' : ''}`}
+                    aria-pressed={!hidden}
+                    onClick={() => toggleLegendSeries(s.seriesId)}
+                    title={hidden ? `显示 ${s.seriesLabel}` : `隐藏 ${s.seriesLabel}`}
+                  >
+                    <span
+                      className={`ecm-cross-gitt-legend__swatch ${isCharge ? 'is-dashed' : ''}`}
+                      style={{ borderColor: color, backgroundColor: isCharge ? 'transparent' : color }}
+                      aria-hidden="true"
+                    />
+                    <span>{shortTitle}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <div className={`ecm-hover-readout ${hoveredSyncPt ? '' : 'is-idle'}`}>
             {hoveredSyncPt ? (
               <>
@@ -1015,6 +1278,34 @@ export function CrossModalWorkbench({
               </button>
               <button type="button" className="ecm-btn" onClick={() => onJumpToModule('pulse')}>
                 前往 GITT / DCR 模块
+              </button>
+            </div>
+          </div>
+        ) : analysisView === 'potential' && eisSpectra.length === 0 && !previewSingleModal ? (
+          <div className="ecm-cross-await-card" role="region" aria-label="等待原位 EIS 谱图">
+            <GitCompareArrows size={28} />
+            <div>
+              <h3>导入原位 EIS 谱图后生成共电位联合演化图</h3>
+              <p>
+                当前已同步{' '}
+                {pulsePayload.gittSeries.length > 0 && `GITT ${pulsePayload.gittSeries.length} 组（GITT 页勾选 ${syncedGittSeries.length} 组）`}
+                {pulsePayload.gittSeries.length > 0 && (pulsePayload.dcrRows.length > 0 || ccCurves.length > 0) && ' · '}
+                {pulsePayload.dcrRows.length > 0 && `DCR ${pulsePayload.dcrRows.length} 点`}
+                {pulsePayload.dcrRows.length > 0 && ccCurves.length > 0 && ' · '}
+                {ccCurves.length > 0 && `CC ${ccCurves.length} 条`}
+                。导入不同电位下的原位 EIS 谱图并完成拟合后，即可在同一电极电位轴上联绘界面阻抗与扩散演化。
+              </p>
+            </div>
+            <div className="ecm-row-gap" style={{ flexWrap: 'wrap' }}>
+              <button type="button" className="ecm-btn ecm-btn--primary" onClick={() => onJumpToModule('eis')}>
+                前往 EIS 模块
+              </button>
+              <button type="button" className="ecm-btn" onClick={onLoadDemo}>
+                <Sparkles size={15} />
+                加载原位演示序列
+              </button>
+              <button type="button" className="ecm-btn" onClick={() => setPreviewSingleModal(true)}>
+                预览当前单模态曲线
               </button>
             </div>
           </div>

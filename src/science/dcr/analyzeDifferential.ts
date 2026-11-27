@@ -21,6 +21,20 @@ function metricName(metric: DcrRequestedMetricV1): string {
   return metric.label;
 }
 
+function optionalDcrMetadata(input: DcrEventInputV1) {
+  return {
+    ...(input.pulsePolarity !== undefined ? { pulsePolarity: input.pulsePolarity } : {}),
+    ...(input.ocvBaselineV !== undefined ? { ocvBaselineV: input.ocvBaselineV } : {}),
+    ...(input.eventTimeS !== undefined ? { eventTimeS: input.eventTimeS } : {}),
+    ...(input.socPrePulsePct !== undefined ? { socPrePulsePct: input.socPrePulsePct } : {}),
+    ...(input.temperatureC !== undefined ? { temperatureC: input.temperatureC } : {}),
+    ...(input.earlyCutoffTerminated !== undefined
+      ? { earlyCutoffTerminated: input.earlyCutoffTerminated }
+      : {}),
+    ...(input.hppcPairId !== undefined ? { hppcPairId: input.hppcPairId } : {}),
+  };
+}
+
 function emptyResult(
   input: DcrEventInputV1,
   metric: DcrRequestedMetricV1,
@@ -63,17 +77,40 @@ function emptyResult(
     targetCurrentDeviationFraction: null,
     relativeResistanceUncertainty: null,
     qcFindings: findings,
+    ...optionalDcrMetadata(input),
   };
 }
 
-function stepFindings(rows: CanonicalRowV1[], name: string): QcFinding[] {
+function stepFindings(
+  rows: CanonicalRowV1[],
+  name: string,
+  allowChargeDifferential: boolean,
+): QcFinding[] {
   const findings: QcFinding[] = [];
   if (rows.length === 0) {
-    findings.push(qcFinding(`${name}_stage_missing`, 'rejected', null, `The ${name} discharge stage has no valid records.`));
+    findings.push(qcFinding(`${name}_stage_missing`, 'rejected', null, `The ${name} stage has no valid records.`));
     return findings;
   }
-  if (rows.some((row) => row.canonicalStepType !== 'discharge')) {
-    findings.push(qcFinding(`${name}_step_type_invalid`, 'rejected', null, `The ${name} stage must be a discharge step.`));
+  const stepTypes = new Set(rows.map((row) => row.canonicalStepType));
+  if (stepTypes.size !== 1) {
+    findings.push(qcFinding(`${name}_step_type_invalid`, 'rejected', null, `The ${name} stage must have one consistent step polarity.`));
+  } else {
+    const onlyType = [...stepTypes][0];
+    const allowed = allowChargeDifferential
+      ? onlyType === 'discharge' || onlyType === 'charge'
+      : onlyType === 'discharge';
+    if (!allowed) {
+      findings.push(
+        qcFinding(
+          `${name}_step_type_invalid`,
+          'rejected',
+          null,
+          allowChargeDifferential
+            ? `The ${name} stage must be a charge or discharge step.`
+            : `The ${name} stage must be a discharge step.`,
+        ),
+      );
+    }
   }
   if (new Set(rows.map((row) => row.analysisStepId)).size > 1) {
     findings.push(qcFinding(`${name}_multiple_steps`, 'rejected', null, `The ${name} stage must contain one analysis step.`));
@@ -91,12 +128,28 @@ function stabilityFinding(code: string, value: number | null): QcFinding {
 function analyzeMetric(input: DcrEventInputV1, metric: DcrRequestedMetricV1): DcrMetricResultV1 {
   const smallRows = orderedRows(input.smallDischargeRows);
   const largeRows = orderedRows(input.largeDischargeRows);
+  const allowChargeDifferential = input.config.allowChargeDifferential === true;
   const findings = [
-    ...stepFindings(smallRows, 'small_current'),
-    ...stepFindings(largeRows, 'large_current'),
+    ...stepFindings(smallRows, 'small_current', allowChargeDifferential),
+    ...stepFindings(largeRows, 'large_current', allowChargeDifferential),
     ...resolutionEvidenceFindings('current', input.config.currentResolutionA, input.config.currentResolutionEvidence),
     ...resolutionEvidenceFindings('voltage', input.config.voltageResolutionV, input.config.voltageResolutionEvidence),
   ];
+  if (
+    allowChargeDifferential &&
+    smallRows.length > 0 &&
+    largeRows.length > 0 &&
+    smallRows[0].canonicalStepType !== largeRows[0].canonicalStepType
+  ) {
+    findings.push(
+      qcFinding(
+        'differential_polarity_mismatch',
+        'rejected',
+        null,
+        'Small-current and large-current stages must share the same polarity.',
+      ),
+    );
+  }
   if (findings.some((finding) => finding.status === 'rejected')) return emptyResult(input, metric, findings);
 
   const smallTerminal = smallRows.at(-1);
@@ -165,7 +218,7 @@ function analyzeMetric(input: DcrEventInputV1, metric: DcrRequestedMetricV1): Dc
   findings.push(stabilityFinding('large_current_cv', largeCurrentCv));
 
   if (candidateResistanceOhm !== null && candidateResistanceOhm <= 0) {
-    findings.push(qcFinding('polarity_inconsistent', 'rejected', candidateResistanceOhm, 'The signed paper formula must produce a positive resistance for this discharge pair.'));
+    findings.push(qcFinding('polarity_inconsistent', 'rejected', candidateResistanceOhm, 'The signed paper formula must produce a positive resistance for this same-polarity pair.'));
   }
 
   const state = resultStateFromFindings(findings, calculationState);
@@ -206,6 +259,7 @@ function analyzeMetric(input: DcrEventInputV1, metric: DcrRequestedMetricV1): Dc
     targetCurrentDeviationFraction: null,
     relativeResistanceUncertainty: null,
     qcFindings: findings,
+    ...optionalDcrMetadata(input),
   };
 }
 

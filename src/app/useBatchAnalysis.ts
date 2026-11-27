@@ -70,7 +70,9 @@ export function buildBatchAnalysisRequests(
   recipe: WorkbenchRecipeV1,
 ): BatchAnalysisRequestV1[] {
   return datasets.map((loaded) => {
-    const classification = classifyNewareProfile(loaded.canonical);
+    const classification = classifyNewareProfile(loaded.canonical, {
+      protocolOverride: recipe.protocolOverride,
+    });
     const recipePlan = buildDatasetRecipePlan(loaded.canonical, classification, recipe);
     const base: ClassifiedDatasetV1 = { loaded, classification };
 

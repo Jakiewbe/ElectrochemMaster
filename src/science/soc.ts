@@ -353,7 +353,8 @@ export function validateVendorCapacity(
       (maximum, value, index) => Math.max(maximum, Math.abs(value - integration.points[index].cumulativeNetCapacityAh)),
       0,
     );
-    const denominator = Math.max(integration.totalThroughputAh, qrefAh * 1e-12, 1e-15);
+    const qrefScale = Number.isFinite(qrefAh) && qrefAh > 0 ? qrefAh * 1e-12 : 0;
+    const denominator = Math.max(integration.totalThroughputAh, qrefScale, 1e-15);
     relativeDifference = maximumAbsoluteDifferenceAh / denominator;
 
     if (relativeDifference <= 0.01) {

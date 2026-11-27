@@ -30,6 +30,16 @@ pub fn parse_chi_txt_str(path: &Path, text: &str) -> Result<SpectrumData, String
         return Err(format!("empty file: {}", path.display()));
     }
 
+    let first_non_empty = lines
+        .iter()
+        .map(|l| l.trim_start_matches('\u{feff}').trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let is_ec_lab = first_non_empty.starts_with("EC-Lab ASCII FILE");
+    if is_ec_lab || lines.iter().any(|l| is_biologic_eis_header_line(l)) {
+        return parse_biologic_mpt_eis(path, &lines);
+    }
+
     let source_format = match path.extension().and_then(|e| e.to_str()) {
         Some(ext) if ext.eq_ignore_ascii_case("csv") => "csv",
         _ => "txt",
@@ -263,6 +273,213 @@ fn split_numeric_line(line: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_biologic_eis_header_line(line: &str) -> bool {
+    let lower = line.trim_start_matches('\u{feff}').to_ascii_lowercase();
+    lower.contains("freq/hz") && (lower.contains("re(z)") || lower.contains("im(z)"))
+}
+
+#[derive(Copy, Clone)]
+enum BiologicDelimiter {
+    Tab,
+    Semicolon,
+    Comma,
+    Whitespace,
+}
+
+fn detect_biologic_delimiter(header_line: &str) -> BiologicDelimiter {
+    if header_line.contains('\t') {
+        BiologicDelimiter::Tab
+    } else if header_line.contains(';') {
+        BiologicDelimiter::Semicolon
+    } else if header_line.contains(',') {
+        BiologicDelimiter::Comma
+    } else {
+        BiologicDelimiter::Whitespace
+    }
+}
+
+fn split_biologic_line<'a>(line: &'a str, delimiter: BiologicDelimiter) -> Vec<&'a str> {
+    match delimiter {
+        BiologicDelimiter::Tab => line.split('\t').map(|s| s.trim()).collect(),
+        BiologicDelimiter::Semicolon => line.split(';').map(|s| s.trim()).collect(),
+        BiologicDelimiter::Comma => line.split(',').map(|s| s.trim()).collect(),
+        BiologicDelimiter::Whitespace => line.split_whitespace().collect(),
+    }
+}
+
+fn parse_mpt_f64(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = if trimmed.contains(',') && !trimmed.contains('.') {
+        trimmed.replace(',', ".").parse::<f64>()
+    } else {
+        trimmed.parse::<f64>()
+    };
+    match parsed {
+        Ok(v) if v.is_finite() => Some(v),
+        _ => None,
+    }
+}
+
+fn impedance_unit_scale(normalized_header: &str) -> f64 {
+    if normalized_header.ends_with("/mohm") {
+        1e-3
+    } else if normalized_header.ends_with("/kohm") {
+        1e3
+    } else {
+        1.0
+    }
+}
+
+fn parse_biologic_mpt_eis(path: &Path, lines: &[&str]) -> Result<SpectrumData, String> {
+    let header_idx = lines
+        .iter()
+        .position(|l| is_biologic_eis_header_line(l))
+        .ok_or_else(|| {
+            format!(
+                "BioLogic .mpt file does not contain EIS columns (freq/Hz, Re(Z)/Im(Z)): {}",
+                path.display()
+            )
+        })?;
+
+    let mut header: HashMap<String, String> = HashMap::new();
+    let mut instrument_model = String::new();
+    let mut technique = String::new();
+    let mut note = String::new();
+    let mut acquired_at: Option<NaiveDateTime> = None;
+
+    for line in &lines[..header_idx] {
+        let stripped = line.trim_start_matches('\u{feff}').trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        if let Some((key, value)) = stripped.split_once(':') {
+            let k = key.trim();
+            let v = value.trim();
+            if !k.is_empty() {
+                header.insert(k.to_string(), v.to_string());
+            }
+            if k.eq_ignore_ascii_case("Device") && !v.is_empty() {
+                instrument_model = v.to_string();
+            } else if k.eq_ignore_ascii_case("Comments") && !v.is_empty() {
+                note = v.to_string();
+            } else if k.eq_ignore_ascii_case("Technique") && !v.is_empty() {
+                technique = v.to_string();
+            } else if k.eq_ignore_ascii_case("Acquisition started on") && acquired_at.is_none() {
+                for fmt in ["%m/%d/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+                    if let Ok(dt) = NaiveDateTime::parse_from_str(v, fmt) {
+                        acquired_at = Some(dt);
+                        break;
+                    }
+                }
+            }
+        } else if !stripped.starts_with("EC-Lab ASCII FILE") && technique.is_empty() {
+            technique = stripped.to_string();
+        }
+    }
+    if instrument_model.is_empty() {
+        instrument_model = "BioLogic".to_string();
+    }
+    if technique.is_empty() {
+        technique = "A.C. Impedance".to_string();
+    }
+
+    let delimiter = detect_biologic_delimiter(lines[header_idx]);
+    let col_headers: Vec<String> = split_biologic_line(lines[header_idx], delimiter)
+        .into_iter()
+        .map(|cell| {
+            cell.trim_start_matches('\u{feff}')
+                .trim()
+                .to_ascii_lowercase()
+                .replace(' ', "")
+        })
+        .collect();
+
+    let mut freq_col: Option<usize> = None;
+    let mut re_col: Option<usize> = None;
+    let mut re_scale = 1.0;
+    let mut im_col: Option<usize> = None;
+    let mut im_scale = 1.0;
+    let mut negate_imag = false;
+    let mut mod_col: Option<usize> = None;
+    let mut mod_scale = 1.0;
+    let mut phase_col: Option<usize> = None;
+
+    for (idx, h) in col_headers.iter().enumerate() {
+        if freq_col.is_none() && (h == "freq/hz" || h.starts_with("freq/hz")) {
+            freq_col = Some(idx);
+        } else if re_col.is_none() && h.contains("re(z)") {
+            re_col = Some(idx);
+            re_scale = impedance_unit_scale(h);
+        } else if h.contains("-im(z)") {
+            im_col = Some(idx);
+            im_scale = impedance_unit_scale(h);
+            negate_imag = true;
+        } else if im_col.is_none() && h.contains("im(z)") {
+            im_col = Some(idx);
+            im_scale = impedance_unit_scale(h);
+            negate_imag = false;
+        } else if mod_col.is_none() && h.contains("|z|") {
+            mod_col = Some(idx);
+            mod_scale = impedance_unit_scale(h);
+        } else if phase_col.is_none() && h.contains("phase(z)") {
+            phase_col = Some(idx);
+        }
+    }
+
+    let (Some(freq_idx), Some(re_idx), Some(im_idx)) = (freq_col, re_col, im_col) else {
+        return Err(format!(
+            "BioLogic .mpt file missing required freq/Hz, Re(Z), or Im(Z) column in {}",
+            path.display()
+        ));
+    };
+
+    let mut rows: Vec<(f64, f64, f64, Option<f64>, Option<f64>)> = Vec::new();
+    for line in &lines[header_idx + 1..] {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts = split_biologic_line(line, delimiter);
+        let Some(freq) = parts.get(freq_idx).and_then(|s| parse_mpt_f64(s)) else {
+            continue;
+        };
+        let Some(zr_raw) = parts.get(re_idx).and_then(|s| parse_mpt_f64(s)) else {
+            continue;
+        };
+        let Some(zi_raw) = parts.get(im_idx).and_then(|s| parse_mpt_f64(s)) else {
+            continue;
+        };
+        let zr = zr_raw * re_scale;
+        let zi_scaled = zi_raw * im_scale;
+        let zi = if negate_imag {
+            if zi_scaled == 0.0 { 0.0 } else { -zi_scaled }
+        } else {
+            zi_scaled
+        };
+        let z_mod = mod_col
+            .and_then(|idx| parts.get(idx))
+            .and_then(|s| parse_mpt_f64(s))
+            .map(|v| v * mod_scale);
+        let phase = phase_col
+            .and_then(|idx| parts.get(idx))
+            .and_then(|s| parse_mpt_f64(s));
+        rows.push((freq, zr, zi, z_mod, phase));
+    }
+
+    build_spectrum(
+        path,
+        "mpt",
+        &technique,
+        &instrument_model,
+        acquired_at,
+        &note,
+        header,
+        &rows,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -315,5 +532,48 @@ mod tests {
         let path = fixture_dir().join("empty.txt");
         let result = parse_chi_txt(&path);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_biologic_mpt_peis_with_comma_decimals_and_negated_im() {
+        let content = [
+            "EC-Lab ASCII FILE",
+            "Nb header lines : 6",
+            "Potentio Electrochemical Impedance Spectroscopy",
+            "Device : VMP3",
+            "Comments : NCM PEIS",
+            "freq/Hz\tRe(Z)/Ohm\t-Im(Z)/Ohm\t|Z|/Ohm\tPhase(Z)/deg",
+            "100000,0\t5,250\t0,500\t5,274\t-5,44",
+            "100,0\t12,500\t4,250\t13,203\t-18,78",
+        ]
+        .join("\r\n");
+
+        let spectrum = parse_chi_txt_str(Path::new("cell_peis.mpt"), &content)
+            .expect("failed to parse BioLogic PEIS .mpt");
+        assert_eq!(spectrum.metadata.source_format, "mpt");
+        assert_eq!(spectrum.metadata.instrument_model, "VMP3");
+        assert_eq!(spectrum.metadata.note, "NCM PEIS");
+        assert_eq!(spectrum.n_points(), 2);
+        assert!((spectrum.freq_hz[0] - 100000.0).abs() < 1e-6);
+        assert!((spectrum.z_real_ohm[0] - 5.25).abs() < 1e-6);
+        assert!((spectrum.z_imag_ohm[0] - (-0.5)).abs() < 1e-6);
+        assert!((spectrum.z_mod_ohm[1] - 13.203).abs() < 1e-6);
+        assert!((spectrum.phase_deg[1] - (-18.78)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_stripped_biologic_header_with_positive_im_and_computed_polar() {
+        let content = [
+            "freq/Hz\tRe(Z)/Ohm\tIm(Z)/Ohm",
+            "1000\t10.0\t-3.5",
+        ]
+        .join("\n");
+
+        let spectrum = parse_chi_txt_str(Path::new("stripped_peis.txt"), &content)
+            .expect("failed to parse stripped BioLogic header");
+        assert_eq!(spectrum.metadata.source_format, "mpt");
+        assert!((spectrum.z_real_ohm[0] - 10.0).abs() < 1e-9);
+        assert!((spectrum.z_imag_ohm[0] - (-3.5)).abs() < 1e-9);
+        assert!((spectrum.z_mod_ohm[0] - 10.0_f64.hypot(-3.5)).abs() < 1e-9);
     }
 }
