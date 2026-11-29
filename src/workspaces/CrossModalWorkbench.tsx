@@ -9,7 +9,11 @@ import { saveBlobWithNativeDialog } from '../eis/bridge';
 import { extractSpectrumCoords } from '../eis/metadata';
 import type { CCCurve, FitOutcome, SpectrumData } from '../eis/types';
 import { SERIES_PALETTE } from '../components/eis/EisPlots';
-import type { ElectrodeRoleV1, MobileIonSpeciesV1 } from '../science/contracts';
+import type {
+  ElectrodeRoleV1,
+  GittResultV1,
+  MobileIonSpeciesV1,
+} from '../science/contracts';
 
 export interface CrossModalGittSeries {
   seriesId: string;
@@ -21,6 +25,10 @@ export interface CrossModalGittSeries {
   mobileIon?: MobileIonSpeciesV1;
   diffusivityLabel?: string;
   electrodeRole?: ElectrodeRoleV1;
+  metricKind?: GittResultV1['metricKind'];
+  modelApplicability?: GittResultV1['modelApplicability'];
+  interpretationScope?: GittResultV1['interpretationScope'];
+  cellConfiguration?: 'half_cell' | 'three_electrode' | 'full_cell';
   points: Array<{
     pulseOrder: number;
     medianVoltageV: number;
@@ -707,8 +715,13 @@ export function CrossModalWorkbench({
         .map((s) => s.diffusivityLabel)
         .filter((v): v is string => Boolean(v)),
     );
+    const hasMixedMetricKinds =
+      new Set(activeGittSeries.map((s) => s.metricKind).filter(Boolean)).size > 1 ||
+      activeGittSeries.some((s) => s.interpretationScope === 'comparative_index_only');
     const activeDiffLabel =
-      uniqueDiffLabels.size === 1 ? [...uniqueDiffLabels][0] : 'D_app';
+      !hasMixedMetricKinds && uniqueDiffLabels.size === 1
+        ? [...uniqueDiffLabels][0]
+        : 'D_app';
     const hasBidirectionalGitt =
       activeGittSeries.some((s) => s.polarity === 'charge') &&
       activeGittSeries.some((s) => s.polarity === 'discharge');

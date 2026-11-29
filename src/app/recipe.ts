@@ -2,9 +2,13 @@ import type { NewareProfileClassification } from '../adapters/neware/events';
 import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
 import type {
   DiffusionGeometryModeV1,
+  MaterialPresetV1,
   SocBasisV1,
 } from '../science/contracts';
-import type { BuiltinMaterialProfileIdV1 } from '../science/materialPresets';
+import {
+  getMaterialProfileById,
+  type BuiltinMaterialProfileIdV1,
+} from '../science/materialPresets';
 import {
   buildMinimalExperimentRecipe,
   createMinimalExperimentRecipeInputFromNeware,
@@ -45,6 +49,8 @@ export type WorkbenchDatasetRecipeSelectionV1 = {
   geometry?: RecipeGeometryInputV1 | null;
   /** Optional per-file confirmed active electrode area (cm²) for DCR ASR normalization. */
   dcrAreaCm2?: number | null;
+  /** Optional per-file calibrated DCR SOC basis (persisted across project save/open). */
+  dcrSocBasis?: { qrefAh: number; initialSocPct: number } | null;
 };
 
 export type WorkbenchRecipeV1 = {
@@ -70,7 +76,14 @@ export type WorkbenchRecipeV1 = {
   diffusionGeometryMode?: DiffusionGeometryModeV1;
   coatedSides?: 1 | 2;
   particleRadiusUm?: number | null;
+  particleRadiusSource?: 'preset_example' | 'user_input' | null;
   protocolOverride?: RecipeProtocolOverrideV1;
+  /** Preset catalog version active when this project was saved (absent => legacy v1.0.0). */
+  presetCatalogVersion?: '1.0.0' | '1.1.0';
+  /** Preserved historical preset snapshots so legacy projects reproduce exact prior constants until upgraded. */
+  materialPresetSnapshotsByProfileId?: Partial<
+    Record<RecipeMaterialProfileIdV1, MaterialPresetV1>
+  >;
 };
 
 export type DatasetRecipePlanAnalysisKindV1 = 'dcr' | 'gitt' | 'unknown';
@@ -169,6 +182,7 @@ export type EffectiveDatasetGeometryV1 = {
   electrodeAreaCm2: number | null;
   coatedSides: 1 | 2;
   particleRadiusUm: number | null;
+  particleRadiusSource?: 'preset_example' | 'user_input' | null;
 };
 
 /**
@@ -225,6 +239,11 @@ export function resolveEffectiveDatasetGeometry(
       perFileGeom && perFileGeom.particleRadiusUm !== undefined
         ? perFileGeom.particleRadiusUm
         : (recipe.particleRadiusUm ?? null),
+    ...(perFileGeom?.particleRadiusSource !== undefined
+      ? { particleRadiusSource: perFileGeom.particleRadiusSource }
+      : recipe.particleRadiusSource !== undefined
+        ? { particleRadiusSource: recipe.particleRadiusSource }
+        : {}),
   };
 }
 
@@ -232,12 +251,17 @@ function mergeSocInput(
   projectSoc: RecipeSocInputV1,
   datasetSoc: RecipeSocInputV1 | null,
 ): RecipeSocInputV1 {
+  const initialLithiationPct =
+    datasetSoc?.initialLithiationPct !== undefined
+      ? datasetSoc.initialLithiationPct
+      : projectSoc.initialLithiationPct;
   return {
     requested: datasetSoc?.requested ?? projectSoc.requested ?? false,
     initialSocPct: datasetSoc?.initialSocPct ?? projectSoc.initialSocPct ?? null,
     initialSocSource: datasetSoc?.initialSocSource ?? projectSoc.initialSocSource ?? 'unknown',
     datasetStartsAtFreshCell:
       datasetSoc?.datasetStartsAtFreshCell ?? projectSoc.datasetStartsAtFreshCell ?? false,
+    ...(initialLithiationPct !== undefined ? { initialLithiationPct } : {}),
   };
 }
 
@@ -363,6 +387,9 @@ export function buildDatasetRecipePlan(
         ...(perFileGeom?.particleRadiusUm !== undefined || recipe.particleRadiusUm !== undefined
           ? { particleRadiusUm: effectiveGeometry.particleRadiusUm }
           : {}),
+        ...(effectiveGeometry.particleRadiusSource !== undefined
+          ? { particleRadiusSource: effectiveGeometry.particleRadiusSource }
+          : {}),
         ...(perFileGeom?.diffusionGeometryMode !== undefined ||
         perFileGeom?.inputMode !== undefined ||
         recipe.diffusionGeometryMode !== undefined
@@ -370,6 +397,9 @@ export function buildDatasetRecipePlan(
           : {}),
       },
       materialParametersByProfileId: recipe.materialParametersByProfileId,
+      ...(recipe.materialPresetSnapshotsByProfileId !== undefined
+        ? { materialPresetSnapshotsByProfileId: recipe.materialPresetSnapshotsByProfileId }
+        : {}),
       soc: mergeSocInput(recipe.soc, selection?.soc ?? null),
       ...(recipe.cellConfiguration !== undefined
         ? { cellConfiguration: recipe.cellConfiguration }
@@ -473,6 +503,12 @@ export function applyRecipePlanToWorkbenchSettings(
     diffusionGeometryMode,
     coatedSides,
     particleRadiusUm,
+    ...(plan.resolved.particleRadiusSource !== undefined
+      ? { particleRadiusSource: plan.resolved.particleRadiusSource }
+      : {}),
+    ...(plan.resolved.soc.initialLithiationPct !== undefined
+      ? { initialLithiationPct: plan.resolved.soc.initialLithiationPct }
+      : {}),
     ...(cellConfiguration !== undefined && cellConfiguration !== null
       ? { cellConfiguration }
       : {}),
@@ -480,6 +516,79 @@ export function applyRecipePlanToWorkbenchSettings(
       ? { protocolOverride }
       : {}),
   };
+}
+
+export type OutdatedMaterialSnapshotInfoV1 = {
+  profileId: BuiltinMaterialProfileIdV1;
+  shortLabel: string;
+  savedPresetVersion: string;
+  currentPresetVersion: string;
+  changesSummary: string;
+};
+
+/**
+ * Inspects preserved historical material preset snapshots on a loaded recipe
+ * and reports which ones differ from the current built-in catalog.
+ */
+export function detectOutdatedMaterialSnapshots(
+  recipe: Pick<WorkbenchRecipeV1, 'materialPresetSnapshotsByProfileId'>,
+): OutdatedMaterialSnapshotInfoV1[] {
+  const snapshots = recipe.materialPresetSnapshotsByProfileId;
+  if (!snapshots) return [];
+  const outdated: OutdatedMaterialSnapshotInfoV1[] = [];
+  for (const [rawId, snapshot] of Object.entries(snapshots)) {
+    if (!snapshot) continue;
+    const current = getMaterialProfileById(rawId);
+    if (!current) continue;
+    const diffs: string[] = [];
+    if (Math.abs((snapshot.densityGPerCm3 ?? 0) - (current.preset.densityGPerCm3 ?? 0)) > 1e-9) {
+      diffs.push(`密度 ${snapshot.densityGPerCm3}→${current.preset.densityGPerCm3} g/cm³`);
+    }
+    if (Math.abs(snapshot.molarMassGPerMol - current.preset.molarMassGPerMol) > 1e-9) {
+      diffs.push(`摩尔质量 ${snapshot.molarMassGPerMol}→${current.preset.molarMassGPerMol} g/mol`);
+    }
+    if (
+      Math.abs(
+        (snapshot.theoreticalSpecificCapacityMahPerG ?? 0) -
+          (current.preset.theoreticalSpecificCapacityMahPerG ?? 0),
+      ) > 1e-9
+    ) {
+      diffs.push(
+        `理论比容量 ${snapshot.theoreticalSpecificCapacityMahPerG}→${current.preset.theoreticalSpecificCapacityMahPerG} mAh/g`,
+      );
+    }
+    if (
+      snapshot.materialFamily !== current.preset.materialFamily ||
+      snapshot.whModelApplicability !== current.preset.whModelApplicability ||
+      snapshot.twoPhaseDominant !== current.preset.twoPhaseDominant
+    ) {
+      diffs.push('机理分类与适用性口径更新');
+    }
+    if (diffs.length > 0 || snapshot.presetVersion !== current.preset.presetVersion) {
+      outdated.push({
+        profileId: current.profileId,
+        shortLabel: current.shortLabel,
+        savedPresetVersion: snapshot.presetVersion,
+        currentPresetVersion: current.preset.presetVersion,
+        changesSummary: diffs.join('、') || `版本 ${snapshot.presetVersion}→${current.preset.presetVersion}`,
+      });
+    }
+  }
+  return outdated;
+}
+
+/**
+ * Drops preserved historical snapshots on user confirmation so the recipe
+ * recomputes against the latest built-in catalog while preserving all explicit
+ * user overrides in `materialParametersByProfileId`.
+ */
+export function upgradeRecipeMaterialSnapshots(recipe: WorkbenchRecipeV1): WorkbenchRecipeV1 {
+  const next: WorkbenchRecipeV1 = {
+    ...recipe,
+    presetCatalogVersion: '1.1.0',
+  };
+  delete next.materialPresetSnapshotsByProfileId;
+  return next;
 }
 
 /** Useful to project serializers that want a named source for this enum. */

@@ -10,7 +10,11 @@ import type {
   MobileIonSpeciesV1,
   PrimaryComparisonEligibilityV1,
 } from '../../science/contracts';
-import { formatDiffusivitySymbol, resolveMobileIon } from '../../science/materialPresets';
+import {
+  formatDiffusivitySymbolForMaterial,
+  resolveMaterialProfile,
+  resolveMobileIon,
+} from '../../science/materialPresets';
 import { integrateBoundaryAwareCapacity } from '../../science/soc';
 import type {
   CfxLiteratureDisplayComparisonEligibilityV1,
@@ -54,6 +58,8 @@ export type UniversalGittPulseProfileV1 = {
   displayComparisonEligibility: CfxLiteratureDisplayComparisonEligibilityV1;
   displayEligible: boolean;
   displayEligibleExcludingTwoPhase: boolean;
+  sphericalFoBoundaryExceeded?: boolean;
+  displayEligibleExcludingSphericalFo?: boolean;
   overpotentialEligible: boolean;
   dAppCm2PerS: number | null;
   medianVoltageV: number | null;
@@ -87,6 +93,8 @@ export type UniversalGittBranchSummaryV1 = {
   pulseCount: number;
   displayEligibleCount: number;
   displayEligibleExcludingTwoPhaseCount: number;
+  sphericalFoExceededCount?: number;
+  displayEligibleExcludingSphericalFoCount?: number;
   twoPhaseSuspectedCount: number;
   earlyCutoffCount: number;
   capacitySpanMahPerG: number | null;
@@ -98,9 +106,13 @@ export type UniversalGittSequenceProfileV1 = {
   schema: 'universal-gitt-sequence-profile-v1';
   profileVersion: '1.0.0';
   isCfxComparative: boolean;
+  materialProfileId?: string | null;
   materialPresetId: string;
   materialFamily: MaterialFamilyV1;
   materialDisplayName: string;
+  metricKind?: GittResultV1['metricKind'];
+  modelApplicability?: GittResultV1['modelApplicability'];
+  interpretationScope?: GittResultV1['interpretationScope'];
   mobileIon: MobileIonSpeciesV1;
   diffusivitySymbolPlain: string;
   diffusivitySymbolUi: string;
@@ -119,6 +131,8 @@ export type UniversalGittSequenceProfileV1 = {
     totalPulseCount: number;
     displayEligibleCount: number;
     displayEligibleExcludingTwoPhaseCount: number;
+    sphericalFoExceededCount?: number;
+    displayEligibleExcludingSphericalFoCount?: number;
     twoPhaseSuspectedCount: number;
     stopVoltageTerminatedCount: number;
     postRestAbsentOrTruncatedCount: number;
@@ -446,6 +460,7 @@ export function buildUniversalGittSequenceProfileV1(
         ? Math.abs(result.deltaEsV) / Math.abs(result.deltaEtV)
         : null;
     const twoPhasePlateauSuspected = result.twoPhasePlateauSuspected === true;
+    const sphericalFoBoundaryExceeded = result.sphericalFoBoundaryExceeded === true;
 
     if (cfxPulse !== null) {
       // Exact CFx preservation branch
@@ -470,6 +485,12 @@ export function buildUniversalGittSequenceProfileV1(
         displayComparisonEligibility: cfxPulse.displayComparisonEligibility,
         displayEligible,
         displayEligibleExcludingTwoPhase: displayEligible && !twoPhasePlateauSuspected,
+        ...(diffusionGeometryMode === 'spherical_particle'
+          ? {
+              sphericalFoBoundaryExceeded,
+              displayEligibleExcludingSphericalFo: displayEligible && !sphericalFoBoundaryExceeded,
+            }
+          : {}),
         overpotentialEligible,
         dAppCm2PerS:
           result.calculationState === 'computed' && positiveFinite(result.metricValueCm2PerS)
@@ -640,6 +661,10 @@ export function buildUniversalGittSequenceProfileV1(
       warningCodes.push('two_phase_plateau_suspected');
       warnings.push('稳态电位变化 ΔEs 极小，疑似处于两相共存平台区；请结合极化过电位与内阻解读。');
     }
+    if (sphericalFoBoundaryExceeded) {
+      warningCodes.push('spherical_short_time_fo_exceeded');
+      warnings.push('球形颗粒自洽傅里叶数 Fo > 0.05，已超出短时半无限近似边界；中位数汇总已默认剔除，主图保留预警并可一键隐藏。');
+    }
 
     const coulombMidVoltageV =
       finite(result.medianVoltageV) ? null : calculateCoulombMidpointVoltageV(pulseRows);
@@ -673,6 +698,12 @@ export function buildUniversalGittSequenceProfileV1(
       displayComparisonEligibility,
       displayEligible,
       displayEligibleExcludingTwoPhase: displayEligible && !twoPhasePlateauSuspected,
+      ...(diffusionGeometryMode === 'spherical_particle'
+        ? {
+            sphericalFoBoundaryExceeded,
+            displayEligibleExcludingSphericalFo: displayEligible && !sphericalFoBoundaryExceeded,
+          }
+        : {}),
       overpotentialEligible,
       dAppCm2PerS:
         result.calculationState === 'computed' && positiveFinite(result.metricValueCm2PerS)
@@ -744,12 +775,21 @@ export function buildUniversalGittSequenceProfileV1(
       runningDurationSpan += item.pulseDurationSpan;
     }
 
+    // Decision 1A: median summaries exclude spherical Fo-exceeded points by default.
     const branchDValues = items
-      .filter((item) => item.profile.displayEligible && positiveFinite(item.profile.dAppCm2PerS))
+      .filter(
+        (item) =>
+          item.profile.displayEligible &&
+          item.profile.sphericalFoBoundaryExceeded !== true &&
+          positiveFinite(item.profile.dAppCm2PerS),
+      )
       .map((item) => item.profile.dAppCm2PerS as number);
     const branchVoltages = items
       .flatMap((item) => [item.profile.equilibriumVoltageV, item.profile.medianVoltageV])
       .filter((v): v is number => finite(v));
+    const branchSphericalFoExceededCount = items.filter(
+      (item) => item.profile.sphericalFoBoundaryExceeded === true,
+    ).length;
 
     branches.push({
       branchId: first.branchId,
@@ -760,6 +800,14 @@ export function buildUniversalGittSequenceProfileV1(
       displayEligibleExcludingTwoPhaseCount: items.filter(
         (item) => item.profile.displayEligibleExcludingTwoPhase,
       ).length,
+      ...(diffusionGeometryMode === 'spherical_particle'
+        ? {
+            sphericalFoExceededCount: branchSphericalFoExceededCount,
+            displayEligibleExcludingSphericalFoCount: items.filter(
+              (item) => item.profile.displayEligible && item.profile.sphericalFoBoundaryExceeded !== true,
+            ).length,
+          }
+        : {}),
       twoPhaseSuspectedCount: items.filter((item) => item.profile.twoPhasePlateauSuspected).length,
       earlyCutoffCount: items.filter(
         (item) => item.profile.termination === 'stop_voltage_terminated',
@@ -776,6 +824,7 @@ export function buildUniversalGittSequenceProfileV1(
   const pulses = intermediates.map((item) => item.profile);
   const eligiblePulses = pulses.filter((pulse) => pulse.displayEligible);
   const dValues = eligiblePulses
+    .filter((pulse) => pulse.sphericalFoBoundaryExceeded !== true)
     .map((pulse) => pulse.dAppCm2PerS)
     .filter((value): value is number => positiveFinite(value));
   const polValues = eligiblePulses
@@ -791,9 +840,17 @@ export function buildUniversalGittSequenceProfileV1(
 
   const advisories: string[] = [];
   const twoPhaseSuspectedCount = pulses.filter((pulse) => pulse.twoPhasePlateauSuspected).length;
+  const sphericalFoExceededCount = pulses.filter(
+    (pulse) => pulse.sphericalFoBoundaryExceeded === true,
+  ).length;
   if (twoPhaseSuspectedCount > 0) {
     advisories.push(
       `检测到 ${twoPhaseSuspectedCount} 个脉冲疑似处于两相共存平台区（ΔEs 极小），建议结合极化过电位、表观内阻或切换“隐藏两相平台点”进行对照分析。`,
+    );
+  }
+  if (sphericalFoExceededCount > 0) {
+    advisories.push(
+      `检测到 ${sphericalFoExceededCount} 个球形颗粒脉冲的自洽傅里叶数 Fo > 0.05（超出短时半无限近似边界），中位数汇总已默认剔除，主图以预警态保留并可一键过滤。`,
     );
   }
   if (diffusionGeometryMode === 'spherical_particle' && !positiveFinite(activeMassG)) {
@@ -802,19 +859,34 @@ export function buildUniversalGittSequenceProfileV1(
   if (material.materialFamily === 'cfx_conversion') {
     advisories.push('CFₓ 转化体系结果仅作为固定 1200 s + 4 h 静置协议下的表观比较指标。');
   }
+  if (material.materialFamily === 'multivalent_insertion') {
+    advisories.push('水系多价体系存在质子/多价离子共嵌及界面副反应，当前输出仅作表观输运指标，不等同单物种体相扩散系数。');
+  }
+
+  const firstResult = gittResults[0];
+  const resolvedProfile = resolveMaterialProfile(material.materialPresetId);
 
   return {
     schema: 'universal-gitt-sequence-profile-v1',
     profileVersion: '1.0.0',
     isCfxComparative,
+    ...(resolvedProfile ? { materialProfileId: resolvedProfile.profileId } : {}),
     materialPresetId: material.materialPresetId,
     materialFamily: material.materialFamily,
     materialDisplayName: material.displayName,
+    ...(firstResult
+      ? {
+          metricKind: firstResult.metricKind,
+          modelApplicability: firstResult.modelApplicability,
+          interpretationScope: firstResult.interpretationScope,
+        }
+      : {}),
     mobileIon,
-    diffusivitySymbolPlain: formatDiffusivitySymbol(mobileIon, 'plain'),
-    diffusivitySymbolUi: formatDiffusivitySymbol(mobileIon, 'ui'),
-    diffusivitySymbolOrigin: formatDiffusivitySymbol(mobileIon, 'origin'),
-    electrodeRole: material.electrodeRole ?? 'unspecified',
+    diffusivitySymbolPlain: formatDiffusivitySymbolForMaterial(material, 'plain'),
+    diffusivitySymbolUi: formatDiffusivitySymbolForMaterial(material, 'ui'),
+    diffusivitySymbolOrigin: formatDiffusivitySymbolForMaterial(material, 'origin'),
+    electrodeRole:
+      material.electrodeRole ?? (material.materialFamily === 'cfx_conversion' ? 'cathode' : 'unspecified'),
     cellConfiguration,
     diffusionGeometryMode,
     coatedSides,
@@ -830,6 +902,14 @@ export function buildUniversalGittSequenceProfileV1(
       displayEligibleExcludingTwoPhaseCount: pulses.filter(
         (pulse) => pulse.displayEligibleExcludingTwoPhase,
       ).length,
+      ...(diffusionGeometryMode === 'spherical_particle'
+        ? {
+            sphericalFoExceededCount,
+            displayEligibleExcludingSphericalFoCount: pulses.filter(
+              (pulse) => pulse.displayEligible && pulse.sphericalFoBoundaryExceeded !== true,
+            ).length,
+          }
+        : {}),
       twoPhaseSuspectedCount,
       stopVoltageTerminatedCount: pulses.filter(
         (pulse) => pulse.termination === 'stop_voltage_terminated',

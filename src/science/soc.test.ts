@@ -221,4 +221,46 @@ describe('SOC/DOD trajectory', () => {
     expect(validation.relativeDifference).toBe(0);
     expect(validation.qcFindings.map((f) => f.code)).toContain('vendor_capacity_agrees_with_integration');
   });
+
+  it('computes half-cell anode electrodeLithiationPct while preserving net-coulomb socPct contract', () => {
+    const rows = [
+      row('r1', 0, 0, -0.001, '1', 'discharge'),
+      row('r2', 3600, 3600, -0.001, '1', 'discharge'),
+    ];
+    const result = computeSocTrajectory(rows, {
+      ...basis,
+      qrefAh: 0.002,
+      initialSocPct: 100,
+      initialSocSource: 'user_input',
+      electrodeRole: 'anode',
+      cellConfiguration: 'half_cell',
+      initialLithiationPct: 0,
+    });
+    expect(result.points[0].socPct).toBe(100);
+    expect(result.points[1].socPct).toBe(50);
+    expect(result.points[0].electrodeLithiationPct).toBe(0);
+    expect(result.points[1].electrodeLithiationPct).toBe(50);
+  });
+
+  it('computes half-cell anode electrodeLithiationPct when only initialLithiationPct is provided (initialSocPct=null)', () => {
+    const rows = [
+      row('r1', 0, 0, -0.001, '1', 'discharge'),
+      row('r2', 3600, 3600, -0.001, '1', 'discharge'),
+    ];
+    const result = computeSocTrajectory(rows, {
+      ...basis,
+      qrefAh: 0.002,
+      initialSocPct: null,
+      initialSocSource: 'unknown',
+      electrodeRole: 'anode',
+      cellConfiguration: 'half_cell',
+      initialLithiationPct: 0,
+    });
+    expect(result.calculationState).toBe('computed');
+    expect(result.qcStatus).toBe('review');
+    expect(result.points[0].socPct).toBeNull();
+    expect(result.points[1].socPct).toBeNull();
+    expect(result.points[0].electrodeLithiationPct).toBe(0);
+    expect(result.points[1].electrodeLithiationPct).toBe(50);
+  });
 });

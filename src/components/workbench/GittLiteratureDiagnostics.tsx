@@ -309,8 +309,13 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
     return { xMinimum, xMaximum, yMinimum, yMaximum, xAxis, yAxis, plotWidth, x, y };
   }, [model]);
   const fit = result.fitDiagnostics;
-  const cfx10sWindow = result.regressionWindows.find((window) => window.windowId === 'cfx_10s') ?? null;
-  const displayFitRSquared = cfx10sWindow !== null ? cfx10sWindow.rSquared : fit.rSquared;
+  const activeAuxWindowId = result.activeAuxiliarySlopeWindowId ?? 'cfx_10s';
+  const activeAuxWindow =
+    result.regressionWindows.find((window) => window.windowId === activeAuxWindowId) ??
+    result.regressionWindows.find((window) => window.windowId === 'cfx_10s') ??
+    null;
+  const isCustomAuxWindow = result.activeAuxiliarySlopeWindowId !== undefined && result.activeAuxiliarySlopeWindowId !== null;
+  const displayFitRSquared = activeAuxWindow !== null ? activeAuxWindow.rSquared : fit.rSquared;
   const activeTauRSquared = model.fitRSquared;
   const activeTauSlope = model.fitSlopeVPerSqrtS;
   const activeTauIntercept = model.fitInterceptV;
@@ -447,20 +452,22 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
         <div><span>τ</span><strong>{finite(result.pulseDurationS) ? `${(result.pulseDurationS / 60).toFixed(2)} min` : '—'}</strong></div>
         <div><span>ΔEₜ（loaded t=0→末端）</span><strong>{deltaObserved === null ? '—' : `${deltaObserved.toFixed(2)} mV`}</strong></div>
         <div><span>ΔEs（静置末端）</span><strong>{deltaSteady === null ? '—' : `${deltaSteady.toFixed(2)} mV`}</strong></div>
-        <div><span>L_equivalent</span><strong>{finite(result.activeMaterialEquivalentThicknessCm) ? `${result.activeMaterialEquivalentThicknessCm.toExponential(3)} cm` : '—'}</strong></div>
-        <div><span>CFx 10 s R²</span><strong>{finite(displayFitRSquared) ? displayFitRSquared.toFixed(5) : '—'}</strong></div>
+        <div><span>{result.diffusionGeometryMode === 'spherical_particle' ? 'L (R_s/3)' : 'L_equivalent'}</span><strong>{finite(result.characteristicDiffusionLengthCm ?? result.activeMaterialEquivalentThicknessCm) ? `${(result.characteristicDiffusionLengthCm ?? result.activeMaterialEquivalentThicknessCm)!.toExponential(3)} cm` : '—'}</strong></div>
+        <div><span>{isCustomAuxWindow ? '早期 √t R²' : 'CFx 10 s R²'}</span><strong>{finite(displayFitRSquared) ? displayFitRSquared.toFixed(5) : '—'}</strong></div>
         <div><span>WH 手算法结果</span><strong>{formatScientific(result.metricValueCm2PerS)}</strong></div>
-        <div><span>CFx 10 s slope D_app</span><strong>{formatScientific(cfx10sWindow?.metricValueCm2PerS ?? null)}</strong></div>
+        <div><span>{isCustomAuxWindow ? '早期 √t slope D_app' : 'CFx 10 s slope D_app'}</span><strong>{formatScientific(activeAuxWindow?.metricValueCm2PerS ?? null)}</strong></div>
         <div><span>窗口稳定性</span><strong>{finite(result.windowStabilityDecades) ? `${result.windowStabilityDecades.toFixed(3)} decade` : '—'}</strong></div>
         <div><span>Endpoint–slope 偏差</span><strong>{finite(result.absMethodDivergenceDecades) ? `${result.absMethodDivergenceDecades.toFixed(3)} decade` : '—'}</strong></div>
         <div><span>Rest→loaded t=0</span><strong>{finite(result.onsetObservedDropV) ? `${(result.onsetObservedDropV * 1_000).toFixed(2)} mV` : '—'}</strong></div>
         <div><span>Endpoint QC</span><strong><StatusBadge kind="qc" value={result.primaryEndpointQcStatus} /></strong></div>
-        <div><span>CFx10s QC</span><strong><StatusBadge kind="qc" value={result.cfx10SlopeQcStatus} /></strong></div>
+        <div><span>{isCustomAuxWindow ? '早期 √t 辅助斜率 QC' : 'CFx10s QC'}</span><strong><StatusBadge kind="qc" value={result.auxiliarySlopeQcStatus ?? result.cfx10SlopeQcStatus} /></strong></div>
         <div><span>主比较资格</span><strong><StatusBadge kind="qc" value={result.primaryComparisonEligibility} /></strong></div>
       </div>
 
       <p className="product-insight product-insight--information">
-        主值按 D = 4/(πτ) × L_equivalent² × (ΔEs/ΔEₜ)² 计算；ΔEₜ 使用 pulse 内 loaded t=0 到 pulse 末端。CFx 10 s slope D_app 仅用于早期响应诊断，不参与主值。
+        {result.diffusionGeometryMode === 'spherical_particle'
+          ? '主值按球形颗粒短时公式 D = 4/(πτ) × (R_s/3)² × (ΔEs/ΔEₜ)² 计算；辅助早期 √t 斜率仅用于线性诊断，不参与主值。'
+          : '主值按 D = 4/(πτ) × L_equivalent² × (ΔEs/ΔEₜ)² 计算；ΔEₜ 使用 pulse 内 loaded t=0 到 pulse 末端。早期 √t 斜率仅用于早期响应诊断，不参与主值。'}
       </p>
 
       <details className="product-audit-details">
@@ -557,11 +564,11 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
         </table>
       </div>
 
-      {(result.primaryEndpointQcReasons.length > 0 || result.cfx10SlopeQcReasons.length > 0) && (
+      {(result.primaryEndpointQcReasons.length > 0 || (result.auxiliarySlopeQcReasons ?? result.cfx10SlopeQcReasons).length > 0) && (
         <details className="gitt-qc-reasons">
           <summary>查看结构化 QC 原因（旧 qcStatus 仅为兼容字段）</summary>
           <div className="gitt-qc-reasons__grid">
-            {[...result.primaryEndpointQcReasons, ...result.cfx10SlopeQcReasons].map((reason, index) => (
+            {[...result.primaryEndpointQcReasons, ...(result.auxiliarySlopeQcReasons ?? result.cfx10SlopeQcReasons)].map((reason, index) => (
               <div className="gitt-qc-reason" key={`${reason.code}-${index}`}>
                 <strong>{reason.code}</strong>
                 <span>{reason.message}</span>

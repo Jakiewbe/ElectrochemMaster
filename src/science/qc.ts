@@ -52,6 +52,8 @@ const DOMAIN_BY_CODE: Record<string, QcReasonDomainV1> = {
   fit_window_sensitivity_fraction: 'cfx10_slope',
   cfx10_sampling_coverage: 'sampling',
   cfx10_linearity: 'cfx10_slope',
+  spherical_short_time_fo_exceeded: 'endpoint_model',
+  spherical_particle_radius_uncertainty_unquantified: 'material_input',
   wh_metric_not_computable: 'data',
   wh_metric_zero: 'data',
 };
@@ -67,6 +69,8 @@ const MESSAGE_BY_CODE: Record<string, string> = {
   equilibrium_voltage_step: '脉冲前后静置末端电压变化较大；记录为平衡假设警告，不按绝对幅值否定 Endpoint。',
   dimensionless_pulse_time: 'Dτ/L² 超出理想 WH 时间尺度范围；这是模型适用性诊断。',
   dimensionless_fit_time: 'Dt_fit/L² 超出理想 WH 时间尺度范围；这是回归窗口适用性诊断。',
+  spherical_short_time_fo_exceeded: '球形颗粒自洽傅里叶数 Fo = Dτ/Rₚ² 超过短时半无限近似边界（0.05），经典 WH 球形公式会显著低估真实扩散系数；主图保留预警，中位数汇总默认剔除。',
+  spherical_particle_radius_uncertainty_unquantified: '球形颗粒模式下粒径来源不确定度尚未量化，且多晶样品一次晶粒与二次团聚体尺度差异会按 Rₚ² 放大。',
   fit_end_fraction_of_pulse: '回归窗口相对完整脉冲的末端比例需要复核；CFx10s 不把回归末端当作脉冲时长。',
   fixed_fit_no_window_passed_hard_gates: 'Legacy 前五点未通过辅助回归门槛；该结果只作稳健性参考。',
   fit_unique_tick_count: '辅助回归使用的唯一时间点数。',

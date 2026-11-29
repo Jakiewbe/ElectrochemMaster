@@ -491,4 +491,127 @@ describe('workbench project', () => {
     expect(parsed.recipe).toEqual(multiChemRecipe);
     expect(parsed.settings).toEqual(multiChemSettings);
   });
+
+  it('preserves legacy v1.0.0 NFPP snapshots on open until explicitly upgraded and round-trips dcrSocBasis', async () => {
+    const { detectOutdatedMaterialSnapshots, upgradeRecipeMaterialSnapshots } = await import('./recipe');
+    const fixtureDataset = dataset();
+    const legacyRecipe = {
+      ...createDefaultWorkbenchRecipe(),
+      defaultMaterialProfileId: 'na_nfpp' as const,
+      datasetSelectionsBySourceFileHash: {
+        [fixtureDataset.canonical.sourceFileHash]: {
+          materialConfirmation: { profileId: 'na_nfpp' as const, confidence: 'confirmed' as const },
+          selectedActiveMassSourceId: null,
+          activeMassOverrideMg: null,
+          soc: null,
+          dcrSocBasis: { qrefAh: 0.0025, initialSocPct: 100 },
+        },
+      },
+    };
+    const raw = JSON.parse(
+      serializeWorkbenchProject(settings(), [fixtureDataset], legacyRecipe),
+    ) as Record<string, unknown>;
+    delete raw.presetCatalogVersion;
+
+    const reopened = parseWorkbenchProject(JSON.stringify(raw));
+    expect(reopened.recipe.materialPresetSnapshotsByProfileId?.na_nfpp).toMatchObject({
+      molarMassGPerMol: 596.65,
+      densityGPerCm3: 3.2,
+      materialFamily: 'two_phase_insertion',
+      presetVersion: '1.0.0',
+    });
+    expect(
+      reopened.recipe.datasetSelectionsBySourceFileHash[fixtureDataset.canonical.sourceFileHash]?.dcrSocBasis,
+    ).toEqual({ qrefAh: 0.0025, initialSocPct: 100 });
+
+    const outdated = detectOutdatedMaterialSnapshots(reopened.recipe);
+    expect(outdated.map((o) => o.profileId)).toContain('na_nfpp');
+
+    const upgraded = upgradeRecipeMaterialSnapshots(reopened.recipe);
+    expect(upgraded.materialPresetSnapshotsByProfileId).toBeUndefined();
+    expect(upgraded.presetCatalogVersion).toBe('1.1.0');
+    expect(detectOutdatedMaterialSnapshots(upgraded)).toEqual([]);
+  });
+
+  it('preserves v1.0.0 NFPP snapshots for legacy projects inferred only from filename and keeps them on re-save without upgrade', () => {
+    const baseDs = dataset();
+    const nfppDs = {
+      ...baseDs,
+      fileName: 'NFPP-GITT.ndax',
+      canonical: {
+        ...baseDs.canonical,
+        rows: baseDs.canonical.rows.map((r) => ({ ...r, sourceFileId: 'NFPP-GITT.ndax' })),
+      },
+    };
+    const unconfirmedRecipe = {
+      ...createDefaultWorkbenchRecipe(),
+      defaultMaterialProfileId: null,
+      soc: {
+        requested: true,
+        initialSocPct: null,
+        initialSocSource: 'unknown' as const,
+        datasetStartsAtFreshCell: false,
+        initialLithiationPct: 12.5,
+      },
+      datasetSelectionsBySourceFileHash: {
+        [nfppDs.canonical.sourceFileHash]: {
+          materialConfirmation: null,
+          selectedActiveMassSourceId: null,
+          activeMassOverrideMg: null,
+          soc: {
+            requested: true,
+            initialSocPct: null,
+            initialSocSource: 'unknown' as const,
+            datasetStartsAtFreshCell: false,
+            initialLithiationPct: 0,
+          },
+          geometry: {
+            inputMode: 'spherical_particle' as const,
+            diffusionGeometryMode: 'spherical_particle' as const,
+            particleRadiusUm: 5,
+            particleRadiusSource: 'preset_example' as const,
+          },
+        },
+      },
+    };
+    const raw = JSON.parse(
+      serializeWorkbenchProject(settings(), [nfppDs], unconfirmedRecipe),
+    ) as Record<string, unknown>;
+    delete raw.presetCatalogVersion;
+
+    const reopened = parseWorkbenchProject(JSON.stringify(raw));
+    expect(reopened.recipe.presetCatalogVersion).toBe('1.0.0');
+    expect(reopened.recipe.materialPresetSnapshotsByProfileId?.na_nfpp).toMatchObject({
+      molarMassGPerMol: 596.65,
+      densityGPerCm3: 3.2,
+      presetVersion: '1.0.0',
+    });
+    expect(reopened.recipe.soc.initialLithiationPct).toBe(12.5);
+    expect(
+      reopened.recipe.datasetSelectionsBySourceFileHash[nfppDs.canonical.sourceFileHash]?.soc?.initialLithiationPct,
+    ).toBe(0);
+    expect(
+      reopened.recipe.datasetSelectionsBySourceFileHash[nfppDs.canonical.sourceFileHash]?.geometry?.particleRadiusSource,
+    ).toBe('preset_example');
+
+    // Re-saving without upgrading preserves catalog version 1.0.0 and v1.0.0 NFPP snapshot
+    const resaved = serializeWorkbenchProject(reopened.settings, reopened.datasets, reopened.recipe);
+    const reopenedAgain = parseWorkbenchProject(resaved);
+    expect(reopenedAgain.presetCatalogVersion).toBe('1.0.0');
+    expect(reopenedAgain.recipe.materialPresetSnapshotsByProfileId?.na_nfpp?.molarMassGPerMol).toBe(596.65);
+
+    // Renaming project display fileName to another chemistry never causes a false conflict
+    // that drops the canonical sourceFileId-inferred NFPP snapshot
+    const renamedNfppDs = {
+      ...nfppDs,
+      fileName: 'NCM811-GITT.ndax',
+    };
+    const renamedRaw = JSON.parse(
+      serializeWorkbenchProject(settings(), [renamedNfppDs], unconfirmedRecipe),
+    ) as Record<string, unknown>;
+    delete renamedRaw.presetCatalogVersion;
+    const renamedReopened = parseWorkbenchProject(JSON.stringify(renamedRaw));
+    expect(renamedReopened.recipe.presetCatalogVersion).toBe('1.0.0');
+    expect(renamedReopened.recipe.materialPresetSnapshotsByProfileId?.na_nfpp?.molarMassGPerMol).toBe(596.65);
+  });
 });

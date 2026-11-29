@@ -380,11 +380,27 @@ export function validateVendorCapacity(
 
 function invalidSocBasisFinding(basis: SocBasisV1, options: SocTrajectoryOptions): QcFinding[] {
   const findings: QcFinding[] = [];
+  const hasValidAnodeLithiation =
+    basis.electrodeRole === 'anode' &&
+    basis.cellConfiguration !== 'full_cell' &&
+    basis.initialLithiationPct !== undefined &&
+    basis.initialLithiationPct !== null &&
+    Number.isFinite(basis.initialLithiationPct);
   if (!Number.isFinite(basis.qrefAh) || basis.qrefAh <= 0) findings.push(qcFinding('qref_invalid', 'rejected'));
   if (basis.initialSocPct === null || !Number.isFinite(basis.initialSocPct)) {
-    findings.push(qcFinding('initial_soc_unknown', 'rejected'));
+    findings.push(
+      qcFinding('initial_soc_unknown', hasValidAnodeLithiation ? 'review' : 'rejected'),
+    );
   } else if (basis.initialSocPct < 0 || basis.initialSocPct > 100) {
     findings.push(qcFinding('initial_soc_outside_nominal_range', 'review', basis.initialSocPct));
+  }
+  if (
+    hasValidAnodeLithiation &&
+    ((basis.initialLithiationPct as number) < 0 || (basis.initialLithiationPct as number) > 100)
+  ) {
+    findings.push(
+      qcFinding('initial_lithiation_outside_nominal_range', 'review', basis.initialLithiationPct),
+    );
   }
   if (basis.initialSocSource === 'unknown') findings.push(qcFinding('initial_soc_source_unknown', 'review'));
   if (basis.initialSocSource === 'fresh_cell_assumption' && !options.datasetStartsAtFreshCell) {
@@ -418,9 +434,18 @@ export function computeSocTrajectory(
   const basisRejected = findings.some((finding) => finding.status === 'rejected');
   const calculationState = capacities && !basisRejected ? 'computed' : 'not_computable';
   const overallState = resultStateFromFindings(findings, calculationState);
+  const isAnodeHalfCell =
+    basis.electrodeRole === 'anode' && basis.cellConfiguration !== 'full_cell';
+  const initialLithiation =
+    basis.initialLithiationPct !== undefined &&
+    basis.initialLithiationPct !== null &&
+    Number.isFinite(basis.initialLithiationPct)
+      ? basis.initialLithiationPct
+      : null;
+  const canComputeLithiation = isAnodeHalfCell && initialLithiation !== null;
   const points: SocPointV1[] = ordered.map((row, index) => {
     const cumulative = capacities?.[index] ?? integration.points[index]?.cumulativeNetCapacityAh ?? null;
-    if (calculationState !== 'computed' || cumulative === null || basis.initialSocPct === null) {
+    if (calculationState !== 'computed' || cumulative === null) {
       return {
         ...overallState,
         rowId: row.rowId,
@@ -432,15 +457,22 @@ export function computeSocTrajectory(
       };
     }
 
-    const socPct = basis.initialSocPct + (cumulative / basis.qrefAh) * 100;
+    const socPct =
+      basis.initialSocPct !== null && Number.isFinite(basis.initialSocPct)
+        ? basis.initialSocPct + (cumulative / basis.qrefAh) * 100
+        : null;
+    const electrodeLithiationPct = canComputeLithiation
+      ? initialLithiation - (cumulative / basis.qrefAh) * 100
+      : undefined;
     return {
       ...overallState,
       rowId: row.rowId,
       cumulativeNetCapacityAh: cumulative,
       socPct,
-      dodPct: 100 - socPct,
+      dodPct: socPct !== null ? 100 - socPct : null,
       remainingCapacityPct: socPct,
       capacitySource,
+      ...(electrodeLithiationPct !== undefined ? { electrodeLithiationPct } : {}),
     };
   });
 

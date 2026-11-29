@@ -161,6 +161,7 @@ export function buildPulseOriginExportPayloadV1(input: {
   gittXAxisMode?: GittPlotXAxisModeV1;
   gittYMetricMode?: GittPlotYMetricModeV1;
   includeTwoPhasePoints?: boolean;
+  includeSphericalFoExceededPoints?: boolean;
   dcrXAxisMode?: DcrPlotXAxisModeV1;
   dcrMetricKey?: DcrBatchPointKeyV1;
   dcrYAxisMode?: DcrPlotYAxisModeV1;
@@ -170,6 +171,7 @@ export function buildPulseOriginExportPayloadV1(input: {
   const gittXAxisMode: GittPlotXAxisModeV1 = input.gittXAxisMode ?? 'voltage';
   const gittYMetricMode: GittPlotYMetricModeV1 = input.gittYMetricMode ?? 'd_app';
   const includeTwoPhasePoints = input.includeTwoPhasePoints ?? true;
+  const includeSphericalFoExceededPoints = input.includeSphericalFoExceededPoints ?? true;
   const gittSeen = new Map<string, number>();
   const gittSamples: GittOriginSamplePayloadV1[] = input.scope === 'dcr'
     ? []
@@ -217,11 +219,19 @@ export function buildPulseOriginExportPayloadV1(input: {
         );
       let fitRows = candidateSqrtFitRows.filter((r) => r.inAutomaticFitWindow);
       let usedManualFallback = false;
+      const hasAdaptiveEarlyMode = candidateSqrtFitRows.some(
+        (r) => r.usedByAdaptiveEarly !== undefined,
+      );
       if (fitRows.length < 2) {
         const manualRows = candidateSqrtFitRows.filter((r) => r.usedByManual);
         if (manualRows.length >= 2) {
           fitRows = manualRows;
           usedManualFallback = true;
+        } else if (hasAdaptiveEarlyMode) {
+          // For non-CFx adaptive_early_sqrt_t pulses, an empty automatic fit
+          // means the active auxiliary window was infeasible; do not fabricate
+          // a legacy_first_5 or cfx_10s fit line in Origin.
+          fitRows = [];
         } else {
           const legacyRows = candidateSqrtFitRows.filter((r) => r.usedByLegacyFirst5);
           fitRows = legacyRows.length >= 2
@@ -310,6 +320,13 @@ export function buildPulseOriginExportPayloadV1(input: {
           if (!includeTwoPhasePoints && pulseProfile?.twoPhasePlateauSuspected === true) {
             return false;
           }
+          if (
+            gittYMetricMode === 'd_app' &&
+            !includeSphericalFoExceededPoints &&
+            pulseProfile?.sphericalFoBoundaryExceeded === true
+          ) {
+            return false;
+          }
           const xVal = resolveGittOriginXValue(row, pulseProfile, gittXAxisMode);
           if (xVal === null || !Number.isFinite(xVal)) return false;
           return true;
@@ -336,11 +353,14 @@ export function buildPulseOriginExportPayloadV1(input: {
                 y_axis_label: 'Apparent Pulse R (\\g(W))',
               }
             : {};
+      const originDiffusivitySymbol =
+        source.sequenceProfile?.diffusivitySymbolOrigin ?? formatDiffusivitySymbol(ion, 'origin');
+      const defaultLiOriginSymbol = formatDiffusivitySymbol('Li+', 'origin');
       const ionPayload: Partial<GittOriginSamplePayloadV1> = hasIonContext
         ? {
           mobile_ion: ion,
-          ...(gittYMetricMode === 'd_app' && ion !== 'Li+'
-            ? { y_axis_label: `${formatDiffusivitySymbol(ion, 'origin')} (cm\\+(2) s\\+(-1))` }
+          ...(gittYMetricMode === 'd_app' && (ion !== 'Li+' || originDiffusivitySymbol !== defaultLiOriginSymbol)
+            ? { y_axis_label: `${originDiffusivitySymbol} (cm\\+(2) s\\+(-1))` }
             : {}),
         }
         : {};

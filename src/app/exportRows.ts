@@ -123,6 +123,10 @@ export type AuditExportRow = {
   diffusionGeometryMode: string | null;
   coatedSides: 1 | 2 | null;
   particleRadiusUm: number | null;
+  particleRadiusSource?: string | null;
+  sphericalFoBoundaryExceeded?: boolean | null;
+  activeAuxiliarySlopeWindowId?: string | null;
+  auxiliarySlopeQcStatus?: string | null;
   twoPhasePlateauSuspected: boolean | null;
   irDropMv: number | null;
   polarizationOverpotentialMv: number | null;
@@ -418,6 +422,18 @@ export function buildAuditExportRows(
         resolvedSettings?.particleRadiusUm ??
         analysis.gittSequenceProfile?.particleRadiusUm ??
         null,
+      ...(result.particleRadiusSource !== undefined
+        ? { particleRadiusSource: result.particleRadiusSource }
+        : {}),
+      ...(result.sphericalFoBoundaryExceeded !== undefined
+        ? { sphericalFoBoundaryExceeded: result.sphericalFoBoundaryExceeded }
+        : {}),
+      ...(result.activeAuxiliarySlopeWindowId !== undefined
+        ? { activeAuxiliarySlopeWindowId: result.activeAuxiliarySlopeWindowId }
+        : {}),
+      ...(result.auxiliarySlopeQcStatus !== undefined
+        ? { auxiliarySlopeQcStatus: result.auxiliarySlopeQcStatus }
+        : {}),
       twoPhasePlateauSuspected:
         result.twoPhasePlateauSuspected ??
         pulseProfileById.get(result.pulseId)?.twoPhasePlateauSuspected ??

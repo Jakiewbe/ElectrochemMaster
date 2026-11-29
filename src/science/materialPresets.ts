@@ -10,6 +10,8 @@ import {
   createLayeredOxidePreset,
 } from './material';
 
+export const MATERIAL_PRESET_CATALOG_VERSION = '1.1.0' as const;
+
 export type BuiltinMaterialProfileIdV1 =
   | 'cf1'
   | 'mod_cf1_reference'
@@ -33,6 +35,7 @@ export type BuiltinMaterialProfileIdV1 =
   | 'assb_cathode'
   | 'li_s_cathode'
   | 'zn_cathode'
+  | 'zn_v2o5'
   | 'custom';
 
 export type MaterialProfileGroupV1 =
@@ -64,7 +67,10 @@ type LiteraturePresetSpec = {
   theoreticalSpecificCapacityMahPerG: number;
   mobileIon: MobileIonSpeciesV1;
   electrodeRole: MaterialPresetV1['electrodeRole'];
+  presetVersion?: string;
   twoPhaseDominant?: boolean;
+  whModelApplicability?: MaterialPresetV1['whModelApplicability'];
+  whInterpretationScope?: MaterialPresetV1['whInterpretationScope'];
   userOverridden?: boolean;
   densitySource?: string;
   densityMethod?: string | null;
@@ -83,11 +89,17 @@ function makeLiteraturePreset(spec: LiteraturePresetSpec): MaterialPresetV1 {
     molarVolumeCm3PerMol: spec.molarMassGPerMol / spec.densityGPerCm3,
     molarVolumeAuthority: 'derived_from_density',
     theoreticalSpecificCapacityMahPerG: spec.theoreticalSpecificCapacityMahPerG,
-    presetVersion: '1.0.0',
+    presetVersion: spec.presetVersion ?? '1.0.0',
     userOverridden: spec.userOverridden ?? false,
     mobileIon: spec.mobileIon,
     electrodeRole: spec.electrodeRole,
     ...(spec.twoPhaseDominant !== undefined ? { twoPhaseDominant: spec.twoPhaseDominant } : {}),
+    ...(spec.whModelApplicability !== undefined
+      ? { whModelApplicability: spec.whModelApplicability }
+      : {}),
+    ...(spec.whInterpretationScope !== undefined
+      ? { whInterpretationScope: spec.whInterpretationScope }
+      : {}),
   };
 }
 
@@ -140,11 +152,13 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
       theoreticalSpecificCapacityMahPerG: 308,
       mobileIon: 'Li+',
       electrodeRole: 'cathode',
+      presetVersion: '1.1.0',
+      twoPhaseDominant: true,
     }),
     aliases: ['mno2_primary', 'li-mno2', 'li/mno2', 'mno2', '二氧化锰'],
     recommendedGeometry: 'planar_equivalent',
     typicalParticleRadiusUm: null,
-    notes: '一次锂/二氧化锰转化体系，脉冲响应常伴随相变或不可逆还原，WH 仅作表观传输指标。',
+    notes: '一次锂/二氧化锰（β/γ-MnO₂ 参考密度 5.03 g/cm³），~2.8–3.0 V 平台常伴随相变或不可逆还原，WH 仅作表观传输指标。',
   },
 
   // 锂电正极
@@ -201,7 +215,7 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
     aliases: ['lmo', 'limn2o4', '锰酸锂'],
     recommendedGeometry: 'spherical_particle',
     typicalParticleRadiusUm: 4,
-    notes: '尖晶石锰酸锂三维锂离子通道正极。',
+    notes: '尖晶石锰酸锂三维锂离子通道正极；~4.0–4.15 V 存在立方-立方两相相变台阶，默认按模型受限表观输运判读。',
   },
   {
     profileId: 'li_rich_mn',
@@ -217,11 +231,14 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
       theoreticalSpecificCapacityMahPerG: 280,
       mobileIon: 'Li+',
       electrodeRole: 'cathode',
+      presetVersion: '1.1.0',
+      whModelApplicability: 'limited',
+      whInterpretationScope: 'model_dependent_apparent_transport',
     }),
     aliases: ['li_rich_mn', 'li-rich', 'lirich', 'llo', '富锂锰基', '富锂'],
     recommendedGeometry: 'spherical_particle',
     typicalParticleRadiusUm: 4,
-    notes: '富锂锰基层状正极；高电位氧氧化还原区间可能偏离理想单相扩散。',
+    notes: '富锂锰基层状正极；高电位（>4.4 V）氧阴离子氧化还原、过渡金属迁移与显著电压滞后偏离理想单相扩散，默认模型受限。',
   },
   {
     profileId: 'lfp',
@@ -339,16 +356,19 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
       materialPresetId: 'NA_LAYERED_O3_V1',
       materialFamily: 'layered_insertion',
       displayName: '钠电 O3 层状氧化物正极',
-      molarMassGPerMol: 105.0,
+      molarMassGPerMol: 111.48,
       densityGPerCm3: 4.6,
       theoreticalSpecificCapacityMahPerG: 240,
       mobileIon: 'Na+',
       electrodeRole: 'cathode',
+      presetVersion: '1.1.0',
+      whModelApplicability: 'limited',
+      whInterpretationScope: 'model_dependent_apparent_transport',
     }),
     aliases: ['na_layered_o3', 'na-o3', 'o3-na', 'nfm', 'nfmo', '钠电层状', 'o3层状'],
     recommendedGeometry: 'spherical_particle',
     typicalParticleRadiusUm: 5,
-    notes: '钠离子 O3 型层状过渡金属氧化物正极（载流子 Na⁺）。',
+    notes: '钠离子 O3 型层状氧化物参考（按 O3-NaNFM111 一电子理论 240 mAh/g）；充放电伴随多步 O3↔P3 相变平台，默认模型受限。',
   },
   {
     profileId: 'na_nvp',
@@ -378,19 +398,21 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
     compactLabel: 'Na₄Fe₃(PO₄)₂P₂O₇',
     preset: makeLiteraturePreset({
       materialPresetId: 'NA_NFPP_V1',
-      materialFamily: 'two_phase_insertion',
+      materialFamily: 'polyanion_solid_solution',
       displayName: 'NFPP (Na₄Fe₃(PO₄)₂P₂O₇)',
-      molarMassGPerMol: 596.65,
-      densityGPerCm3: 3.2,
+      molarMassGPerMol: 623.38,
+      densityGPerCm3: 3.29,
       theoreticalSpecificCapacityMahPerG: 129,
       mobileIon: 'Na+',
       electrodeRole: 'cathode',
-      twoPhaseDominant: true,
+      presetVersion: '1.1.0',
+      whModelApplicability: 'supported',
+      whInterpretationScope: 'solid_state_chemical_diffusivity',
     }),
     aliases: ['na_nfpp', 'nfpp', 'na4fe3(po4)2p2o7', '焦磷酸磷酸铁钠'],
     recommendedGeometry: 'spherical_particle',
     typicalParticleRadiusUm: 0.4,
-    notes: '聚阴离子焦磷酸磷酸铁钠正极（载流子 Na⁺），两相反应机制明显。',
+    notes: '3D 混合聚阴离子焦磷酸磷酸铁钠（正交 Pn2₁a 晶体密度 ~3.29 g/cm³，3e⁻ 129 mAh/g），以低应变（<4%）单相固溶反应为主。',
   },
   {
     profileId: 'na_prussian_white',
@@ -401,16 +423,18 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
       materialPresetId: 'NA_PRUSSIAN_WHITE_V1',
       materialFamily: 'two_phase_insertion',
       displayName: '普鲁士白 (Prussian White)',
-      molarMassGPerMol: 332.0,
+      molarMassGPerMol: 313.78,
       densityGPerCm3: 1.95,
-      theoreticalSpecificCapacityMahPerG: 170,
+      theoreticalSpecificCapacityMahPerG: 170.8,
       mobileIon: 'Na+',
       electrodeRole: 'cathode',
+      presetVersion: '1.1.0',
+      twoPhaseDominant: true,
     }),
-    aliases: ['na_prussian_white', 'prussian_white', 'prussian-white', 'prussian_blue', '普鲁士白', '普鲁士蓝'],
+    aliases: ['na_prussian_white', 'prussian_white', 'prussian-white', '普鲁士白'],
     recommendedGeometry: 'spherical_particle',
     typicalParticleRadiusUm: 1.5,
-    notes: '钠离子普鲁士白正极（载流子 Na⁺），低晶格密度骨架材料。',
+    notes: '无水化学计量普鲁士白 Na₂Fe[Fe(CN)₆] 参考（2e⁻ 170.8 mAh/g，骨架密度 ~1.95 g/cm³）；~3.0–3.3 V 平台具两相特征，含水或缺陷样品请实测覆写。',
   },
   {
     profileId: 'hard_carbon',
@@ -431,7 +455,7 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
     aliases: ['hard_carbon', 'hard-carbon', 'hard carbon', 'hc', '硬碳'],
     recommendedGeometry: 'spherical_particle',
     typicalParticleRadiusUm: 6,
-    notes: '钠电无序硬碳负极（载流子 Na⁺），高电位斜坡吸附与低电位闭孔填充双机制并存。',
+    notes: '钠电无序硬碳负极（载流子 Na⁺），高电位斜坡吸附与低电位闭孔填充/准金属钠团簇双机制并存；低压平台提示用于辅助筛选，不等同经典晶体两相共存。',
   },
 
   // 固态·转化·多价水系
@@ -453,7 +477,7 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
     aliases: ['assb_cathode', 'assb', 'all-solid-state', '全固态', '固态正极'],
     recommendedGeometry: 'spherical_particle',
     typicalParticleRadiusUm: 4,
-    notes: '全固态电池复合正极，界面接触与固态电解质渗透影响有效电化学活性面积。',
+    notes: '全固态复合正极（默认按 NCM811 活性相常数与 200 mAh/g 可逆容量参考）；受固-固有效接触面积与化学-力学脱接触限制，仅作表观动力学参考，请记录实际活性相与接触条件。',
   },
   {
     profileId: 'li_s_cathode',
@@ -462,39 +486,68 @@ const BUILTIN_MATERIAL_PROFILES: readonly MaterialProfileDefinitionV1[] = [
     compactLabel: 'Sulfur / Li₂S',
     preset: makeLiteraturePreset({
       materialPresetId: 'LI_S_CATHODE_V1',
-      materialFamily: 'primary_conversion',
+      materialFamily: 'dissolution_conversion',
       displayName: '锂硫正极 (Sulfur / Li₂S)',
       molarMassGPerMol: 32.06,
       densityGPerCm3: 2.07,
       theoreticalSpecificCapacityMahPerG: 1675,
       mobileIon: 'Li+',
       electrodeRole: 'cathode',
+      presetVersion: '1.1.0',
       twoPhaseDominant: true,
+      whModelApplicability: 'limited',
+      whInterpretationScope: 'comparative_index_only',
     }),
     aliases: ['li_s_cathode', 'li-s', 'li/s', 'lithium-sulfur', '锂硫'],
     recommendedGeometry: 'planar_equivalent',
     typicalParticleRadiusUm: null,
-    notes: '锂硫多步溶解-沉积转化正极，平台区受多硫化物穿梭与成核过电位影响。',
+    notes: '锂硫多步液相溶解-沉积转化正极，受多硫化物穿梭、静置自放电与成核过电位影响，WH 仅作同条件表观比较指标。',
   },
   {
     profileId: 'zn_cathode',
     group: '固态·转化·多价水系',
-    shortLabel: '水系锌电正极',
-    compactLabel: 'Zn²⁺ 嵌入正极',
+    shortLabel: '水系锌电 MnO₂',
+    compactLabel: 'Zn/MnO₂ (Zn²⁺/H⁺)',
     preset: makeLiteraturePreset({
       materialPresetId: 'ZN_CATHODE_V1',
       materialFamily: 'multivalent_insertion',
-      displayName: '水系锌电正极 (Zn²⁺)',
+      displayName: '水系锌电 MnO₂ 正极 (Zn²⁺/H⁺)',
       molarMassGPerMol: 86.94,
       densityGPerCm3: 5.03,
       theoreticalSpecificCapacityMahPerG: 308,
       mobileIon: 'Zn2+',
       electrodeRole: 'cathode',
+      presetVersion: '1.1.0',
+      whModelApplicability: 'limited',
+      whInterpretationScope: 'model_dependent_apparent_transport',
     }),
-    aliases: ['zn_cathode', 'zn-mno2', 'zn/mno2', 'aqueous-zn', 'zn2+', 'zn', '水系锌', '锌电'],
+    aliases: ['zn_cathode', 'zn-mno2', 'zn/mno2', '锌锰'],
     recommendedGeometry: 'spherical_particle',
     typicalParticleRadiusUm: 0.5,
-    notes: '水系二价锌离子嵌入正极（载流子 Zn²⁺），注意质子共嵌入对表观扩散的影响。',
+    notes: '水系锌电 MnO₂ 正极（默认 β/γ-MnO₂ 参考密度 5.03 g/cm³，1e⁻ 308 mAh/g；δ-MnO₂ 请覆写密度）；含 H⁺/Zn²⁺ 共嵌及副产物沉积，WH 仅作表观输运指标。',
+  },
+  {
+    profileId: 'zn_v2o5',
+    group: '固态·转化·多价水系',
+    shortLabel: '水系锌电 V₂O₅',
+    compactLabel: 'Zn/V₂O₅ (Zn²⁺/H⁺)',
+    preset: makeLiteraturePreset({
+      materialPresetId: 'ZN_V2O5_V1',
+      materialFamily: 'multivalent_insertion',
+      displayName: '水系锌电 V₂O₅ 正极 (Zn²⁺/H⁺)',
+      molarMassGPerMol: 181.88,
+      densityGPerCm3: 3.36,
+      theoreticalSpecificCapacityMahPerG: 294.7,
+      mobileIon: 'Zn2+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.1.0',
+      whModelApplicability: 'limited',
+      whInterpretationScope: 'model_dependent_apparent_transport',
+    }),
+    aliases: ['zn_v2o5', 'zn-v2o5', 'zn/v2o5', 'v2o5', '锌钒', '五氧化二钒'],
+    recommendedGeometry: 'spherical_particle',
+    typicalParticleRadiusUm: 0.5,
+    notes: '水系锌电 V₂O₅ 正极（参考密度 3.36 g/cm³，按 2e⁻ / 1 Zn²⁺ 理论 294.7 mAh/g）；含 H⁺/Zn²⁺ 共嵌与多相层间演化，WH 仅作表观输运指标。',
   },
 
   // 自定义
@@ -527,12 +580,159 @@ const PROFILE_BY_ID = new Map<BuiltinMaterialProfileIdV1, MaterialProfileDefinit
   BUILTIN_MATERIAL_PROFILES.map((profile) => [profile.profileId, profile]),
 );
 
+const PROFILE_BY_PRESET_ID = new Map<string, MaterialProfileDefinitionV1>(
+  BUILTIN_MATERIAL_PROFILES.map((profile) => [profile.preset.materialPresetId, profile]),
+);
+
+/**
+ * Historical v1.0.0 snapshots for presets whose physical constants or reaction
+ * classifications were updated in catalog v1.1.0. Used only to faithfully
+ * reproduce legacy `.ecproject` / `.pulselab` files until the user explicitly
+ * chooses to upgrade and recompute.
+ */
+export const LEGACY_MATERIAL_PRESET_SNAPSHOTS_V1_0: Readonly<
+  Partial<Record<BuiltinMaterialProfileIdV1, Readonly<MaterialPresetV1>>>
+> = Object.freeze({
+  ncm523: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'NCM523_V1',
+      materialFamily: 'layered_insertion',
+      displayName: 'NCM523 (LiNi₀.₅Co₀.₂Mn₀.₃O₂)',
+      molarMassGPerMol: 96.46,
+      densityGPerCm3: 4.7,
+      theoreticalSpecificCapacityMahPerG: 278,
+      mobileIon: 'Li+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+    }),
+  ),
+  lmo: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'LMO_V1',
+      materialFamily: 'layered_insertion',
+      displayName: 'LMO (LiMn₂O₄)',
+      molarMassGPerMol: 180.81,
+      densityGPerCm3: 4.2,
+      theoreticalSpecificCapacityMahPerG: 148,
+      mobileIon: 'Li+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+    }),
+  ),
+  li_rich_mn: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'LI_RICH_MN_V1',
+      materialFamily: 'layered_insertion',
+      displayName: '富锂锰基 (Li-rich Mn-based)',
+      molarMassGPerMol: 88.5,
+      densityGPerCm3: 4.2,
+      theoreticalSpecificCapacityMahPerG: 280,
+      mobileIon: 'Li+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+    }),
+  ),
+  na_layered_o3: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'NA_LAYERED_O3_V1',
+      materialFamily: 'layered_insertion',
+      displayName: '钠电 O3 层状氧化物正极',
+      molarMassGPerMol: 105.0,
+      densityGPerCm3: 4.6,
+      theoreticalSpecificCapacityMahPerG: 240,
+      mobileIon: 'Na+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+    }),
+  ),
+  na_nfpp: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'NA_NFPP_V1',
+      materialFamily: 'two_phase_insertion',
+      displayName: 'NFPP (Na₄Fe₃(PO₄)₂P₂O₇)',
+      molarMassGPerMol: 596.65,
+      densityGPerCm3: 3.2,
+      theoreticalSpecificCapacityMahPerG: 129,
+      mobileIon: 'Na+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+      twoPhaseDominant: true,
+    }),
+  ),
+  na_prussian_white: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'NA_PRUSSIAN_WHITE_V1',
+      materialFamily: 'two_phase_insertion',
+      displayName: '普鲁士白 (Prussian White)',
+      molarMassGPerMol: 332.0,
+      densityGPerCm3: 1.95,
+      theoreticalSpecificCapacityMahPerG: 170,
+      mobileIon: 'Na+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+    }),
+  ),
+  li_s_cathode: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'LI_S_CATHODE_V1',
+      materialFamily: 'primary_conversion',
+      displayName: '锂硫正极 (Sulfur / Li₂S)',
+      molarMassGPerMol: 32.06,
+      densityGPerCm3: 2.07,
+      theoreticalSpecificCapacityMahPerG: 1675,
+      mobileIon: 'Li+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+      twoPhaseDominant: true,
+    }),
+  ),
+  zn_cathode: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'ZN_CATHODE_V1',
+      materialFamily: 'multivalent_insertion',
+      displayName: '水系锌电正极 (Zn²⁺)',
+      molarMassGPerMol: 86.94,
+      densityGPerCm3: 5.03,
+      theoreticalSpecificCapacityMahPerG: 308,
+      mobileIon: 'Zn2+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+    }),
+  ),
+  mno2_primary: Object.freeze(
+    makeLiteraturePreset({
+      materialPresetId: 'MNO2_PRIMARY_V1',
+      materialFamily: 'primary_conversion',
+      displayName: 'MnO₂（一次 Li/MnO₂ 体系）',
+      molarMassGPerMol: 86.94,
+      densityGPerCm3: 5.03,
+      theoreticalSpecificCapacityMahPerG: 308,
+      mobileIon: 'Li+',
+      electrodeRole: 'cathode',
+      presetVersion: '1.0.0',
+    }),
+  ),
+});
+
 export function listBuiltinMaterialProfiles(): readonly MaterialProfileDefinitionV1[] {
   return BUILTIN_MATERIAL_PROFILES;
 }
 
 export function getMaterialProfileById(id: string): MaterialProfileDefinitionV1 | null {
   return PROFILE_BY_ID.get(id as BuiltinMaterialProfileIdV1) ?? null;
+}
+
+export function getMaterialProfileByPresetId(
+  materialPresetId: string,
+): MaterialProfileDefinitionV1 | null {
+  return PROFILE_BY_PRESET_ID.get(materialPresetId) ?? null;
+}
+
+export function resolveMaterialProfile(
+  profileOrPresetId: string | null | undefined,
+): MaterialProfileDefinitionV1 | null {
+  if (!profileOrPresetId) return null;
+  return getMaterialProfileById(profileOrPresetId) ?? getMaterialProfileByPresetId(profileOrPresetId);
 }
 
 export function createPresetFromProfileId(
@@ -642,7 +842,7 @@ const INFERENCE_RULES: readonly InferenceRule[] = [
   },
   {
     profileId: 'na_prussian_white',
-    pattern: new RegExp(`${NON_WORD_PREFIX}(?:na[-_]?prussian[-_]?white|prussian[-_]?white|prussian[-_]?blue)${NON_WORD_SUFFIX}|普鲁士白|普鲁士蓝`),
+    pattern: new RegExp(`${NON_WORD_PREFIX}(?:na[-_]?prussian[-_]?white|prussian[-_]?white)${NON_WORD_SUFFIX}|普鲁士白`),
   },
   {
     profileId: 'hard_carbon',
@@ -657,14 +857,19 @@ const INFERENCE_RULES: readonly InferenceRule[] = [
     pattern: new RegExp(`${NON_WORD_PREFIX}(?:li[-_/]?s(?:[-_]?cathode)?|lithium[-_]?sulfur)${NON_WORD_SUFFIX}|锂硫`),
   },
   {
+    profileId: 'zn_v2o5',
+    pattern: new RegExp(`${NON_WORD_PREFIX}(?:zn[-_/]?v2o5|v2o5)${NON_WORD_SUFFIX}|锌钒|五氧化二钒`),
+  },
+  {
     profileId: 'zn_cathode',
-    pattern: new RegExp(`${NON_WORD_PREFIX}(?:zn[-_]?cathode|zn[-_/]?mno2|aqueous[-_]?zn|zn(?:2\\+)?)${NON_WORD_SUFFIX}|水系锌|锌电|锌`),
+    pattern: new RegExp(`${NON_WORD_PREFIX}zn[-_/]?mno2${NON_WORD_SUFFIX}|锌锰`),
   },
 ];
 
 const MOD_CFX_PATTERN = /(?:^|[^a-z0-9])mod[-_]?cf(?:x|1)(?:$|[^a-z0-9])|改性[-_\s]*(?:cf[x1]|氟化碳)/g;
 const CFX_PATTERN = /(?:^|[^a-z0-9])cf(?:x|1)(?:$|[^a-z0-9])|氟化碳/;
 const ZN_MNO2_SPAN_PATTERN = /(?:^|[^a-z0-9])zn[-_/]?mno2(?:$|[^a-z0-9])/g;
+const EXPLICIT_LI_MNO2_PRIMARY_PATTERN = /(?:^|[^a-z0-9])(?:mno2[-_]?primary|li[-_/]?mno2)(?:$|[^a-z0-9])/;
 const MNO2_PRIMARY_PATTERN = /(?:^|[^a-z0-9])(?:mno2[-_]?primary|li[-_/]?mno2|mno2)(?:$|[^a-z0-9])|二氧化锰/;
 const AMBIGUOUS_NUMERIC_NCM_RULES: readonly { pattern: RegExp; profileId: BuiltinMaterialProfileIdV1; code: string }[] = [
   { pattern: /(?:^|[^a-z0-9])811(?:$|[^a-z0-9])/, profileId: 'ncm811', code: '811' },
@@ -672,6 +877,8 @@ const AMBIGUOUS_NUMERIC_NCM_RULES: readonly { pattern: RegExp; profileId: Builti
   { pattern: /(?:^|[^a-z0-9])523(?:$|[^a-z0-9])/, profileId: 'ncm523', code: '523' },
 ];
 const SOLID_STATE_ARCH_HINT_PATTERN = /(?:^|[^a-z0-9])(?:assb|all[-_]?solid[-_]?state)(?:$|[^a-z0-9])|全固态/;
+const GENERIC_ZN_HINT_PATTERN = /(?:^|[^a-z0-9])(?:aqueous[-_]?zn|zn[-_]?cathode|zn(?:2\+)?)(?:$|[^a-z0-9])|水系锌|锌电/;
+const PRUSSIAN_BLUE_HINT_PATTERN = /(?:^|[^a-z0-9])prussian[-_]?blue(?:$|[^a-z0-9])|普鲁士蓝/;
 
 function collectStrictMaterialMatches(text: string): BuiltinMaterialProfileIdV1[] {
   const normalized = text.normalize('NFKC').toLowerCase().trim();
@@ -696,9 +903,14 @@ function collectStrictMaterialMatches(text: string): BuiltinMaterialProfileIdV1[
     }
   }
 
+  const hasGenericZnContext = GENERIC_ZN_HINT_PATTERN.test(remaining);
   const mno2Scan = remaining.replace(ZN_MNO2_SPAN_PATTERN, ' ');
   if (MNO2_PRIMARY_PATTERN.test(mno2Scan) && !matched.has('zn_cathode')) {
-    matched.add('mno2_primary');
+    if (hasGenericZnContext && !EXPLICIT_LI_MNO2_PRIMARY_PATTERN.test(mno2Scan)) {
+      matched.add('zn_cathode');
+    } else {
+      matched.add('mno2_primary');
+    }
   }
 
   return [...matched];
@@ -751,6 +963,13 @@ export function suggestMaterialProfilesFromTextHints(
     }
     if (SOLID_STATE_ARCH_HINT_PATTERN.test(normalized)) {
       push('assb_cathode', '文件名含固态电池构型词，请确认实际正极体系', 'medium');
+    }
+    if (GENERIC_ZN_HINT_PATTERN.test(normalized)) {
+      push('zn_cathode', '文件名含通用锌电关键词，请确认具体正极（MnO₂ 或 V₂O₅）', 'medium');
+      push('zn_v2o5', '水系锌电 V₂O₅ 正极候选（密度与 MnO₂ 差异显著）', 'medium');
+    }
+    if (PRUSSIAN_BLUE_HINT_PATTERN.test(normalized)) {
+      push('na_prussian_white', '文件名含普鲁士蓝关键词，请确认是否采用无水普鲁士白常数或覆写实测值', 'low');
     }
   }
 
@@ -809,6 +1028,32 @@ export function formatDiffusivitySymbol(
   target: 'plain' | 'ui' | 'origin',
 ): string {
   return SYMBOL_BY_ION[ion][target];
+}
+
+/**
+ * Formats the diffusivity label with chemistry-aware guardrails:
+ * aqueous multivalent co-intercalation systems (e.g. Zn2+/H+) and
+ * dissolution-conversion systems (Li-S) report apparent transport labels
+ * rather than implying single-species bulk diffusivity (such as D_Zn2+).
+ */
+export function formatDiffusivitySymbolForMaterial(
+  material: Pick<MaterialPresetV1, 'mobileIon' | 'materialFamily' | 'whInterpretationScope'>,
+  target: 'plain' | 'ui' | 'origin',
+): string {
+  if (material.materialFamily === 'multivalent_insertion') {
+    if (target === 'plain') return 'D_app';
+    if (target === 'ui') return 'D_app (Zn²⁺/H⁺)';
+    return '\\i(D)\\-(app)';
+  }
+  if (
+    material.materialFamily === 'dissolution_conversion' ||
+    material.whInterpretationScope === 'comparative_index_only'
+  ) {
+    if (material.materialFamily !== 'cfx_conversion') {
+      return SYMBOL_BY_ION.app[target];
+    }
+  }
+  return SYMBOL_BY_ION[resolveMobileIon(material)][target];
 }
 
 export type ElectrochemicalFingerprintSuggestionV1 = {

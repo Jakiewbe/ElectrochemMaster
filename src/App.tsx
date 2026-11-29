@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { APP_VERSION } from './app/buildInfo';
 import {
   SlidingIndicator,
   usePresence,
@@ -546,7 +547,7 @@ export default function App() {
       const archiveBlob = await packUnifiedWorkbenchProject(
         {
           kind: UNIFIED_PROJECT_SCHEMA,
-          version: '0.5.0',
+          version: APP_VERSION,
           savedAtIso: new Date().toISOString(),
           eisSpectra,
           eisFitsByKey,

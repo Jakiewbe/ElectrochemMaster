@@ -877,4 +877,82 @@ describe('buildPulseOriginExportPayloadV1', () => {
     expect(flatEtaProgress.gitt_samples[0].d_li_cm2_s).toEqual([63.25]);
     expect(flatEtaProgress.gitt_samples[0].median_voltage_v).toEqual([null]);
   });
+
+  it('uses D_app label for Zn sequenceProfile, filters spherical Fo-exceeded points when hidden, and avoids legacy fallback on infeasible adaptive_early_sqrt_t', () => {
+    const znSource: GittDirectPlotSourceV1 = {
+      sourceId: 'zn-origin',
+      fileName: 'Zn-MnO2-GITT.csv',
+      mobileIon: 'Zn2+',
+      sequenceProfile: {
+        mobileIon: 'Zn2+',
+        diffusivitySymbolPlain: 'D_app',
+        diffusivitySymbolUi: 'D_app (Zn²⁺/H⁺)',
+        diffusivitySymbolOrigin: '\\i(D)\\-(app)',
+        pulses: [
+          {
+            pulseId: 'p1',
+            sourceOrder: 1,
+            polarity: 'discharge',
+            halfCycleIndex: 1,
+            branchId: 'discharge-1',
+            twoPhasePlateauSuspected: false,
+            sphericalFoBoundaryExceeded: false,
+            displayEligible: true,
+            overpotentialEligible: true,
+          },
+          {
+            pulseId: 'p2',
+            sourceOrder: 2,
+            polarity: 'discharge',
+            halfCycleIndex: 1,
+            branchId: 'discharge-1',
+            twoPhasePlateauSuspected: false,
+            sphericalFoBoundaryExceeded: true,
+            displayEligible: true,
+            overpotentialEligible: true,
+          },
+        ],
+      } as unknown as UniversalGittSequenceProfileV1,
+      eligibleMedianPulseIds: new Set(['p1', 'p2']),
+      bundle: {
+        fullTraceRows: [],
+        pulseResponseRows: [{ pulseId: 'p1', pulseOrder: 1, segment: 'pulse', timeMinutes: 1, voltageV: 1.38 }],
+        tauVoltageRows: [10, 20, 30].map((t) => ({ pulseId: 'p1', pulseOrder: 1, sqrtTauSqrtS: Math.sqrt(t), voltageV: 1.4 - 0.01 * Math.sqrt(t) })),
+        sqrtFitRows: [10, 20, 30].map((t) => ({
+          pulseId: 'p1',
+          pulseOrder: 1,
+          timeS: t,
+          sqrtTimeSqrtS: Math.sqrt(t),
+          voltageV: 1.4 - 0.01 * Math.sqrt(t),
+          inAutomaticFitWindow: false,
+          usedByLegacyFirst5: true,
+          usedByCfx10s: true,
+          usedByAdaptiveEarly: false,
+          usedByCfx4To25: false,
+          usedByCfx1To64: true,
+          usedByManual: false,
+          fitSelectionSource: null,
+          fitSlopeVPerSqrtS: null,
+          fitInterceptV: null,
+          fitRSquared: null,
+        })),
+        regressionWindowRows: [],
+        whVoltageRows: [
+          { pulseId: 'p1', pulseOrder: 1, medianVoltageV: 1.38, whEndpointResultCm2PerS: 2e-11, deltaEsV: -0.02, deltaEtV: -0.04 } as GittDirectPlotSourceV1['bundle']['whVoltageRows'][number],
+          { pulseId: 'p2', pulseOrder: 2, medianVoltageV: 1.32, whEndpointResultCm2PerS: 9e-10, deltaEsV: -0.02, deltaEtV: -0.05 } as GittDirectPlotSourceV1['bundle']['whVoltageRows'][number],
+        ],
+      },
+    };
+    const payload = buildPulseOriginExportPayloadV1({
+      scope: 'gitt',
+      stylePreset: 'nature_clean',
+      includeSphericalFoExceededPoints: false,
+      gittSources: [znSource],
+      dcrSources: [],
+    });
+    expect(payload.gitt_samples[0].y_axis_label).toBe('\\i(D)\\-(app) (cm\\+(2) s\\+(-1))');
+    expect(payload.gitt_samples[0].d_li_cm2_s).toEqual([2e-11]);
+    expect(payload.gitt_samples[0].tau_fit_slope).toBeUndefined();
+    expect(payload.gitt_samples[0].tau_fit_sqrt_s).toBeUndefined();
+  });
 });

@@ -80,6 +80,8 @@ export type RecipeGeometryInputV1 = {
   coatedSides?: 1 | 2;
   /** Active-material particle radius in μm; required in spherical particle mode. */
   particleRadiusUm?: number | null;
+  /** Provenance of particle radius (preset illustrative example vs user measurement). */
+  particleRadiusSource?: 'preset_example' | 'user_input' | null;
   /** Diffusion geometry model selection. */
   diffusionGeometryMode?: DiffusionGeometryModeV1;
 };
@@ -102,8 +104,10 @@ export type RecipeSocInputV1 = {
   requested?: boolean;
   initialSocPct?: number | null;
   initialSocSource?: SocBasisV1['initialSocSource'];
-  /** If this fact is already known at project level, 100% is derived. */
+  /** If this fact is already known at project level, fresh-state SOC is derived only for confirmed primary/cathode chemistries. */
   datasetStartsAtFreshCell?: boolean;
+  /** Optional confirmed initial lithiation/sodiation degree (%) for half-cell anodes. */
+  initialLithiationPct?: number | null;
 };
 
 export type RecipeCellConfigurationV1 = 'half_cell' | 'three_electrode' | 'full_cell';
@@ -116,6 +120,10 @@ export type MinimalExperimentRecipeInputV1 = {
   geometry?: RecipeGeometryInputV1;
   materialParametersByProfileId?: Partial<
     Record<RecipeMaterialProfileIdV1, RecipeMaterialPhysicalParametersV1>
+  >;
+  /** Historical preset snapshots preserved when opening legacy `.ecproject`/`.pulselab` files. */
+  materialPresetSnapshotsByProfileId?: Partial<
+    Record<RecipeMaterialProfileIdV1, MaterialPresetV1>
   >;
   soc?: RecipeSocInputV1;
   cellConfiguration?: RecipeCellConfigurationV1;
@@ -188,6 +196,7 @@ export type MinimalRecipeAutoResolvedIdV1 =
   | 'particle_radius_project_value'
   | 'coated_sides_double'
   | 'fresh_cell_initial_soc_100_pct'
+  | 'fresh_secondary_cathode_initial_soc_0_pct'
   | 'provided_initial_soc';
 
 export type MinimalRecipeAutoResolvedV1 = {
@@ -224,10 +233,12 @@ export type MinimalRecipeResolvedFactsV1 = {
     initialSocPct: number | null;
     initialSocSource: SocBasisV1['initialSocSource'];
     available: boolean;
+    initialLithiationPct?: number | null;
   };
   diffusionGeometryMode?: DiffusionGeometryModeV1 | null;
   coatedSides?: 1 | 2 | null;
   particleRadiusUm?: number | null;
+  particleRadiusSource?: 'preset_example' | 'user_input' | null;
   cellConfiguration?: RecipeCellConfigurationV1 | null;
   protocolOverride?: RecipeProtocolOverrideV1 | null;
 };
@@ -275,26 +286,41 @@ function materialPrompt(): MinimalRecipeQuestionV1 {
   };
 }
 
-function interpretationBoundaryForFamily(
-  family: MaterialFamilyV1,
+function interpretationBoundaryForPreset(
+  preset: Pick<MaterialPresetV1, 'materialFamily' | 'whInterpretationScope' | 'whModelApplicability'>,
 ): MaterialInterpretationBoundaryV1 {
-  if (family === 'cfx_conversion') return 'comparative_index_only';
-  if (family === 'layered_insertion') {
+  if (preset.materialFamily === 'cfx_conversion' || preset.materialFamily === 'dissolution_conversion') {
+    return 'comparative_index_only';
+  }
+  if (preset.whInterpretationScope !== undefined) {
+    return preset.whInterpretationScope;
+  }
+  if (preset.whModelApplicability === 'limited' || preset.whModelApplicability === 'unsupported') {
+    return 'model_dependent_apparent_transport';
+  }
+  if (
+    preset.materialFamily === 'layered_insertion' ||
+    preset.materialFamily === 'polyanion_solid_solution'
+  ) {
     return 'solid_state_chemical_diffusivity';
   }
   return 'model_dependent_apparent_transport';
 }
 
-function createResolvedMaterial(profileId: RecipeMaterialProfileIdV1): ResolvedRecipeMaterialV1 {
-  const preset = createPresetFromProfileId(profileId);
+function createResolvedMaterial(
+  profileId: RecipeMaterialProfileIdV1,
+  savedSnapshot?: MaterialPresetV1,
+): ResolvedRecipeMaterialV1 {
+  const preset = savedSnapshot ? { ...savedSnapshot } : createPresetFromProfileId(profileId);
   const comparativeReferenceOnly = profileId === 'mod_cf1_reference';
   return {
     profileId,
     preset,
     comparativeReferenceOnly,
-    interpretationBoundary: interpretationBoundaryForFamily(preset.materialFamily),
+    interpretationBoundary: interpretationBoundaryForPreset(preset),
     mobileIon: resolveMobileIon(preset),
-    electrodeRole: preset.electrodeRole ?? 'unspecified',
+    electrodeRole:
+      preset.electrodeRole ?? (preset.materialFamily === 'cfx_conversion' ? 'cathode' : 'unspecified'),
   };
 }
 
@@ -593,10 +619,21 @@ function resolveSoc(
   input: RecipeSocInputV1 | undefined,
   questions: MinimalRecipeQuestionV1[],
   autoResolved: MinimalRecipeAutoResolvedV1[],
+  material: ResolvedRecipeMaterialV1 | null,
+  cellConfiguration: RecipeCellConfigurationV1 | undefined,
 ): MinimalRecipeResolvedFactsV1['soc'] {
   const requested = input?.requested === true;
+  const initialLithiationPct = finiteSoc(input?.initialLithiationPct)
+    ? input!.initialLithiationPct!
+    : undefined;
   if (!requested) {
-    return { requested: false, initialSocPct: null, initialSocSource: 'unknown', available: false };
+    return {
+      requested: false,
+      initialSocPct: null,
+      initialSocSource: 'unknown',
+      available: false,
+      ...(initialLithiationPct !== undefined ? { initialLithiationPct } : {}),
+    };
   }
 
   if (finiteSoc(input?.initialSocPct)) {
@@ -609,20 +646,73 @@ function resolveSoc(
       label: '起始 SOC',
       value: input?.initialSocPct ?? null,
     });
-    return { requested: true, initialSocPct: input?.initialSocPct ?? null, initialSocSource, available: true };
+    return {
+      requested: true,
+      initialSocPct: input?.initialSocPct ?? null,
+      initialSocSource,
+      available: true,
+      ...(initialLithiationPct !== undefined ? { initialLithiationPct } : {}),
+    };
   }
 
   if (input?.datasetStartsAtFreshCell === true) {
-    autoResolved.push({
-      id: 'fresh_cell_initial_soc_100_pct',
-      label: '新鲜电池起始 SOC',
-      value: 100,
+    const family = material?.preset.materialFamily ?? null;
+    const role = material?.electrodeRole ?? 'unspecified';
+    const isPrimaryFresh100 =
+      (cellConfiguration === undefined || cellConfiguration === 'half_cell') &&
+      (family === 'cfx_conversion' || family === 'primary_conversion');
+    const isSecondaryCathodeHalfCell =
+      cellConfiguration === 'half_cell' &&
+      role === 'cathode' &&
+      family !== null &&
+      family !== 'cfx_conversion' &&
+      family !== 'primary_conversion' &&
+      family !== 'dissolution_conversion' &&
+      family !== 'multivalent_insertion' &&
+      family !== 'custom';
+
+    if (isPrimaryFresh100) {
+      autoResolved.push({
+        id: 'fresh_cell_initial_soc_100_pct',
+        label: '新鲜电池起始 SOC',
+        value: 100,
+      });
+      return {
+        requested: true,
+        initialSocPct: 100,
+        initialSocSource: 'fresh_cell_assumption',
+        available: true,
+        ...(initialLithiationPct !== undefined ? { initialLithiationPct } : {}),
+      };
+    }
+
+    if (isSecondaryCathodeHalfCell) {
+      autoResolved.push({
+        id: 'fresh_secondary_cathode_initial_soc_0_pct',
+        label: '新鲜二次正极半电池起始 SOC（满嵌/放电态起点）',
+        value: 0,
+      });
+      return {
+        requested: true,
+        initialSocPct: 0,
+        initialSocSource: 'fresh_cell_assumption',
+        available: true,
+        ...(initialLithiationPct !== undefined ? { initialLithiationPct } : {}),
+      };
+    }
+
+    questions.push({
+      id: 'initial_soc_pct',
+      required: false,
+      title: '可选：确认起始 SOC / 嵌入度',
+      prompt: '当前体系（未确认材料/电池构型、负极半电池、全电池、三电极、锂硫或水系锌电）无法仅凭“新鲜电池”自动推断 0%/100% 起始 SOC，请按实测起始态填写；留空时仍可分析并以比容量/净电量/半周进度展示。',
     });
     return {
       requested: true,
-      initialSocPct: 100,
-      initialSocSource: 'fresh_cell_assumption',
-      available: true,
+      initialSocPct: null,
+      initialSocSource: 'unknown',
+      available: false,
+      ...(initialLithiationPct !== undefined ? { initialLithiationPct } : {}),
     };
   }
 
@@ -632,7 +722,13 @@ function resolveSoc(
     title: '可选：起始 SOC',
     prompt: '仅在需要 SOC 坐标时填写。留空仍可分析 GITT，并以累计容量展示结果。',
   });
-  return { requested: true, initialSocPct: null, initialSocSource: 'unknown', available: false };
+  return {
+    requested: true,
+    initialSocPct: null,
+    initialSocSource: 'unknown',
+    available: false,
+    ...(initialLithiationPct !== undefined ? { initialLithiationPct } : {}),
+  };
 }
 
 /**
@@ -701,7 +797,10 @@ export function buildMinimalExperimentRecipe(
       questionId: 'confirm_material_profile',
     });
   } else {
-    material = createResolvedMaterial(profileId);
+    material = createResolvedMaterial(
+      profileId,
+      input.materialPresetSnapshotsByProfileId?.[profileId],
+    );
     const physicalParameters = input.materialParametersByProfileId?.[profileId];
     material = applyMaterialPhysicalParameters(
       material,
@@ -972,7 +1071,7 @@ export function buildMinimalExperimentRecipe(
     });
   }
 
-  const soc = resolveSoc(input.soc, questions, autoResolved);
+  const soc = resolveSoc(input.soc, questions, autoResolved, material, input.cellConfiguration);
   const qrefAh =
     material !== null && activeMass.activeMassG !== null && material.preset.theoreticalSpecificCapacityMahPerG !== null
       ? (activeMass.activeMassG * material.preset.theoreticalSpecificCapacityMahPerG) / 1000
@@ -997,6 +1096,9 @@ export function buildMinimalExperimentRecipe(
       diffusionGeometryMode,
       coatedSides,
       particleRadiusUm,
+      ...(input.geometry?.particleRadiusSource !== undefined
+        ? { particleRadiusSource: input.geometry.particleRadiusSource }
+        : {}),
       cellConfiguration: input.cellConfiguration ?? null,
       protocolOverride: input.protocolOverride ?? null,
     },

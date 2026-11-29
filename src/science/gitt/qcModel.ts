@@ -181,6 +181,102 @@ function cfx10ReasonForWindow(
   return reasons;
 }
 
+export function assessAuxiliarySlopeQuality(
+  window: GittRegressionWindowResultV1 | null,
+  findings: readonly QcFinding[],
+  windowStabilityDecades: number | null = null,
+  absMethodDivergenceDecades: number | null = null,
+  options: { isCfx?: boolean } = {},
+): {
+  status: GittRegressionWindowResultV1['status'];
+  reasons: QcReasonV1[];
+} {
+  if (options.isCfx !== false) {
+    return assessCfx10sQuality(window, findings, windowStabilityDecades, absMethodDivergenceDecades);
+  }
+  const label = window?.windowLabel ?? '早期 √t 窗口';
+  const reasons: QcReasonV1[] = [];
+  if (window === null || window.status === 'infeasible' || window.uniqueTimePointCount < 5) {
+    reasons.push(
+      syntheticReason(
+        'EARLY_SQRT_T_INSUFFICIENT_POINTS',
+        'review',
+        'sampling',
+        `${label}少于 5 个唯一时间点，辅助斜率不可计算（不影响端点主值）。`,
+        window?.uniqueTimePointCount ?? 0,
+        5,
+      ),
+    );
+    return { status: 'infeasible', reasons };
+  }
+  if (window.windowCoverageIncomplete || window.samplingCoverage === 'partial') {
+    reasons.push(
+      syntheticReason(
+        'EARLY_SQRT_T_PARTIAL_COVERAGE',
+        'review',
+        'sampling',
+        `${label}未被当前采样完整覆盖，辅助斜率仅作复核。`,
+        window.actualEndS,
+        window.requestedEndS,
+      ),
+    );
+  }
+  if (window.linearityClass === 'early_response_nonlinear' || (window.rSquared !== null && window.rSquared < 0.98)) {
+    reasons.push(
+      syntheticReason(
+        'EARLY_SQRT_T_NONLINEAR',
+        'review',
+        'cfx10_slope',
+        `${label}的早期 E–√t 响应偏离线性（可能受早期双电层/电荷转移 RC 瞬态或相变影响），斜率标记为复核。`,
+        window.rSquared,
+        0.98,
+      ),
+    );
+  }
+  if (
+    windowStabilityDecades !== null &&
+    windowStabilityDecades > POLICY.cfx10s.windowStabilityReviewMaximumDecades
+  ) {
+    reasons.push(
+      syntheticReason(
+        'EARLY_SQRT_T_HIGH_WINDOW_SENSITIVITY',
+        'review',
+        'cfx10_slope',
+        `${label}与前五点回归的窗口稳定性差异较大，斜率仅作复核。`,
+        windowStabilityDecades,
+        POLICY.cfx10s.windowStabilityReviewMaximumDecades,
+      ),
+    );
+  }
+  if (
+    absMethodDivergenceDecades !== null &&
+    absMethodDivergenceDecades > POLICY.cfx10s.methodDivergenceReviewMaximumDecades
+  ) {
+    reasons.push(
+      syntheticReason(
+        'EARLY_SQRT_T_ENDPOINT_DIVERGENCE',
+        'review',
+        'cfx10_slope',
+        `${label}斜率结果与端点法存在数量级差异；两者独立保留，不得互相替代。`,
+        absMethodDivergenceDecades,
+        POLICY.cfx10s.methodDivergenceReviewMaximumDecades,
+      ),
+    );
+  }
+  if (window.status === 'review' && reasons.length === 0) {
+    reasons.push(
+      syntheticReason(
+        'EARLY_SQRT_T_WINDOW_REVIEW',
+        'review',
+        'cfx10_slope',
+        `${label}已形成辅助斜率，但窗口质量需要复核。`,
+      ),
+    );
+  }
+  const status = reasons.length > 0 || window.status === 'review' ? 'review' : 'valid';
+  return { status, reasons };
+}
+
 export function assessCfx10sQuality(
   window: GittRegressionWindowResultV1 | null,
   findings: readonly QcFinding[],

@@ -58,6 +58,7 @@ export type CfxLiterature1200sPulseSourceV1 = Pick<
   | 'cfx10SlopeQcStatus'
   | 'cfx10SlopeQcReasons'
   | 'primaryComparisonEligibility'
+  | 'sphericalFoBoundaryExceeded'
 >> & {
   /** Derived from the following Rest step; never supplied as a manual setting. */
   postRestDurationS: number | null;
@@ -645,9 +646,11 @@ export function analyzeCfxLiterature1200sGittProfile(
   const completePulses = pulses.filter(
     (pulse) => pulse.eventClassification === 'complete_1200s_standard_rest',
   );
+  const sourceByPulseId = new Map(input.pulseResults.map((pulse) => [pulse.pulseId, pulse]));
   const calculatedPulses = completePulses.filter((pulse) => pulse.numericalState === 'computed');
   const medianComparativeIndexCm2PerS = median(
     calculatedPulses
+      .filter((pulse) => sourceByPulseId.get(pulse.sourcePulseId)?.sphericalFoBoundaryExceeded !== true)
       .map((pulse) => pulse.transportComparison.dAppCandidateCm2PerS)
       .filter((value): value is number => value !== null),
   );

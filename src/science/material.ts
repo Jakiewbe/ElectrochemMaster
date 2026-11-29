@@ -34,47 +34,63 @@ const LAYERED_OXIDE_SPECS: Readonly<
     LayeredOxideVariantV1,
     {
       materialPresetId: string;
+      materialFamily: MaterialPresetV1['materialFamily'];
       displayName: string;
       molarMassGPerMol: number;
       densityGPerCm3: number;
       theoreticalSpecificCapacityMahPerG: number;
+      presetVersion: string;
+      whModelApplicability?: MaterialPresetV1['whModelApplicability'];
+      whInterpretationScope?: MaterialPresetV1['whInterpretationScope'];
     }
   >
 > = {
   NCM811: {
     materialPresetId: 'NCM811_V1',
+    materialFamily: 'layered_insertion',
     displayName: 'NCM811 (LiNi₀.₈Co₀.₁Mn₀.₁O₂)',
     molarMassGPerMol: 97.28,
     densityGPerCm3: 4.75,
     theoreticalSpecificCapacityMahPerG: 275,
+    presetVersion: '1.0.0',
   },
   NCM622: {
     materialPresetId: 'NCM622_V1',
+    materialFamily: 'layered_insertion',
     displayName: 'NCM622 (LiNi₀.₆Co₀.₂Mn₀.₂O₂)',
     molarMassGPerMol: 96.93,
     densityGPerCm3: 4.72,
     theoreticalSpecificCapacityMahPerG: 276,
+    presetVersion: '1.0.0',
   },
   NCM523: {
     materialPresetId: 'NCM523_V1',
+    materialFamily: 'layered_insertion',
     displayName: 'NCM523 (LiNi₀.₅Co₀.₂Mn₀.₃O₂)',
-    molarMassGPerMol: 96.46,
+    molarMassGPerMol: 96.55,
     densityGPerCm3: 4.7,
     theoreticalSpecificCapacityMahPerG: 278,
+    presetVersion: '1.1.0',
   },
   LCO: {
     materialPresetId: 'LCO_V1',
+    materialFamily: 'layered_insertion',
     displayName: 'LCO (LiCoO₂)',
     molarMassGPerMol: 97.87,
     densityGPerCm3: 5.05,
     theoreticalSpecificCapacityMahPerG: 274,
+    presetVersion: '1.0.0',
   },
   LMO: {
     materialPresetId: 'LMO_V1',
+    materialFamily: 'spinel_insertion',
     displayName: 'LMO (LiMn₂O₄)',
     molarMassGPerMol: 180.81,
     densityGPerCm3: 4.2,
     theoreticalSpecificCapacityMahPerG: 148,
+    presetVersion: '1.1.0',
+    whModelApplicability: 'limited',
+    whInterpretationScope: 'model_dependent_apparent_transport',
   },
 };
 
@@ -84,7 +100,7 @@ export function createLayeredOxidePreset(
   const spec = LAYERED_OXIDE_SPECS[variant];
   return {
     materialPresetId: spec.materialPresetId,
-    materialFamily: 'layered_insertion',
+    materialFamily: spec.materialFamily,
     displayName: spec.displayName,
     molarMassGPerMol: spec.molarMassGPerMol,
     densityGPerCm3: spec.densityGPerCm3,
@@ -94,10 +110,16 @@ export function createLayeredOxidePreset(
     molarVolumeCm3PerMol: spec.molarMassGPerMol / spec.densityGPerCm3,
     molarVolumeAuthority: 'derived_from_density',
     theoreticalSpecificCapacityMahPerG: spec.theoreticalSpecificCapacityMahPerG,
-    presetVersion: '1.0.0',
+    presetVersion: spec.presetVersion,
     userOverridden: false,
     mobileIon: 'Li+',
     electrodeRole: 'cathode',
+    ...(spec.whModelApplicability !== undefined
+      ? { whModelApplicability: spec.whModelApplicability }
+      : {}),
+    ...(spec.whInterpretationScope !== undefined
+      ? { whInterpretationScope: spec.whInterpretationScope }
+      : {}),
   };
 }
 

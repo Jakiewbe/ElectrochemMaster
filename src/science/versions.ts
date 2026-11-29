@@ -14,6 +14,12 @@ export const GITT_ALGORITHM = {
   qcPolicyId: 'GITT_QC_POLICY_CFX_1_1_0',
 } as const;
 
+export const GITT_MULTI_CHEM_ALGORITHM = {
+  id: 'WH_MULTI_CHEM_MANUAL_ENDPOINT',
+  version: '1.2.0',
+  qcPolicyId: 'GITT_QC_POLICY_MULTI_CHEM_1_2_0',
+} as const;
+
 export const GITT_AUXILIARY_FIT = {
   id: 'REGRESSION_WINDOW_VALIDATION_E_SQRT_T',
   version: '1.1.0',

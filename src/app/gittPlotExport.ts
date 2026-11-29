@@ -26,6 +26,7 @@ export type GittPlotExportOptionsV1 = {
   yMetricMode?: GittPlotYMetricModeV1;
   splitBidirectionalBranches?: boolean;
   includeTwoPhasePoints?: boolean;
+  includeSphericalFoExceededPoints?: boolean;
 };
 
 export type GittDirectPlotRowsV1 = {
@@ -145,10 +146,11 @@ function gittXHeaderBase(xAxisMode: GittPlotXAxisModeV1): string {
 function gittYHeaderBase(
   yMetricMode: GittPlotYMetricModeV1,
   ion: MobileIonSpeciesV1,
+  diffusivitySymbolPlain?: string,
 ): string {
   if (yMetricMode === 'overpotential') return 'Polarization overpotential η / mV';
   if (yMetricMode === 'apparent_r') return 'Apparent pulse R / Ω';
-  return `${formatDiffusivitySymbol(ion, 'plain')} / cm²·s^-1`;
+  return `${diffusivitySymbolPlain ?? formatDiffusivitySymbol(ion, 'plain')} / cm²·s^-1`;
 }
 
 function eligibleMedianEntries(
@@ -156,6 +158,7 @@ function eligibleMedianEntries(
   xAxisMode: GittPlotXAxisModeV1,
   yMetricMode: GittPlotYMetricModeV1,
   includeTwoPhasePoints: boolean,
+  includeSphericalFoExceededPoints: boolean,
 ): EligibleMedianEntryV1[] {
   const pulseById = new Map<string, UniversalGittPulseProfileV1>(
     (source.sequenceProfile?.pulses ?? []).map((pulse) => [pulse.pulseId, pulse]),
@@ -188,6 +191,13 @@ function eligibleMedianEntries(
     if (yValue === null) continue;
 
     if (!includeTwoPhasePoints && pulseProfile?.twoPhasePlateauSuspected === true) {
+      continue;
+    }
+    if (
+      yMetricMode === 'd_app' &&
+      !includeSphericalFoExceededPoints &&
+      pulseProfile?.sphericalFoBoundaryExceeded === true
+    ) {
       continue;
     }
     const xValue = resolveGittXValue(row, pulseProfile, xAxisMode);
@@ -297,6 +307,7 @@ export function buildDirectGittPlotRowsV1(
   const yMetricMode = options.yMetricMode ?? 'd_app';
   const splitBidirectionalBranches = options.splitBidirectionalBranches ?? true;
   const includeTwoPhasePoints = options.includeTwoPhasePoints ?? true;
+  const includeSphericalFoExceededPoints = options.includeSphericalFoExceededPoints ?? true;
   const xHeaderBase = gittXHeaderBase(xAxisMode);
 
   const timePairs: WidePairV1[] = [];
@@ -308,7 +319,13 @@ export function buildDirectGittPlotRowsV1(
 
   const eligibleBySource = sources.map((source) => ({
     source,
-    entries: eligibleMedianEntries(source, xAxisMode, yMetricMode, includeTwoPhasePoints),
+    entries: eligibleMedianEntries(
+      source,
+      xAxisMode,
+      yMetricMode,
+      includeTwoPhasePoints,
+      includeSphericalFoExceededPoints,
+    ),
   }));
 
   const commonVoltageWindow: GittCommonVoltageWindowV1 = (() => {
@@ -335,7 +352,11 @@ export function buildDirectGittPlotRowsV1(
     const ion = resolveMobileIon({
       mobileIon: source.mobileIon ?? source.sequenceProfile?.mobileIon,
     });
-    const yHeaderBase = gittYHeaderBase(yMetricMode, ion);
+    const yHeaderBase = gittYHeaderBase(
+      yMetricMode,
+      ion,
+      source.sequenceProfile?.diffusivitySymbolPlain,
+    );
 
     const orderedTimeRows = [...source.bundle.fullTraceRows]
       .sort((left, right) => left.timeMinutes - right.timeMinutes);

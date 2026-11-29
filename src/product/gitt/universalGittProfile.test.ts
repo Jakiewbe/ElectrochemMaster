@@ -450,4 +450,64 @@ describe('universal GITT sequence profile', () => {
     expect(profile.pulses[0].medianVoltageV).toBeCloseTo(3.720, 6);
     expect(profile.pulses[0].voltageCoordinateSource).toBe('coulomb_integrated_midpoint');
   });
+
+  it('keeps spherical Fo-exceeded points visible with warning while excluding them from median D summaries (Decision 1A)', async () => {
+    const { normalizeCyclerTabular } = await import('../../adapters/tabular/cyclerTabular');
+    // Pulse 1: |ΔEs| = 0.008 V, |ΔEt| = 0.080 V -> Fo_WH = (4/(9*pi))*(0.1)^2 = 0.00141 <= 0.05 (valid)
+    // Pulse 2: |ΔEs| = 0.065 V, |ΔEt| = 0.090 V -> Fo_WH = (4/(9*pi))*(0.722)^2 = 0.0738 > 0.05 (exceeded!)
+    const csv = [
+      'Step Index,Step Type,Total Time(s),Step Time(s),Voltage(V),Current(mA)',
+      '1,Rest,0,0,3.900,0',
+      '1,Rest,60,60,3.900,0',
+      '2,CC_DChg,60,0,3.880,-0.5',
+      '2,CC_DChg,70,10,3.860,-0.5',
+      '2,CC_DChg,90,30,3.840,-0.5',
+      '2,CC_DChg,120,60,3.820,-0.5',
+      '2,CC_DChg,160,100,3.800,-0.5',
+      '3,Rest,160,0,3.830,0',
+      '3,Rest,760,600,3.892,0',
+      '4,CC_DChg,760,0,3.882,-0.5',
+      '4,CC_DChg,770,10,3.860,-0.5',
+      '4,CC_DChg,790,30,3.835,-0.5',
+      '4,CC_DChg,820,60,3.812,-0.5',
+      '4,CC_DChg,860,100,3.792,-0.5',
+      '5,Rest,860,0,3.810,0',
+      '5,Rest,1460,600,3.827,0',
+    ].join('\n');
+    const ds = await normalizeCyclerTabular(new TextEncoder().encode(csv), 'ncm811_spherical_fo.csv');
+    const material = createPresetFromProfileId('ncm811');
+    const pulseInputs = buildNewareGittPulses(ds, material, 1.2, { activeMassGOverride: 0.002 });
+    const gittResults = pulseInputs.map((pulse) =>
+      analyzeGittPulse({
+        ...pulse,
+        config: {
+          ...pulse.config,
+          diffusionGeometryMode: 'spherical_particle',
+          particleRadiusUm: 5,
+        },
+      }),
+    );
+
+    const profile = buildUniversalGittSequenceProfileV1({
+      dataset: ds,
+      material,
+      activeMassG: 0.002,
+      gittResults,
+      diffusionGeometryMode: 'spherical_particle',
+      particleRadiusUm: 5,
+    });
+
+    expect(profile.pulses).toHaveLength(2);
+    expect(profile.pulses[0].displayEligible).toBe(true);
+    expect(profile.pulses[0].sphericalFoBoundaryExceeded).toBe(false);
+    expect(profile.pulses[1].displayEligible).toBe(true);
+    expect(profile.pulses[1].sphericalFoBoundaryExceeded).toBe(true);
+    expect(profile.pulses[1].displayEligibleExcludingSphericalFo).toBe(false);
+    expect(profile.pulses[1].warningCodes).toContain('spherical_short_time_fo_exceeded');
+    expect(profile.summary.sphericalFoExceededCount).toBe(1);
+    expect(profile.summary.displayEligibleCount).toBe(2);
+    expect(profile.summary.displayEligibleExcludingSphericalFoCount).toBe(1);
+    // Median D excludes the Fo-exceeded pulse, matching pulse 1 exactly
+    expect(profile.summary.medianDAppCm2PerS).toBeCloseTo(profile.pulses[0].dAppCm2PerS!, 18);
+  });
 });

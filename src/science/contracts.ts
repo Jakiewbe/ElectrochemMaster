@@ -3,7 +3,10 @@ export type MobileIonSpeciesV1 = 'Li+' | 'Na+' | 'K+' | 'Zn2+' | 'Mg2+' | 'H+' |
 export type MaterialFamilyV1 =
   | 'cfx_conversion'
   | 'primary_conversion'
+  | 'dissolution_conversion'
   | 'layered_insertion'
+  | 'spinel_insertion'
+  | 'polyanion_solid_solution'
   | 'two_phase_insertion'
   | 'staged_insertion'
   | 'alloying_composite'
@@ -129,6 +132,13 @@ export type MaterialPresetV1 = {
   mobileIon?: MobileIonSpeciesV1;
   electrodeRole?: ElectrodeRoleV1;
   twoPhaseDominant?: boolean;
+  /** Optional explicit WH applicability override decoupling structure from model validity. */
+  whModelApplicability?: ModelAssessmentV1['modelApplicability'];
+  /** Optional explicit WH interpretation scope override for single/half-cell analysis. */
+  whInterpretationScope?: Exclude<
+    ModelAssessmentV1['interpretationScope'],
+    'full_cell_apparent_response'
+  >;
 };
 
 export type GeometryInputV1 = {
@@ -154,6 +164,9 @@ export type SocBasisV1 = {
   integrationMode: 'net_coulomb';
   chargeCoulombicEfficiency: 1;
   dischargeCoulombicEfficiency: 1;
+  electrodeRole?: ElectrodeRoleV1;
+  cellConfiguration?: 'half_cell' | 'three_electrode' | 'full_cell';
+  initialLithiationPct?: number | null;
 };
 
 export type SocPointV1 = ScientificResultStateV1 & {
@@ -163,6 +176,8 @@ export type SocPointV1 = ScientificResultStateV1 & {
   dodPct: number | null;
   remainingCapacityPct: number | null;
   capacitySource: 'vendor' | 'integrated' | null;
+  /** Optional half-cell anode insertion/lithiation degree θ = θ0 - 100 * Q_net / Q_ref. */
+  electrodeLithiationPct?: number | null;
 };
 
 export type QcFinding = {
@@ -317,6 +332,7 @@ export type GittAnalysisConfigV1 = {
   diffusionGeometryMode?: DiffusionGeometryModeV1;
   coatedSides?: 1 | 2;
   particleRadiusUm?: number | null;
+  particleRadiusSource?: 'preset_example' | 'user_input' | null;
   cellConfiguration?: 'half_cell' | 'three_electrode' | 'full_cell';
 };
 
@@ -435,14 +451,24 @@ export type GittResultV1 = ScientificResultStateV1 &
     metricStandardUncertainty: number | null;
     metricExpandedUncertaintyK2: number | null;
     uncertaintyScope: 'measurement_and_input_only_model_discrepancy_excluded';
-    sensitivities: {
-      mass: 2;
-      diameter: -4;
-      density: -2;
-      deltaEs: 2;
-      deltaEt: -2;
-      pulseDuration: -1;
-    };
+    sensitivities:
+      | {
+          mass: 2;
+          diameter: -4;
+          density: -2;
+          deltaEs: 2;
+          deltaEt: -2;
+          pulseDuration: -1;
+        }
+      | {
+          mass: 0;
+          diameter: 0;
+          density: 0;
+          particleRadius: 2;
+          deltaEs: 2;
+          deltaEt: -2;
+          pulseDuration: -1;
+        };
     preRestDiagnostics: RestDiagnosticsV1;
     postRestDiagnostics: RestDiagnosticsV1;
     fitDiagnostics: GittFitDiagnosticsV1;
@@ -450,15 +476,21 @@ export type GittResultV1 = ScientificResultStateV1 &
     /** Primary endpoint quality, separate from the deprecated aggregate qcStatus. */
     primaryEndpointQcStatus: QcStatus;
     primaryEndpointQcReasons: QcReasonV1[];
-    /** Quality of the CFx10s auxiliary slope only. */
+    /** Quality of the CFx10s auxiliary slope (retained for CFx compatibility). */
     cfx10SlopeQcStatus: GittRegressionWindowStatusV1;
     cfx10SlopeQcReasons: QcReasonV1[];
+    /** Active auxiliary E-sqrt(t) slope window id/quality for multi-chemistry non-CFx pulses. */
+    activeAuxiliarySlopeWindowId?: string | null;
+    auxiliarySlopeQcStatus?: GittRegressionWindowStatusV1;
+    auxiliarySlopeQcReasons?: QcReasonV1[];
     /** Endpoint-only eligibility; CFx product protocol may further exclude it. */
     primaryComparisonEligibility: PrimaryComparisonEligibilityV1;
     characteristicDiffusionLengthCm?: number | null;
     diffusionGeometryMode?: DiffusionGeometryModeV1;
     coatedSides?: 1 | 2;
     particleRadiusUm?: number | null;
+    particleRadiusSource?: 'preset_example' | 'user_input' | null;
+    sphericalFoBoundaryExceeded?: boolean;
     twoPhasePlateauSuspected?: boolean;
     irDropV?: number | null;
     polarizationOverpotentialV?: number | null;

@@ -309,4 +309,73 @@ describe('minimal experiment recipe', () => {
     expect(customSpherical.resolved.qrefAh).toBeNull();
     expect(customSpherical.resolved.material?.preset.densityGPerCm3).toBeNull();
   });
+
+  it('derives fresh-cell SOC by chemistry (100% primary, 0% secondary cathode, prompt for anode/Li-S/Zn/full-cell)', () => {
+    const primary = buildMinimalExperimentRecipe(
+      cfxGittInput({ soc: { requested: true, datasetStartsAtFreshCell: true } }),
+    );
+    expect(primary.resolved.soc).toMatchObject({ initialSocPct: 100, available: true });
+
+    const secondaryCathode = buildMinimalExperimentRecipe({
+      analysisKind: 'gitt',
+      material: { profileId: 'ncm811', confidence: 'confirmed' },
+      activeMass: { metadataMassMg: 2.0 },
+      geometry: { inputMode: 'diameter', electrodeDiameterMm: 12 },
+      soc: { requested: true, datasetStartsAtFreshCell: true },
+      cellConfiguration: 'half_cell',
+    });
+    expect(secondaryCathode.resolved.soc).toMatchObject({ initialSocPct: 0, available: true });
+
+    for (const cfg of [
+      { profileId: 'graphite' as const, cellConfiguration: 'half_cell' as const },
+      { profileId: 'li_s_cathode' as const, cellConfiguration: 'half_cell' as const },
+      { profileId: 'zn_cathode' as const, cellConfiguration: 'half_cell' as const },
+      { profileId: 'ncm811' as const, cellConfiguration: 'full_cell' as const },
+      { profileId: 'ncm811' as const, cellConfiguration: 'three_electrode' as const },
+      { profileId: 'ncm811' as const, cellConfiguration: undefined },
+    ]) {
+      const res = buildMinimalExperimentRecipe({
+        analysisKind: 'gitt',
+        material: { profileId: cfg.profileId, confidence: 'confirmed' },
+        activeMass: { metadataMassMg: 2.0 },
+        geometry: { inputMode: 'diameter', electrodeDiameterMm: 12 },
+        soc: { requested: true, datasetStartsAtFreshCell: true },
+        ...(cfg.cellConfiguration !== undefined ? { cellConfiguration: cfg.cellConfiguration } : {}),
+      });
+      expect(res.resolved.soc.available).toBe(false);
+      expect(res.resolved.soc.initialSocPct).toBeNull();
+      expect(res.questions.some((q) => q.id === 'initial_soc_pct')).toBe(true);
+    }
+
+    const unknownMaterialFresh = buildMinimalExperimentRecipe({
+      analysisKind: 'gitt',
+      material: { profileId: null, confidence: 'unknown' },
+      activeMass: { metadataMassMg: 2.0 },
+      geometry: { inputMode: 'diameter', electrodeDiameterMm: 12 },
+      soc: { requested: true, datasetStartsAtFreshCell: true },
+      cellConfiguration: 'half_cell',
+    });
+    expect(unknownMaterialFresh.resolved.soc.available).toBe(false);
+    expect(unknownMaterialFresh.resolved.soc.initialSocPct).toBeNull();
+    expect(unknownMaterialFresh.questions.some((q) => q.id === 'initial_soc_pct')).toBe(true);
+
+    // Primary chemistries must also prompt under three_electrode or full_cell
+    for (const primaryCfg of [
+      { profileId: 'cf1' as const, cellConfiguration: 'three_electrode' as const },
+      { profileId: 'cf1' as const, cellConfiguration: 'full_cell' as const },
+      { profileId: 'mno2_primary' as const, cellConfiguration: 'three_electrode' as const },
+    ]) {
+      const res = buildMinimalExperimentRecipe({
+        analysisKind: 'gitt',
+        material: { profileId: primaryCfg.profileId, confidence: 'confirmed' },
+        activeMass: { metadataMassMg: 2.0 },
+        geometry: { inputMode: 'diameter', electrodeDiameterMm: 12 },
+        soc: { requested: true, datasetStartsAtFreshCell: true },
+        cellConfiguration: primaryCfg.cellConfiguration,
+      });
+      expect(res.resolved.soc.available).toBe(false);
+      expect(res.resolved.soc.initialSocPct).toBeNull();
+      expect(res.questions.some((q) => q.id === 'initial_soc_pct')).toBe(true);
+    }
+  });
 });

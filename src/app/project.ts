@@ -1,7 +1,19 @@
 import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
-import type { CanonicalRowV1, MaterialFamilyV1, MobileIonSpeciesV1 } from '../science/contracts';
+import type {
+  CanonicalRowV1,
+  MaterialFamilyV1,
+  MaterialPresetV1,
+  MobileIonSpeciesV1,
+} from '../science/contracts';
 import { hashCanonicalDataset } from '../science/hash';
-import { listBuiltinMaterialProfiles } from '../science/materialPresets';
+import {
+  inferMaterialProfileFromText,
+  LEGACY_MATERIAL_PRESET_SNAPSHOTS_V1_0,
+  listBuiltinMaterialProfiles,
+  MATERIAL_PRESET_CATALOG_VERSION,
+  resolveMaterialProfile,
+  type BuiltinMaterialProfileIdV1,
+} from '../science/materialPresets';
 import type { WorkbenchSettings } from './analyze';
 import { APP_VERSION } from './buildInfo';
 import {
@@ -29,6 +41,8 @@ export type WorkbenchProjectV1 = {
   appVersion: string;
   savedAtIso: string;
   sourceFilesEmbedded: false;
+  /** Built-in material preset catalog version active when saved (absent => legacy v1.0.0). */
+  presetCatalogVersion?: '1.0.0' | '1.1.0';
   settings: WorkbenchSettings;
   /**
    * Deliberately separate from the old global settings. A recipe represents
@@ -53,7 +67,10 @@ const BUILTIN_MATERIAL_PROFILE_IDS = listBuiltinMaterialProfiles().map(
 const ALL_MATERIAL_FAMILIES = [
   'cfx_conversion',
   'primary_conversion',
+  'dissolution_conversion',
   'layered_insertion',
+  'spinel_insertion',
+  'polyanion_solid_solution',
   'two_phase_insertion',
   'staged_insertion',
   'alloying_composite',
@@ -204,6 +221,19 @@ function reviveRecipeSoc(value: unknown, name: string): WorkbenchRecipeV1['soc']
   if (initialSocPct !== null && (initialSocPct < 0 || initialSocPct > 100)) {
     failProjectValidation(`${name}_initialSocPct_must_be_between_0_and_100`, PROJECT_SETTINGS_RECOVERY);
   }
+  let initialLithiationPct: number | null | undefined;
+  if (hasOwn(soc, 'initialLithiationPct') && soc.initialLithiationPct !== undefined) {
+    initialLithiationPct = requireNullableFiniteNumber(
+      soc.initialLithiationPct,
+      `${name}_initialLithiationPct`,
+    );
+    if (initialLithiationPct !== null && (initialLithiationPct < 0 || initialLithiationPct > 100)) {
+      failProjectValidation(
+        `${name}_initialLithiationPct_must_be_between_0_and_100`,
+        PROJECT_SETTINGS_RECOVERY,
+      );
+    }
+  }
   return {
     requested: requireBoolean(soc.requested, `${name}_requested`),
     initialSocPct,
@@ -216,6 +246,7 @@ function reviveRecipeSoc(value: unknown, name: string): WorkbenchRecipeV1['soc']
       soc.datasetStartsAtFreshCell,
       `${name}_datasetStartsAtFreshCell`,
     ),
+    ...(initialLithiationPct !== undefined ? { initialLithiationPct } : {}),
   };
 }
 
@@ -298,6 +329,13 @@ function reviveRecipeGeometryInput(
       `${name}_particleRadiusUm`,
     );
   }
+  if (hasOwn(geom, 'particleRadiusSource') && geom.particleRadiusSource !== undefined) {
+    revived.particleRadiusSource = requireNullableStringUnion(
+      geom.particleRadiusSource,
+      `${name}_particleRadiusSource`,
+      ['preset_example', 'user_input'] as const,
+    );
+  }
   return revived;
 }
 
@@ -333,6 +371,25 @@ function reviveRecipeDatasetSelection(
       selection.dcrAreaCm2,
       `${name}_dcrAreaCm2`,
     );
+  }
+  if (hasOwn(selection, 'dcrSocBasis') && selection.dcrSocBasis !== undefined) {
+    if (selection.dcrSocBasis === null) {
+      revived.dcrSocBasis = null;
+    } else {
+      const basis = requireRecord(selection.dcrSocBasis, `${name}_dcrSocBasis`);
+      const qrefAh = requirePositiveFiniteNumber(basis.qrefAh, `${name}_dcrSocBasis_qrefAh`);
+      const initialSocPct = requireFiniteNumber(
+        basis.initialSocPct,
+        `${name}_dcrSocBasis_initialSocPct`,
+      );
+      if (initialSocPct < 0 || initialSocPct > 100) {
+        failProjectValidation(
+          `${name}_dcrSocBasis_initialSocPct_out_of_range`,
+          PROJECT_SETTINGS_RECOVERY,
+        );
+      }
+      revived.dcrSocBasis = { qrefAh, initialSocPct };
+    }
   }
   return revived;
 }
@@ -480,12 +537,48 @@ function reviveWorkbenchRecipe(value: unknown): WorkbenchRecipeV1 {
       'project_recipe_particleRadiusUm',
     );
   }
+  if (hasOwn(recipe, 'particleRadiusSource') && recipe.particleRadiusSource !== undefined) {
+    revived.particleRadiusSource = requireNullableStringUnion(
+      recipe.particleRadiusSource,
+      'project_recipe_particleRadiusSource',
+      ['preset_example', 'user_input'] as const,
+    );
+  }
   if (hasOwn(recipe, 'protocolOverride') && recipe.protocolOverride !== undefined) {
     revived.protocolOverride = requireStringUnion(
       recipe.protocolOverride,
       'project_recipe_protocolOverride',
       ['auto', 'gitt', 'dcr', 'hppc'] as const,
     );
+  }
+  if (hasOwn(recipe, 'presetCatalogVersion') && recipe.presetCatalogVersion !== undefined) {
+    revived.presetCatalogVersion = requireStringUnion(
+      recipe.presetCatalogVersion,
+      'project_recipe_presetCatalogVersion',
+      ['1.0.0', '1.1.0'] as const,
+    );
+  }
+  if (
+    hasOwn(recipe, 'materialPresetSnapshotsByProfileId') &&
+    recipe.materialPresetSnapshotsByProfileId !== undefined
+  ) {
+    const rawSnapshots = requireRecord(
+      recipe.materialPresetSnapshotsByProfileId,
+      'project_recipe_materialPresetSnapshotsByProfileId',
+    );
+    const snapshots: Partial<Record<BuiltinMaterialProfileIdV1, MaterialPresetV1>> = {};
+    for (const [rawId, presetVal] of Object.entries(rawSnapshots)) {
+      if (!BUILTIN_MATERIAL_PROFILE_IDS.includes(rawId as BuiltinMaterialProfileIdV1)) {
+        failProjectValidation(
+          'project_recipe_materialPresetSnapshotsByProfileId_key_invalid',
+          PROJECT_SETTINGS_RECOVERY,
+        );
+      }
+      snapshots[rawId as BuiltinMaterialProfileIdV1] = reviveMaterialPreset(presetVal);
+    }
+    if (Object.keys(snapshots).length > 0) {
+      revived.materialPresetSnapshotsByProfileId = snapshots;
+    }
   }
 
   return revived;
@@ -576,6 +669,24 @@ function reviveMaterialPreset(value: unknown): WorkbenchSettings['material'] {
     revived.twoPhaseDominant = requireBoolean(
       material.twoPhaseDominant,
       'project_settings_material_twoPhaseDominant',
+    );
+  }
+  if (hasOwn(material, 'whModelApplicability') && material.whModelApplicability !== undefined) {
+    revived.whModelApplicability = requireStringUnion(
+      material.whModelApplicability,
+      'project_settings_material_whModelApplicability',
+      ['supported', 'limited', 'unsupported'] as const,
+    );
+  }
+  if (hasOwn(material, 'whInterpretationScope') && material.whInterpretationScope !== undefined) {
+    revived.whInterpretationScope = requireStringUnion(
+      material.whInterpretationScope,
+      'project_settings_material_whInterpretationScope',
+      [
+        'solid_state_chemical_diffusivity',
+        'model_dependent_apparent_transport',
+        'comparative_index_only',
+      ] as const,
     );
   }
 
@@ -766,11 +877,91 @@ export function createWorkbenchProject(
     appVersion: APP_VERSION,
     savedAtIso: new Date().toISOString(),
     sourceFilesEmbedded: false,
+    presetCatalogVersion:
+      recipe.presetCatalogVersion ?? MATERIAL_PRESET_CATALOG_VERSION,
     settings,
     recipe,
     datasets,
   };
   return project;
+}
+
+function inferLegacyDatasetProfileId(
+  dataset: WorkbenchDatasetV1,
+): BuiltinMaterialProfileIdV1 | null {
+  // Match createMinimalExperimentRecipeInputFromNeware: infer only from canonical
+  // sourceFileId and remark so renaming the project display fileName never causes
+  // a false conflict that skips legacy snapshot preservation.
+  const texts = [
+    dataset.canonical.rows[0]?.sourceFileId ?? '',
+    dataset.canonical.metadata.remark ?? '',
+  ].filter((text) => text.trim().length > 0);
+  if (texts.length === 0) return null;
+  const perTextMatches = texts
+    .map((text) => inferMaterialProfileFromText(text))
+    .filter((id): id is BuiltinMaterialProfileIdV1 => id !== null);
+  const uniquePerText = [...new Set(perTextMatches)];
+  if (uniquePerText.length > 1) return null;
+  const combinedMatch = inferMaterialProfileFromText(texts.join(' '));
+  if (combinedMatch !== null) {
+    if (uniquePerText.length === 0 || uniquePerText[0] === combinedMatch) {
+      return combinedMatch;
+    }
+    return null;
+  }
+  return texts.length === 1 && uniquePerText.length === 1 ? uniquePerText[0] : null;
+}
+
+/**
+ * Preserves historical v1.0.0 material preset snapshots when opening a project
+ * saved before catalog v1.1.0, so recomputation reproduces prior constants
+ * faithfully until the user explicitly chooses to upgrade.
+ */
+function preserveLegacyMaterialSnapshots(
+  recipe: WorkbenchRecipeV1,
+  settings: WorkbenchSettings,
+  datasets: readonly WorkbenchDatasetV1[],
+  projectCatalogVersion: '1.0.0' | '1.1.0' | undefined,
+): WorkbenchRecipeV1 {
+  const effectiveCatalogVersion = projectCatalogVersion ?? recipe.presetCatalogVersion;
+  if (
+    effectiveCatalogVersion === MATERIAL_PRESET_CATALOG_VERSION ||
+    recipe.materialPresetSnapshotsByProfileId !== undefined
+  ) {
+    return recipe;
+  }
+  const referenced = new Set<BuiltinMaterialProfileIdV1>();
+  if (recipe.defaultMaterialProfileId) referenced.add(recipe.defaultMaterialProfileId);
+  for (const selection of Object.values(recipe.datasetSelectionsBySourceFileHash)) {
+    const pid = selection.materialConfirmation?.profileId;
+    if (pid) referenced.add(pid);
+  }
+  const settingsProfile = resolveMaterialProfile(settings.material.materialPresetId);
+  if (settingsProfile) referenced.add(settingsProfile.profileId);
+  for (const dataset of datasets) {
+    const inferred = inferLegacyDatasetProfileId(dataset);
+    if (inferred) referenced.add(inferred);
+  }
+
+  const snapshots: Partial<Record<BuiltinMaterialProfileIdV1, MaterialPresetV1>> = {};
+  for (const pid of referenced) {
+    const legacyDefault = LEGACY_MATERIAL_PRESET_SNAPSHOTS_V1_0[pid];
+    if (!legacyDefault) continue;
+    if (
+      settingsProfile?.profileId === pid &&
+      settings.material.presetVersion === '1.0.0'
+    ) {
+      snapshots[pid] = { ...settings.material };
+    } else {
+      snapshots[pid] = { ...legacyDefault };
+    }
+  }
+  if (Object.keys(snapshots).length === 0) return recipe;
+  return {
+    ...recipe,
+    presetCatalogVersion: '1.0.0',
+    materialPresetSnapshotsByProfileId: snapshots,
+  };
 }
 
 export function parseWorkbenchProject(serialized: string): WorkbenchProjectV1 {
@@ -803,15 +994,30 @@ export function validateWorkbenchProject(parsed: unknown): WorkbenchProjectV1 {
   if (!Array.isArray(root.datasets)) {
     failProjectValidation('project_datasets_must_be_an_array', PROJECT_STRUCTURE_RECOVERY);
   }
+  const projectCatalogVersion =
+    hasOwn(root, 'presetCatalogVersion') && root.presetCatalogVersion !== undefined
+      ? requireStringUnion(
+          root.presetCatalogVersion,
+          'project_presetCatalogVersion',
+          ['1.0.0', '1.1.0'] as const,
+        )
+      : undefined;
   const settings = reviveWorkbenchSettings(root.settings);
-  const recipe = reviveOrMigrateWorkbenchRecipe(root);
+  const datasets = root.datasets.map(reviveDataset);
+  const recipe = preserveLegacyMaterialSnapshots(
+    reviveOrMigrateWorkbenchRecipe(root),
+    settings,
+    datasets,
+    projectCatalogVersion,
+  );
   return {
     schema: WORKBENCH_PROJECT_SCHEMA,
     appVersion: savedAppVersion,
     savedAtIso: requireString(root.savedAtIso, 'project_savedAtIso'),
     sourceFilesEmbedded: false,
+    ...(projectCatalogVersion !== undefined ? { presetCatalogVersion: projectCatalogVersion } : {}),
     settings,
     recipe,
-    datasets: root.datasets.map(reviveDataset),
+    datasets,
   };
 }

@@ -592,4 +592,63 @@ describe('GITT first-5-point diffusion fit verification', () => {
     expect(autoFallbackRows.map((item) => item.timeS)).toEqual([1, 2, 3]);
     expect(autoFallbackRows.every((item) => item.fitSelectionSource === 'automatic' && !item.usedByManual)).toBe(true);
   });
+
+  it('honors activeAuxiliarySlopeWindowId for non-CFx adaptive_early_sqrt_t and returns empty fit when infeasible', () => {
+    const nonCfxRows: CanonicalRowV1[] = [
+      row('nc-pre', 'step-pre', 'rest', 0, 0, 3.8),
+      ...[0, 2, 4, 6, 9, 12, 15, 60].map((t, idx) =>
+        row(`nc-${idx}`, 'step-pulse', 'discharge', 10 + t, t, 3.76 - 0.01 * Math.sqrt(t)),
+      ),
+      row('nc-post', 'step-post', 'rest', 80, 0, 3.765),
+    ];
+    const validAdaptiveResult = {
+      ...result,
+      pulseId: 'source:gitt:step-pulse',
+      activeAuxiliarySlopeWindowId: 'adaptive_early_sqrt_t' as const,
+      regressionWindows: [{
+        ...result.regressionWindows[0],
+        windowId: 'adaptive_early_sqrt_t',
+        windowLabel: 'Early √t (0 < t ≤ 15 s)',
+        kind: 'fixed_time' as const,
+        requestedStartS: 0,
+        requestedEndS: 15,
+        actualStartS: 2,
+        actualEndS: 15,
+        pointCount: 6,
+        uniqueTimePointCount: 6,
+        fitDurationS: 13,
+        fitEndFractionOfPulse: 0.25,
+        slopeVPerSqrtS: -0.01,
+        interceptV: 3.76,
+        rSquared: 1.0,
+        status: 'valid' as const,
+      }],
+    };
+    const adaptiveModel = buildGittPulsePlotModelV1(nonCfxRows, validAdaptiveResult);
+    const adaptiveBundle = buildGittPlotExportBundleV1(nonCfxRows, [validAdaptiveResult]);
+    expect(adaptiveModel?.fitPointCount).toBe(6);
+    expect(adaptiveModel?.fitWindowLabel).toBe('2–15 s');
+    const selectedAuto = adaptiveBundle.sqrtFitRows.filter((item) => item.inAutomaticFitWindow);
+    expect(selectedAuto.map((item) => item.timeS)).toEqual([2, 4, 6, 9, 12, 15]);
+
+    const infeasibleAdaptiveResult = {
+      ...validAdaptiveResult,
+      regressionWindows: [{
+        ...validAdaptiveResult.regressionWindows[0],
+        actualStartS: null,
+        actualEndS: null,
+        pointCount: 1,
+        uniqueTimePointCount: 1,
+        slopeVPerSqrtS: null,
+        interceptV: null,
+        rSquared: null,
+        status: 'infeasible' as const,
+      }],
+    };
+    const infeasibleModel = buildGittPulsePlotModelV1(nonCfxRows, infeasibleAdaptiveResult);
+    const infeasibleBundle = buildGittPlotExportBundleV1(nonCfxRows, [infeasibleAdaptiveResult]);
+    expect(infeasibleModel?.fitLine).toBeNull();
+    expect(infeasibleModel?.fitPointCount).toBe(0);
+    expect(infeasibleBundle.sqrtFitRows.filter((item) => item.inAutomaticFitWindow)).toHaveLength(0);
+  });
 });

@@ -16,7 +16,11 @@ import {
   analyzeGittPulse,
   DEFAULT_GITT_REGRESSION_WINDOWS,
 } from '../science/gitt';
-import { GITT_QC_POLICY_V1 } from '../science/gitt/policy';
+import {
+  aggregatePulseUniqueTicks,
+  buildPulseTimeline,
+} from '../science/gitt/aggregation';
+import { resolveEffectiveGittQcPolicyId } from '../science/gitt/policy';
 import {
   hashAnalysisConfig,
   hashAnalysisInput,
@@ -26,6 +30,7 @@ import {
   DCR_ALGORITHM,
   GITT_ALGORITHM,
   GITT_AUXILIARY_FIT,
+  GITT_MULTI_CHEM_ALGORITHM,
   createVersionSet,
 } from '../science/versions';
 import { computeSocTrajectory, type SocTrajectoryResultV1 } from '../science/soc';
@@ -86,8 +91,11 @@ export type WorkbenchSettings = {
   diffusionGeometryMode?: DiffusionGeometryModeV1;
   coatedSides?: 1 | 2;
   particleRadiusUm?: number | null;
+  particleRadiusSource?: 'preset_example' | 'user_input' | null;
   cellConfiguration?: UniversalGittCellConfigurationV1;
   protocolOverride?: 'auto' | 'gitt' | 'dcr' | 'hppc';
+  /** Optional half-cell anode initial lithiation/sodiation degree (%). */
+  initialLithiationPct?: number | null;
   /** Optional seconds-based manual regression validation window. */
   regressionManualWindow?: {
     startS: number | null;
@@ -135,17 +143,17 @@ export function buildPulseRegressionWindowSpecs(
     settings.material.materialFamily === 'cfx_conversion' ||
     pulseDurationS === null ||
     !Number.isFinite(pulseDurationS) ||
-    pulseDurationS <= 0 ||
-    pulseDurationS >= 256
+    pulseDurationS <= 0
   ) {
     return base;
   }
-  const adaptiveEndS = Math.min(64, Math.max(5, 0.25 * pulseDurationS));
+  const minFloorS = Math.min(5, pulseDurationS);
+  const adaptiveEndS = Math.min(64, pulseDurationS, Math.max(minFloorS, 0.25 * pulseDurationS));
   const adaptiveEndLabel = Number(adaptiveEndS.toPrecision(6));
   const adaptiveWindow: GittRegressionWindowSpecV1 = {
     kind: 'fixed_time',
     id: 'adaptive_early_sqrt_t',
-    label: `Adaptive early √t (0 < t ≤ ${adaptiveEndLabel} s)`,
+    label: `Early √t (0 < t ≤ ${adaptiveEndLabel} s)`,
     startS: 0,
     endS: adaptiveEndS,
     startBoundary: 'exclusive',
@@ -214,6 +222,7 @@ function hasExtendedGittSettings(settings: WorkbenchSettings): boolean {
     settings.diffusionGeometryMode === 'spherical_particle' ||
     settings.coatedSides === 2 ||
     (settings.particleRadiusUm !== undefined && settings.particleRadiusUm !== null) ||
+    (settings.initialLithiationPct !== undefined && settings.initialLithiationPct !== null) ||
     (settings.protocolOverride !== undefined && settings.protocolOverride !== 'auto') ||
     (settings.cellConfiguration !== undefined && settings.cellConfiguration !== 'half_cell')
   );
@@ -298,6 +307,13 @@ function createWorkbenchConfigSnapshot(
               diffusionGeometryMode: settings.diffusionGeometryMode ?? 'planar_equivalent',
               coatedSides: settings.coatedSides ?? 1,
               particleRadiusUm: settings.particleRadiusUm ?? null,
+              ...(settings.diffusionGeometryMode === 'spherical_particle' &&
+              settings.particleRadiusSource !== undefined
+                ? { particleRadiusSource: settings.particleRadiusSource }
+                : {}),
+              ...(settings.initialLithiationPct !== undefined
+                ? { initialLithiationPct: settings.initialLithiationPct }
+                : {}),
               cellConfiguration: settings.cellConfiguration ?? 'half_cell',
               protocolOverride: settings.protocolOverride ?? 'auto',
             }
@@ -401,7 +417,7 @@ function buildForcedGittPulsesFallback(
       postRestRows,
       material,
       config: {
-        qcPolicyId: GITT_QC_POLICY_V1.id,
+        qcPolicyId: resolveEffectiveGittQcPolicyId({ materialFamily: material.materialFamily }),
         currentResolutionA: scopedCurrentEvidence.value,
         currentResolutionEvidence: scopedCurrentEvidence,
         voltageResolutionV: measurementResolution.voltageV.value,
@@ -452,8 +468,16 @@ function countResults(
   );
 }
 
-function algorithmFor(classification: NewareProfileClassification) {
-  if (classification.analysisKind === 'gitt') return GITT_ALGORITHM;
+function algorithmFor(
+  classification: NewareProfileClassification,
+  settings: Pick<WorkbenchSettings, 'material' | 'diffusionGeometryMode'>,
+) {
+  if (classification.analysisKind === 'gitt') {
+    const isLegacyCfxPlanar =
+      settings.material.materialFamily === 'cfx_conversion' &&
+      settings.diffusionGeometryMode !== 'spherical_particle';
+    return isLegacyCfxPlanar ? GITT_ALGORITHM : GITT_MULTI_CHEM_ALGORITHM;
+  }
   if (classification.analysisKind === 'dcr') return DCR_ALGORITHM;
   return {
     id: 'NOT_REQUESTED',
@@ -470,7 +494,7 @@ export function createNewareAnalysisIdentity(
   const classification = classifyNewareProfile(dataset, {
     protocolOverride: settings.protocolOverride,
   });
-  const algorithm = algorithmFor(classification);
+  const algorithm = algorithmFor(classification, settings);
   const measurementResolution = resolveNewareMeasurementResolution(dataset, settings);
   const activeMassProvenance =
     classification.analysisKind === 'gitt' ? resolveGittActiveMass(dataset, settings) : null;
@@ -587,6 +611,9 @@ export function analyzeNewareDataset(
   if (classification.analysisKind === 'gitt') {
     const activeMassG = activeMassProvenance?.activeMassG ?? null;
     const qrefAh = theoreticalQrefAh(activeMassG, settings.material);
+    const isLegacyCfxPlanar =
+      settings.material.materialFamily === 'cfx_conversion' &&
+      settings.diffusionGeometryMode !== 'spherical_particle';
     socTrajectory = computeSocTrajectory(
       dataset.rows,
       {
@@ -597,6 +624,19 @@ export function analyzeNewareDataset(
         integrationMode: 'net_coulomb',
         chargeCoulombicEfficiency: 1,
         dischargeCoulombicEfficiency: 1,
+        ...(!isLegacyCfxPlanar
+          ? {
+              ...(settings.material.electrodeRole !== undefined
+                ? { electrodeRole: settings.material.electrodeRole }
+                : {}),
+              ...(settings.cellConfiguration !== undefined
+                ? { cellConfiguration: settings.cellConfiguration }
+                : {}),
+              ...(settings.initialLithiationPct !== undefined
+                ? { initialLithiationPct: settings.initialLithiationPct }
+                : {}),
+            }
+          : {}),
       },
       { datasetStartsAtFreshCell: settings.datasetStartsAtFreshCell },
     );
@@ -633,21 +673,28 @@ export function analyzeNewareDataset(
         pulse.config.qrefAh !== null && Number.isFinite(pulse.config.qrefAh) && pulse.config.qrefAh > 0
           ? pulse.config.qrefAh
           : null;
-      const firstRow = pulse.pulseRows[0];
-      const lastRow = pulse.pulseRows[pulse.pulseRows.length - 1];
-      const pulseDurationS =
-        firstRow && lastRow && firstRow.timeResolutionNs > 0n
-          ? Number((lastRow.elapsedTimeTicks - firstRow.elapsedTimeTicks) * firstRow.timeResolutionNs) / 1_000_000_000
-          : null;
       const pulseCurrentEvidence =
         settings.currentResolutionA === null
           ? pulse.config.currentResolutionEvidence ?? measurementResolution.currentA
           : measurementResolution.currentA;
+      const { ticks: pulseTicks } = aggregatePulseUniqueTicks(
+        pulse.pulseRows,
+        pulseCurrentEvidence.value,
+      );
+      const pulseTimeline = buildPulseTimeline(pulseTicks);
+      const pulseDurationS = pulseTimeline.length
+        ? Math.max(...pulseTimeline.map((point) => point.timeS))
+        : null;
+      const effectiveQcPolicyId = resolveEffectiveGittQcPolicyId({
+        materialFamily: settings.material.materialFamily,
+        diffusionGeometryMode: settings.diffusionGeometryMode,
+      });
       return analyzeGittPulse({
         ...pulse,
         socPrePulse: prePulseRowId === null ? null : socByRowId.get(prePulseRowId) ?? null,
         config: {
           ...pulse.config,
+          qcPolicyId: effectiveQcPolicyId,
           qrefAh: sanitizedQrefAh,
           currentResolutionA: pulseCurrentEvidence.value,
           currentResolutionEvidence: pulseCurrentEvidence,
@@ -666,6 +713,9 @@ export function analyzeNewareDataset(
             : {}),
           ...(settings.particleRadiusUm !== undefined
             ? { particleRadiusUm: settings.particleRadiusUm }
+            : {}),
+          ...(isSphericalMode && settings.particleRadiusSource !== undefined
+            ? { particleRadiusSource: settings.particleRadiusSource }
             : {}),
           ...(settings.cellConfiguration !== undefined
             ? { cellConfiguration: settings.cellConfiguration }

@@ -302,4 +302,29 @@ describe('CFₓ literature 1200 s GITT profile', () => {
       auditDAppCandidateCm2PerS: 1.2e-10,
     });
   });
+
+  it('excludes spherical Fo-exceeded pulses from spherical CFx summary median while keeping planar CFx unchanged', () => {
+    const result = analyzeCfxLiterature1200sGittProfile({
+      material: cf1,
+      activeMassG: 0.001,
+      pulseResults: [
+        sourcePulseWithMedian(2.2, {
+          pulseId: 'ok-1',
+          diagnosticCandidateMetricValueCm2PerS: 1.0e-10,
+          sphericalFoBoundaryExceeded: false,
+        }),
+        sourcePulseWithMedian(2.1, {
+          pulseId: 'ok-2',
+          diagnosticCandidateMetricValueCm2PerS: 3.0e-10,
+          sphericalFoBoundaryExceeded: false,
+        }),
+        sourcePulseWithMedian(2.0, {
+          pulseId: 'fo-exceeded',
+          diagnosticCandidateMetricValueCm2PerS: 9.0e-8,
+          sphericalFoBoundaryExceeded: true,
+        }),
+      ],
+    });
+    expect(result.summary.medianDAppCandidateCm2PerS).toBeCloseTo(2.0e-10, 15);
+  });
 });

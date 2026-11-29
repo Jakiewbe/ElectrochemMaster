@@ -1,6 +1,6 @@
 import type { CanonicalRowV1, DcrEventInputV1, GittPulseInputV1, MaterialPresetV1 } from '../../science/contracts';
 import { DCR_QC_POLICY_V1 } from '../../science/dcr/policy';
-import { GITT_QC_POLICY_V1 } from '../../science/gitt/policy';
+import { resolveEffectiveGittQcPolicyId } from '../../science/gitt/policy';
 import {
   deriveAdapterMeasurementResolution,
   resolveStepScopedLandCexCurrentEvidence,
@@ -1136,7 +1136,7 @@ export function buildNewareGittPulses(
       postRestRows,
       material,
       config: {
-        qcPolicyId: GITT_QC_POLICY_V1.id,
+        qcPolicyId: resolveEffectiveGittQcPolicyId({ materialFamily: material.materialFamily }),
         currentResolutionA: scopedCurrentEvidence.value,
         currentResolutionEvidence: scopedCurrentEvidence,
         voltageResolutionV: measurementResolution.voltageV.value,

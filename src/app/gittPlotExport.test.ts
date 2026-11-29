@@ -506,4 +506,67 @@ describe('direct GITT plot export rows', () => {
       },
     ]);
   });
+
+  it('filters spherical Fo-exceeded points on d_app export when toggled off and uses D_app header for aqueous Zn', () => {
+    const znSeq = {
+      mobileIon: 'Zn2+' as const,
+      diffusivitySymbolPlain: 'D_app',
+      diffusivitySymbolUi: 'D_app (Zn²⁺/H⁺)',
+      diffusivitySymbolOrigin: '\\i(D)\\-(app)',
+      pulses: [
+        {
+          pulseId: 'p-ok',
+          sourceOrder: 1,
+          polarity: 'discharge' as const,
+          halfCycleIndex: 1,
+          medianVoltageV: 1.38,
+          twoPhasePlateauSuspected: false,
+          sphericalFoBoundaryExceeded: false,
+          displayEligible: true,
+          overpotentialEligible: true,
+          polarizationOverpotentialMv: 40,
+        },
+        {
+          pulseId: 'p-fo',
+          sourceOrder: 2,
+          polarity: 'discharge' as const,
+          halfCycleIndex: 1,
+          medianVoltageV: 1.32,
+          twoPhasePlateauSuspected: false,
+          sphericalFoBoundaryExceeded: true,
+          displayEligible: true,
+          overpotentialEligible: true,
+          polarizationOverpotentialMv: 55,
+        },
+      ],
+    } as unknown as UniversalGittSequenceProfileV1;
+    const znSource = {
+      sourceId: 'zn-seq',
+      fileName: 'Zn-MnO2-GITT.csv',
+      mobileIon: 'Zn2+' as const,
+      sequenceProfile: znSeq,
+      eligibleMedianPulseIds: new Set(['p-ok', 'p-fo']),
+      bundle: bundle({
+        whVoltageRows: [
+          whRow({ pulseId: 'p-ok', pulseOrder: 1, medianVoltageV: 1.38, whEndpointResultCm2PerS: 1e-11, deltaEsV: -0.02, deltaEtV: -0.04 }),
+          whRow({ pulseId: 'p-fo', pulseOrder: 2, medianVoltageV: 1.32, whEndpointResultCm2PerS: 8e-10, deltaEsV: -0.02, deltaEtV: -0.055 }),
+        ],
+      }),
+    };
+    const filtered = buildDirectGittPlotRowsV1([znSource], {
+      includeSphericalFoExceededPoints: false,
+    });
+    expect(filtered.medianDli).toEqual([
+      {
+        'Zn-MnO2-GITT.csv | Median voltage / V': 1.38,
+        'Zn-MnO2-GITT.csv | D_app / cm²·s^-1': 1e-11,
+      },
+    ]);
+    // Overpotential mode retains spherical Fo-exceeded points because Fo only limits Fick diffusivity
+    const eta = buildDirectGittPlotRowsV1([znSource], {
+      yMetricMode: 'overpotential',
+      includeSphericalFoExceededPoints: false,
+    });
+    expect(eta.medianDli).toHaveLength(2);
+  });
 });

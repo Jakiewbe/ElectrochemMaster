@@ -492,14 +492,28 @@ describe('GITT multi-chemistry dual-geometry and plateau diagnostics', () => {
     expect(normalRamp.qcCodes).not.toContain('two_phase_plateau_suspected');
   });
 
-  it('classifies model applicability accurately across new material families', () => {
-    const zn = makeInput();
-    zn.material = createPresetFromProfileId('zn_cathode');
-    const znResult = analyzeGittPulse(zn);
-    expect(znResult.modelApplicability).toBe('limited');
-    expect(znResult.interpretationScope).toBe('model_dependent_apparent_transport');
+  it('classifies model applicability accurately across decoupled structures and families', () => {
+    for (const profileId of ['ncm811', 'ncm622', 'ncm523', 'lco', 'na_nfpp'] as const) {
+      const item = makeInput();
+      item.material = createPresetFromProfileId(profileId);
+      const res = analyzeGittPulse(item);
+      expect(res.modelApplicability).toBe('supported');
+      expect(res.interpretationScope).toBe('solid_state_chemical_diffusivity');
+    }
+
+    const liS = makeInput();
+    liS.material = createPresetFromProfileId('li_s_cathode');
+    const liSRes = analyzeGittPulse(liS);
+    expect(liSRes.modelApplicability).toBe('limited');
+    expect(liSRes.interpretationScope).toBe('comparative_index_only');
+    expect(liSRes.metricKind).toBe('wh_comparative_transport_index');
 
     for (const profileId of [
+      'lmo',
+      'li_rich_mn',
+      'na_layered_o3',
+      'zn_cathode',
+      'zn_v2o5',
       'lfp',
       'graphite',
       'hard_carbon',
@@ -514,6 +528,42 @@ describe('GITT multi-chemistry dual-geometry and plateau diagnostics', () => {
       expect(res.modelApplicability).toBe('limited');
       expect(res.interpretationScope).toBe('model_dependent_apparent_transport');
     }
+  });
+
+  it('enforces stricter spherical Fourier bounds (0.02/0.05), spherical sensitivities, and Fo-exceeded warning', () => {
+    // deltaEs/deltaEt = 0.653 -> Fo_WH = (4/(9*pi)) * 0.653^2 ≈ 0.06036 > 0.05
+    const exceededInput = makeInput({ deltaEsV: 0.0653, slope: 0.01 });
+    exceededInput.material = createPresetFromProfileId('ncm811');
+    exceededInput.config.diffusionGeometryMode = 'spherical_particle';
+    exceededInput.config.particleRadiusUm = 5;
+    exceededInput.config.particleRadiusSource = 'preset_example';
+
+    const exceeded = analyzeGittPulse(exceededInput);
+    expect(exceeded.dimensionlessPulseTime).toBeGreaterThan(0.05);
+    expect(exceeded.sphericalFoBoundaryExceeded).toBe(true);
+    expect(exceeded.qcCodes).toContain('spherical_short_time_fo_exceeded');
+    expect(exceeded.qcCodes).toContain('spherical_particle_radius_uncertainty_unquantified');
+    expect(exceeded.qcFindings.find((f) => f.code === 'dimensionless_pulse_time')?.status).toBe('rejected');
+    expect(exceeded.primaryEndpointQcStatus).toBe('review');
+    expect(exceeded.sensitivities).toEqual({
+      mass: 0,
+      diameter: 0,
+      density: 0,
+      particleRadius: 2,
+      deltaEs: 2,
+      deltaEt: -2,
+      pulseDuration: -1,
+    });
+    expect(exceeded.particleRadiusSource).toBe('preset_example');
+
+    // Borderline review band: deltaEs/deltaEt = 0.50 -> Fo_WH = (4/(9*pi))*0.25 ≈ 0.03537 in (0.02, 0.05]
+    const reviewInput = makeInput({ deltaEsV: 0.05, slope: 0.01 });
+    reviewInput.material = createPresetFromProfileId('ncm811');
+    reviewInput.config.diffusionGeometryMode = 'spherical_particle';
+    reviewInput.config.particleRadiusUm = 5;
+    const review = analyzeGittPulse(reviewInput);
+    expect(review.sphericalFoBoundaryExceeded).toBe(false);
+    expect(review.qcFindings.find((f) => f.code === 'dimensionless_pulse_time')?.status).toBe('review');
   });
 
   it('downgrades full-cell terminal voltage measurements to apparent cell kinetic response', () => {

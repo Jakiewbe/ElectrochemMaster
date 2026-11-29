@@ -36,7 +36,9 @@ import {
 import {
   buildDatasetRecipePlan,
   createDefaultWorkbenchRecipe,
+  detectOutdatedMaterialSnapshots,
   resolveEffectiveDatasetGeometry,
+  upgradeRecipeMaterialSnapshots,
   type WorkbenchRecipeV1,
 } from '../app/recipe';
 import {
@@ -67,8 +69,10 @@ import type {
 } from '../science/contracts';
 import {
   formatDiffusivitySymbol,
+  formatDiffusivitySymbolForMaterial,
   getMaterialProfileById,
   listBuiltinMaterialProfiles,
+  resolveMaterialProfile,
   suggestMaterialProfilesFromElectrochemistry,
   suggestMaterialProfilesFromTextHints,
   type BuiltinMaterialProfileIdV1,
@@ -409,6 +413,26 @@ function positiveOrNull(value: number | null | undefined): number | null {
   return value !== null && value !== undefined && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function resolveSequenceMaterialShortLabel(
+  sequenceProfile: {
+    materialProfileId?: string | null;
+    materialPresetId: string;
+    materialDisplayName: string;
+  },
+  recipeMaterialProfileId?: string | null,
+): string {
+  if (recipeMaterialProfileId === 'custom' || sequenceProfile.materialProfileId === 'custom') {
+    return sequenceProfile.materialDisplayName;
+  }
+  const byRecipe = recipeMaterialProfileId ? getMaterialProfileById(recipeMaterialProfileId) : null;
+  if (byRecipe) return byRecipe.shortLabel;
+  const byProfileOrPreset = resolveMaterialProfile(
+    sequenceProfile.materialProfileId ?? sequenceProfile.materialPresetId,
+  );
+  if (byProfileOrPreset) return byProfileOrPreset.shortLabel;
+  return sequenceProfile.materialDisplayName;
+}
+
 function sanitizeRecipeForPersistence(recipe: WorkbenchRecipeV1): WorkbenchRecipeV1 {
   const cleanedParams: WorkbenchRecipeV1['materialParametersByProfileId'] = {};
   for (const [key, val] of Object.entries(recipe.materialParametersByProfileId)) {
@@ -458,6 +482,44 @@ function sanitizeRecipeForPersistence(recipe: WorkbenchRecipeV1): WorkbenchRecip
     materialParametersByProfileId: cleanedParams,
     datasetSelectionsBySourceFileHash: cleanedSelections,
   };
+}
+
+function attachDcrSocBasisToRecipe(
+  recipe: WorkbenchRecipeV1,
+  datasets: readonly WorkbenchDatasetV1[],
+  dcrSocBasisByDatasetId: Readonly<Record<string, { qrefAh: number; initialSocPct: number }>>,
+): WorkbenchRecipeV1 {
+  const nextSelections = { ...recipe.datasetSelectionsBySourceFileHash };
+  let changed = false;
+  for (const ds of datasets) {
+    const basis = dcrSocBasisByDatasetId[ds.id];
+    const hash = ds.canonical.sourceFileHash;
+    if (
+      basis &&
+      Number.isFinite(basis.qrefAh) &&
+      basis.qrefAh > 0 &&
+      Number.isFinite(basis.initialSocPct) &&
+      basis.initialSocPct >= 0 &&
+      basis.initialSocPct <= 100
+    ) {
+      const existing = nextSelections[hash] ?? {
+        materialConfirmation: null,
+        selectedActiveMassSourceId: null,
+        activeMassOverrideMg: null,
+        soc: null,
+      };
+      nextSelections[hash] = {
+        ...existing,
+        dcrSocBasis: { qrefAh: basis.qrefAh, initialSocPct: basis.initialSocPct },
+      };
+      changed = true;
+    } else if (nextSelections[hash]?.dcrSocBasis !== undefined) {
+      const { dcrSocBasis: _removed, ...rest } = nextSelections[hash];
+      nextSelections[hash] = rest;
+      changed = true;
+    }
+  }
+  return changed ? { ...recipe, datasetSelectionsBySourceFileHash: nextSelections } : recipe;
 }
 
 function activeMassSourceLabel(sourceId: string | null | undefined): string {
@@ -780,6 +842,7 @@ export function PulseWorkbench({
   const [gittYMetricMode, setGittYMetricMode] = useState<GittYMetricMode>('d_app');
   const [gittXAxisMode, setGittXAxisMode] = useState<GittPlotXAxisModeV1>('voltage');
   const [hideTwoPhasePlateaus, setHideTwoPhasePlateaus] = useState(false);
+  const [hideSphericalFoExceeded, setHideSphericalFoExceeded] = useState(false);
   const [gittVoltageMetricReverseY, setGittVoltageMetricReverseY] = useState(true);
   const [gittShowAllFiles, setGittShowAllFiles] = useState(true);
   const [d50InputDraft, setD50InputDraft] = useState<string>(() => (
@@ -1072,9 +1135,10 @@ export function PulseWorkbench({
 
   const gittVisibilityItems = useMemo<SeriesVisibilityItem[]>(
     () => gittAnalyzedProfiles.map(({ entry, sequenceProfile }) => {
-      const preset = getMaterialProfileById(sequenceProfile.materialPresetId);
-      const materialLabel = preset?.shortLabel
-        ?? (entry.resolvedSettings?.recipeMaterialProfileId === 'mod_cf1_reference' ? 'Mod-CFₓ' : sequenceProfile.materialDisplayName);
+      const materialLabel = resolveSequenceMaterialShortLabel(
+        sequenceProfile,
+        entry.resolvedSettings?.recipeMaterialProfileId,
+      );
       const branchHint = sequenceProfile.branches.length > 1 ? ' · 双极性' : '';
       return {
         id: entry.loaded.id,
@@ -1150,8 +1214,10 @@ export function PulseWorkbench({
         gittShowAllFiles,
       ));
       return gittAnalyzedProfiles.filter(({ entry }) => visibleEntryIds.has(entry.loaded.id)).flatMap(({ entry, sequenceProfile, cfxLit }) => {
-        const preset = getMaterialProfileById(sequenceProfile.materialPresetId);
-        const materialLabel = preset?.shortLabel ?? sequenceProfile.materialDisplayName;
+        const materialLabel = resolveSequenceMaterialShortLabel(
+          sequenceProfile,
+          entry.resolvedSettings?.recipeMaterialProfileId,
+        );
         const seriesColor = entry.loaded.displayColor;
         const seriesLabel = `${materialLabel} · ${entry.loaded.fileName}`;
         const retainedRows = cfxLit !== null && sequenceProfile.isCfxComparative
@@ -1237,8 +1303,10 @@ export function PulseWorkbench({
     const ownerByPulseId = new Map<string, string>();
 
     activeEntries.forEach(({ entry, sequenceProfile, cfxLit }, entryIdx) => {
-      const preset = getMaterialProfileById(sequenceProfile.materialPresetId);
-      const materialLabel = preset?.shortLabel ?? sequenceProfile.materialDisplayName;
+      const materialLabel = resolveSequenceMaterialShortLabel(
+        sequenceProfile,
+        entry.resolvedSettings?.recipeMaterialProfileId,
+      );
       const resultById = new Map((entry.analysis?.gittResults ?? []).map((result) => [result.pulseId, result]));
       const hasMultiBranches = sequenceProfile.branches.length > 1
         || (sequenceProfile.summary.chargePulseCount > 0 && sequenceProfile.summary.dischargePulseCount > 0);
@@ -1251,7 +1319,11 @@ export function PulseWorkbench({
         const eligibleByPlateau = hideTwoPhasePlateaus
           ? baseEligible && !pulse.twoPhasePlateauSuspected
           : baseEligible;
-        if (!eligibleByPlateau) continue;
+        const eligibleBySphericalFo =
+          gittYMetricMode === 'd_app' && hideSphericalFoExceeded
+            ? eligibleByPlateau && pulse.sphericalFoBoundaryExceeded !== true
+            : eligibleByPlateau;
+        if (!eligibleBySphericalFo) continue;
         if (
           gittYMetricMode === 'd_app' &&
           cfxLit !== null &&
@@ -1299,7 +1371,10 @@ export function PulseWorkbench({
           seriesId,
           seriesColor,
           seriesOrder: pulse.sourceOrder,
-          state: pulse.twoPhasePlateauSuspected ? ('review' as const) : ('neutral' as const),
+          state:
+            pulse.twoPhasePlateauSuspected || pulse.sphericalFoBoundaryExceeded
+              ? ('review' as const)
+              : ('neutral' as const),
           tooltipTitle: `${materialLabel} · ${shortFileName(entry.loaded.fileName, 30)}`,
           tooltipRows: [
             { label: '脉冲序号', value: `#${pulse.sourceOrder}${hasMultiBranches ? ` (${branchTag})` : ''}` },
@@ -1327,6 +1402,9 @@ export function PulseWorkbench({
               : []),
             ...(pulse.twoPhasePlateauSuspected
               ? [{ label: '物相提示', value: '疑似两相平台 (ΔEs/ΔEt 微弱，扩散表观值仅供趋势参考)' }]
+              : []),
+            ...(pulse.sphericalFoBoundaryExceeded
+              ? [{ label: '球形 Fo 预警', value: '自洽 Fo > 0.05（超出短时近似边界，WH 球形值偏低；中位数已默认剔除）' }]
               : []),
           ],
           tooltipHint: '点击切换上方单脉冲过程图',
@@ -1356,6 +1434,7 @@ export function PulseWorkbench({
     gittShowAllFiles,
     gittXAxisMode,
     gittYMetricMode,
+    hideSphericalFoExceeded,
     hideTwoPhasePlateaus,
     selectedEntry?.loaded.id,
     selectedGittProfile?.entry.loaded.id,
@@ -2104,6 +2183,9 @@ export function PulseWorkbench({
           electrodeAreaCm2: currentEffective.electrodeAreaCm2,
           coatedSides: currentEffective.coatedSides,
           particleRadiusUm: currentEffective.particleRadiusUm,
+          ...(currentEffective.particleRadiusSource !== undefined
+            ? { particleRadiusSource: currentEffective.particleRadiusSource }
+            : {}),
         });
         return {
           ...current,
@@ -2129,6 +2211,9 @@ export function PulseWorkbench({
         electrodeAreaCm2: current.electrodeAreaCm2,
         coatedSides: current.coatedSides === 2 ? 2 : 1,
         particleRadiusUm: current.particleRadiusUm ?? null,
+        ...(current.particleRadiusSource !== undefined
+          ? { particleRadiusSource: current.particleRadiusSource }
+          : {}),
       });
       const next: WorkbenchRecipeV1 = {
         ...current,
@@ -2138,6 +2223,7 @@ export function PulseWorkbench({
         ...(nextGeom.diffusionGeometryMode !== undefined ? { diffusionGeometryMode: nextGeom.diffusionGeometryMode } : {}),
         ...(nextGeom.coatedSides !== undefined ? { coatedSides: nextGeom.coatedSides } : {}),
         ...(nextGeom.particleRadiusUm !== undefined ? { particleRadiusUm: nextGeom.particleRadiusUm } : {}),
+        ...(nextGeom.particleRadiusSource !== undefined ? { particleRadiusSource: nextGeom.particleRadiusSource } : {}),
       };
       persistUserRecipeHabits(next);
       return next;
@@ -2169,6 +2255,9 @@ export function PulseWorkbench({
             electrodeAreaCm2: currentEffective.electrodeAreaCm2,
             coatedSides: currentEffective.coatedSides,
             particleRadiusUm: currentEffective.particleRadiusUm,
+            ...(currentEffective.particleRadiusSource !== undefined
+              ? { particleRadiusSource: currentEffective.particleRadiusSource }
+              : {}),
           },
           profileId,
           { hasActiveMass },
@@ -2253,7 +2342,14 @@ export function PulseWorkbench({
         ...geom,
         inputMode: 'spherical_particle',
         diffusionGeometryMode: 'spherical_particle',
-        ...(nextRadius !== null && nextRadius !== undefined ? { particleRadiusUm: nextRadius } : {}),
+        ...(nextRadius !== null && nextRadius !== undefined
+          ? {
+              particleRadiusUm: nextRadius,
+              particleRadiusSource: hasExistingRadius
+                ? (geom.particleRadiusSource ?? 'user_input')
+                : 'preset_example',
+            }
+          : {}),
       };
     });
   };
@@ -2324,11 +2420,18 @@ export function PulseWorkbench({
     updateActiveGittGeometry((geom) => ({ ...geom, coatedSides }));
   };
 
-  const setRecipeParticleRadiusUm = (rawValue: string) => {
+  const setRecipeParticleRadiusUm = (
+    rawValue: string,
+    source: 'preset_example' | 'user_input' = 'user_input',
+  ) => {
     const trimmed = rawValue.trim();
     const value = trimmed === '' ? null : Number(trimmed);
     const nextRadius = value !== null && Number.isFinite(value) ? value : null;
-    updateActiveGittGeometry((geom) => ({ ...geom, particleRadiusUm: nextRadius }));
+    updateActiveGittGeometry((geom) => ({
+      ...geom,
+      particleRadiusUm: nextRadius,
+      particleRadiusSource: nextRadius !== null && nextRadius > 0 ? source : null,
+    }));
     setD50InputDraft(
       nextRadius !== null && nextRadius > 0
         ? String(Number((nextRadius * 2).toPrecision(6)))
@@ -2341,7 +2444,11 @@ export function PulseWorkbench({
     const trimmed = rawValue.trim();
     const value = trimmed === '' ? null : Number(trimmed);
     const nextRadius = value !== null && Number.isFinite(value) ? value / 2 : null;
-    updateActiveGittGeometry((geom) => ({ ...geom, particleRadiusUm: nextRadius }));
+    updateActiveGittGeometry((geom) => ({
+      ...geom,
+      particleRadiusUm: nextRadius,
+      particleRadiusSource: nextRadius !== null && nextRadius > 0 ? 'user_input' : null,
+    }));
   };
 
   const setRecipeActiveMassOverrideMg = (sourceFileHash: string, rawValue: string) => {
@@ -2592,7 +2699,7 @@ export function PulseWorkbench({
             </span>
             <span>作用域：{isPerFileMaterialMode ? '仅当前文件' : '全项目共享'}</span>
             <span>模型：{activeGeomText}</span>
-            <span>载流子：{formatDiffusivitySymbol(resolvedMaterial.preset.mobileIon ?? 'Li+', 'ui')}</span>
+            <span>载流子：{formatDiffusivitySymbolForMaterial(resolvedMaterial.preset, 'ui')}</span>
             {recipe.cellConfiguration === 'full_cell' && resolvedMaterial.preset.materialFamily !== 'cfx_conversion' && (
               <span className="product-recipe__match-note">全电池口径：仅作整芯表观动力学响应</span>
             )}
@@ -2701,6 +2808,16 @@ export function PulseWorkbench({
     const activeMobileIon: MobileIonSpeciesV1 = materialParameters?.mobileIon
       ?? materialPreset?.mobileIon
       ?? 'Li+';
+    const activeDiffusivitySymbolUi = materialPreset
+      ? formatDiffusivitySymbolForMaterial(
+          {
+            mobileIon: activeMobileIon,
+            materialFamily: materialPreset.materialFamily,
+            whInterpretationScope: materialPreset.whInterpretationScope,
+          },
+          'ui',
+        )
+      : formatDiffusivitySymbol(activeMobileIon, 'ui');
     const isCfxMaterial = materialProfileId === 'cf1' || materialProfileId === 'mod_cf1_reference';
     const automaticFacts = plan.autoResolved.filter((item) => ![
       'cf1_density_reference_2_25_g_per_cm3',
@@ -2779,15 +2896,15 @@ export function PulseWorkbench({
                 ))}
                 <li>
                   <span>有效载流子与特征尺度</span>
-                  <b>{formatDiffusivitySymbol(activeMobileIon, 'ui')} · {isSphericalMode ? '球形 R_s/3' : `平面等效 (${activeCoatedSides === 2 ? '双面' : '单面'})`}</b>
+                  <b>{activeDiffusivitySymbolUi} · {isSphericalMode ? '球形 R_s/3' : `平面等效 (${activeCoatedSides === 2 ? '双面' : '单面'})`}</b>
                 </li>
               </ul>
               <p>
                 {isCfxMaterial
                   ? 'CFₓ 体系按 WH 平面端点口径输出；结果用于同条件比较，不标注为本征固相扩散系数。'
                   : recipe.cellConfiguration === 'full_cell'
-                    ? `当前按 ${materialPreset?.displayName ?? '所选体系'} 全电池端电压口径计算，结果仅作整芯表观动力学响应 ${formatDiffusivitySymbol(activeMobileIon, 'ui')}，不直接等同单电极固相扩散。`
-                    : `当前按 ${materialPreset?.displayName ?? '所选体系'} (${cellConfigLabel(recipe.cellConfiguration)}) 口径计算表观化学扩散系数 ${formatDiffusivitySymbol(activeMobileIon, 'ui')}；疑似两相平台脉冲将自动加注警示提示。`}
+                    ? `当前按 ${materialPreset?.displayName ?? '所选体系'} 全电池端电压口径计算，结果仅作整芯表观动力学响应 ${activeDiffusivitySymbolUi}，不直接等同单电极固相扩散。`
+                    : `当前按 ${materialPreset?.displayName ?? '所选体系'} (${cellConfigLabel(recipe.cellConfiguration)}) 口径计算表观化学扩散系数 ${activeDiffusivitySymbolUi}；疑似两相平台脉冲将自动加注警示提示。`}
               </p>
             </div>
           )}
@@ -2908,16 +3025,16 @@ export function PulseWorkbench({
                       />
                       <span>μm</span>
                     </div>
-                    <small>球形颗粒模型按 D = (4/πτ)·(R_s/3)²·(ΔEs/ΔEt)² 计算；无需填写活性物质质量。</small>
+                    <small>球形颗粒模型按 D = (4/πτ)·(R_s/3)²·(ΔEs/ΔEt)² 计算（当前未量化粒径误差）；多晶材料需区分一次晶粒与二次团聚体半径（D ∝ R_s²），石墨/LFP 球形属等效近似。</small>
                     {(effectiveSelectedGeometry.particleRadiusUm === null || effectiveSelectedGeometry.particleRadiusUm === undefined) &&
                       materialProfileDef?.typicalParticleRadiusUm !== null &&
                       materialProfileDef?.typicalParticleRadiusUm !== undefined && (
                         <button
                           type="button"
                           className="product-recipe__suggestion-chip"
-                          onClick={() => setRecipeParticleRadiusUm(String(materialProfileDef.typicalParticleRadiusUm))}
+                          onClick={() => setRecipeParticleRadiusUm(String(materialProfileDef.typicalParticleRadiusUm), 'preset_example')}
                         >
-                          填入参考 R_s = {materialProfileDef.typicalParticleRadiusUm} μm
+                          填入示例参考 R_s = {materialProfileDef.typicalParticleRadiusUm} μm
                         </button>
                       )}
                   </label>
@@ -3242,7 +3359,7 @@ export function PulseWorkbench({
             <details className="product-recipe__facts-fold">
               <summary>
                 <span>软件自动识别与口径依据</span>
-                <b>{formatDiffusivitySymbol(activeMobileIon, 'ui')} · {isSphericalMode ? '球形 R_s/3' : `平面等效 (${activeCoatedSides === 2 ? '双面' : '单面'})`}</b>
+                <b>{activeDiffusivitySymbolUi} · {isSphericalMode ? '球形 R_s/3' : `平面等效 (${activeCoatedSides === 2 ? '双面' : '单面'})`}</b>
               </summary>
               <div className="product-recipe__facts product-recipe__facts--folded">
                 <ul>
@@ -3256,7 +3373,7 @@ export function PulseWorkbench({
                 <p>
                   {isCfxMaterial
                     ? 'CFₓ 体系按 WH 平面端点口径输出；结果用于同条件比较，不标注为本征固相扩散系数。'
-                    : `当前按 ${materialPreset?.displayName ?? '所选体系'} (${cellConfigLabel(recipe.cellConfiguration)}) 口径计算表观化学扩散系数 ${formatDiffusivitySymbol(activeMobileIon, 'ui')}；疑似两相平台脉冲将自动加注警示提示。`}
+                    : `当前按 ${materialPreset?.displayName ?? '所选体系'} (${cellConfigLabel(recipe.cellConfiguration)}) 口径计算表观化学扩散系数 ${activeDiffusivitySymbolUi}；疑似两相平台脉冲将自动加注警示提示。`}
                 </p>
               </div>
             </details>
@@ -3614,7 +3731,11 @@ export function PulseWorkbench({
     const startedOpenSeq = openSeqRef.current;
     const canCommit = () =>
       projectEpochRef.current === startedEpoch && openSeqRef.current === startedOpenSeq;
-    const effectiveRecipe = sanitizeRecipeForPersistence(recipe);
+    const effectiveRecipe = attachDcrSocBasisToRecipe(
+      sanitizeRecipeForPersistence(recipe),
+      datasets,
+      dcrSocBasisByDatasetId,
+    );
     if (effectiveRecipe !== analysisRecipe) setAnalysisRecipe(effectiveRecipe);
     if (settings !== analysisSettings) setAnalysisSettings(settings);
     setBusyAction('save-project');
@@ -3656,12 +3777,24 @@ export function PulseWorkbench({
         return;
       }
       const project = response.project;
+      const restoredDatasets = assignDatasetColors(project.datasets);
+      const restoredDcrSocBasis: Record<string, { qrefAh: number; initialSocPct: number }> = {};
+      for (const ds of restoredDatasets) {
+        const savedBasis =
+          project.recipe.datasetSelectionsBySourceFileHash[ds.canonical.sourceFileHash]?.dcrSocBasis;
+        if (savedBasis) {
+          restoredDcrSocBasis[ds.id] = {
+            qrefAh: savedBasis.qrefAh,
+            initialSocPct: savedBasis.initialSocPct,
+          };
+        }
+      }
       setSettings(project.settings);
       setAnalysisSettings(project.settings);
       setRecipe(project.recipe);
       setAnalysisRecipe(project.recipe);
-      setDatasets(assignDatasetColors(project.datasets));
-      setDcrSocBasisByDatasetId({});
+      setDatasets(restoredDatasets);
+      setDcrSocBasisByDatasetId(restoredDcrSocBasis);
       setDcrMetricSelection('auto');
       setDcrXAxisMode('auto');
       setDcrYAxisMode('ohm');
@@ -3669,6 +3802,7 @@ export function PulseWorkbench({
       setGittYMetricMode('d_app');
       setGittXAxisMode('voltage');
       setHideTwoPhasePlateaus(false);
+      setHideSphericalFoExceeded(false);
       gittKnownIdsRef.current = new Set();
       dcrKnownIdsRef.current = new Set();
       gittAutoShownMultiRef.current = false;
@@ -3712,6 +3846,8 @@ export function PulseWorkbench({
             .flatMap((pulse) => {
               if (
                 !pulse.displayEligible ||
+                (hideTwoPhasePlateaus && pulse.twoPhasePlateauSuspected) ||
+                (hideSphericalFoExceeded && pulse.sphericalFoBoundaryExceeded === true) ||
                 pulse.medianVoltageV === null ||
                 pulse.dAppCm2PerS === null ||
                 pulse.dAppCm2PerS <= 0
@@ -3737,6 +3873,10 @@ export function PulseWorkbench({
             mobileIon: sequenceProfile.mobileIon,
             diffusivityLabel: sequenceProfile.diffusivitySymbolUi,
             electrodeRole: sequenceProfile.electrodeRole,
+            metricKind: sequenceProfile.metricKind,
+            modelApplicability: sequenceProfile.modelApplicability,
+            interpretationScope: sequenceProfile.interpretationScope,
+            cellConfiguration: sequenceProfile.cellConfiguration,
             points: pts,
           };
         }).filter((s) => s.points.length > 0);
@@ -3745,6 +3885,8 @@ export function PulseWorkbench({
       const points = sequenceProfile.pulses.flatMap((pulse) => {
         if (
           !pulse.displayEligible ||
+          (hideTwoPhasePlateaus && pulse.twoPhasePlateauSuspected) ||
+          (hideSphericalFoExceeded && pulse.sphericalFoBoundaryExceeded === true) ||
           pulse.medianVoltageV === null ||
           pulse.dAppCm2PerS === null ||
           pulse.dAppCm2PerS <= 0
@@ -3768,6 +3910,10 @@ export function PulseWorkbench({
             mobileIon: sequenceProfile.mobileIon,
             diffusivityLabel: sequenceProfile.diffusivitySymbolUi,
             electrodeRole: sequenceProfile.electrodeRole,
+            metricKind: sequenceProfile.metricKind,
+            modelApplicability: sequenceProfile.modelApplicability,
+            interpretationScope: sequenceProfile.interpretationScope,
+            cellConfiguration: sequenceProfile.cellConfiguration,
             points,
           }]
         : [];
@@ -3793,11 +3939,23 @@ export function PulseWorkbench({
     });
 
     onCrossModalChange({ gittSeries, dcrRows });
-  }, [dcrMetric, dcrModel.events, effectiveGittVisibleIds, gittAnalyzedProfiles, onCrossModalChange]);
+  }, [
+    dcrMetric,
+    dcrModel.events,
+    effectiveGittVisibleIds,
+    gittAnalyzedProfiles,
+    hideSphericalFoExceeded,
+    hideTwoPhasePlateaus,
+    onCrossModalChange,
+  ]);
 
   useEffect(() => {
     if (!projectBridgeRef) return undefined;
-    const effectiveRecipe = sanitizeRecipeForPersistence(recipe);
+    const effectiveRecipe = attachDcrSocBasisToRecipe(
+      sanitizeRecipeForPersistence(recipe),
+      datasets,
+      dcrSocBasisByDatasetId,
+    );
     projectBridgeRef.current = {
       hasDatasets: () => datasets.length > 0,
       exportArchiveBlob: async () => {
@@ -3842,6 +4000,7 @@ export function PulseWorkbench({
         setGittYMetricMode('d_app');
         setGittXAxisMode('voltage');
         setHideTwoPhasePlateaus(false);
+        setHideSphericalFoExceeded(false);
         setPage('data');
         setNotice(null);
       },
@@ -3852,6 +4011,7 @@ export function PulseWorkbench({
   }, [
     projectBridgeRef,
     datasets,
+    dcrSocBasisByDatasetId,
     settings,
     analysisSettings,
     recipe,
@@ -4264,7 +4424,11 @@ export function PulseWorkbench({
           const eligibleByPlateau = hideTwoPhasePlateaus
             ? baseEligible && !pulse.twoPhasePlateauSuspected
             : baseEligible;
-          if (!eligibleByPlateau) return [];
+          const eligibleBySphericalFo =
+            gittYMetricMode === 'd_app' && hideSphericalFoExceeded
+              ? eligibleByPlateau && pulse.sphericalFoBoundaryExceeded !== true
+              : eligibleByPlateau;
+          if (!eligibleBySphericalFo) return [];
           if (
             gittYMetricMode === 'd_app' &&
             cfxLit !== null &&
@@ -4316,6 +4480,7 @@ export function PulseWorkbench({
       xAxisMode: gittXAxisMode,
       yMetricMode: gittYMetricMode,
       includeTwoPhasePoints: !hideTwoPhasePlateaus,
+      includeSphericalFoExceededPoints: !hideSphericalFoExceeded,
     });
     const gittTimeVoltage = directGittPlotRows.timeVoltage;
     const gittPulseResponse = directGittPlotRows.pulseResponse;
@@ -4440,7 +4605,11 @@ export function PulseWorkbench({
             const eligibleByPlateau = hideTwoPhasePlateaus
               ? baseEligible && !pulse.twoPhasePlateauSuspected
               : baseEligible;
-            if (!eligibleByPlateau) return [];
+            const eligibleBySphericalFo =
+              gittYMetricMode === 'd_app' && hideSphericalFoExceeded
+                ? eligibleByPlateau && pulse.sphericalFoBoundaryExceeded !== true
+                : eligibleByPlateau;
+            if (!eligibleBySphericalFo) return [];
             if (
               gittYMetricMode === 'd_app' &&
               selectedCfxLit !== null &&
@@ -4473,6 +4642,7 @@ export function PulseWorkbench({
             xAxisMode: gittXAxisMode,
             yMetricMode: gittYMetricMode,
             includeTwoPhasePoints: !hideTwoPhasePlateaus,
+            includeSphericalFoExceededPoints: !hideSphericalFoExceeded,
           },
         );
       const selectedGittTimeVoltage = selectedGittPlotRows?.timeVoltage ?? [];
@@ -4694,7 +4864,11 @@ export function PulseWorkbench({
             const eligibleByPlateau = hideTwoPhasePlateaus
               ? baseEligible && !pulse.twoPhasePlateauSuspected
               : baseEligible;
-            if (!eligibleByPlateau) return [];
+            const eligibleBySphericalFo =
+              gittYMetricMode === 'd_app' && hideSphericalFoExceeded
+                ? eligibleByPlateau && pulse.sphericalFoBoundaryExceeded !== true
+                : eligibleByPlateau;
+            if (!eligibleBySphericalFo) return [];
             if (
               gittYMetricMode === 'd_app' &&
               cfxLit !== null &&
@@ -4755,6 +4929,7 @@ export function PulseWorkbench({
         gittXAxisMode,
         gittYMetricMode,
         includeTwoPhasePoints: !hideTwoPhasePlateaus,
+        includeSphericalFoExceededPoints: !hideSphericalFoExceeded,
         dcrXAxisMode,
         dcrMetricKey: dcrMetric,
         dcrYAxisMode,
@@ -5538,12 +5713,16 @@ export function PulseWorkbench({
       ? null
       : buildGittPulsePlotModelV1(entry.loaded.canonical.rows, diagnosticResult);
     const visiblePulses = sequenceProfile.pulses.filter((pulse) => {
-      if (gittEventFilter === 'main') return hideTwoPhasePlateaus ? pulse.displayEligibleExcludingTwoPhase : pulse.displayEligible;
+      if (gittEventFilter === 'main') {
+        const base = hideTwoPhasePlateaus ? pulse.displayEligibleExcludingTwoPhase : pulse.displayEligible;
+        return hideSphericalFoExceeded ? base && pulse.sphericalFoBoundaryExceeded !== true : base;
+      }
       if (gittEventFilter === 'two_phase') return pulse.twoPhasePlateauSuspected;
       if (gittEventFilter === 'cutoff') return pulse.termination === 'stop_voltage_terminated';
       if (gittEventFilter === 'rest') return pulse.postRestState !== 'completed_standard_rest' && pulse.postRestState !== 'completed_rest';
       return true;
     });
+    const outdatedSnapshots = detectOutdatedMaterialSnapshots(recipe);
     const gittBadge = formatExportCountBadge(
       exportSelectionMode,
       gittExportSelection.gittSelectedCount,
@@ -5711,8 +5890,30 @@ export function PulseWorkbench({
           </div>
           <aside className="product-assumption-panel">
             <h3>模型口径与已确认物理参数</h3>
+            {outdatedSnapshots.length > 0 && (
+              <div className="product-callout product-callout--caution" role="status">
+                <Info aria-hidden="true" />
+                <div>
+                  <strong>旧工程历史材料预设快照复现中</strong>
+                  <p>
+                    {outdatedSnapshots.map((s) => `${s.shortLabel} (${s.changesSummary})`).join('；')}。当前仍按原档常数复现，用户手动覆写值将自动保留。
+                  </p>
+                  <button
+                    type="button"
+                    className="product-recipe__suggestion-chip"
+                    onClick={() => {
+                      setRecipe((cur) => upgradeRecipeMaterialSnapshots(cur));
+                      setAnalysisRecipe((cur) => upgradeRecipeMaterialSnapshots(cur));
+                      notifyUser('已升级至 v1.1.0 材料预设目录并触发重算（保留全部手动覆写）。', 'ok');
+                    }}
+                  >
+                    一键升级至 v1.1.0 并重算
+                  </button>
+                </div>
+              </div>
+            )}
             <dl>
-              <div><dt>材料体系</dt><dd>{getMaterialProfileById(sequenceProfile.materialPresetId)?.shortLabel ?? sequenceProfile.materialDisplayName} ({cellConfigLabel(sequenceProfile.cellConfiguration)})</dd></div>
+              <div><dt>材料体系</dt><dd>{resolveSequenceMaterialShortLabel(sequenceProfile, entry.resolvedSettings?.recipeMaterialProfileId)} ({cellConfigLabel(sequenceProfile.cellConfiguration)})</dd></div>
               <div><dt>活性质量</dt><dd>{activeMassMg === null ? (sequenceProfile.diffusionGeometryMode === 'spherical_particle' ? '球形模式可选' : '文件中未提供') : `${formatNumber(activeMassMg, 6)} mg`}</dd></div>
               <div><dt>特征尺度模式</dt><dd>{sequenceProfile.diffusionGeometryMode === 'spherical_particle' ? `球形颗粒 L=R_s/3 (r=${sequenceProfile.particleRadiusUm ?? '—'} μm)` : `平面等效 (${sequenceProfile.coatedSides} 面涂布)`}</dd></div>
               <div><dt>极片单面面积</dt><dd>{singleFaceAreaCm2 === null ? '不适用 / 未填' : `${formatNumber(singleFaceAreaCm2, 6)} cm²`}</dd></div>
@@ -5727,7 +5928,7 @@ export function PulseWorkbench({
                 </>
               )}
             </dl>
-            <p>工步时间与电压来自导入文件；球形模式直接采用特征扩散长度 L = R_s / 3，平面模式采用 L = m / (ρ·S·N_sides)；小扰动比 Q_ref 基于理论比容量而非半周实测窗口容量。</p>
+            <p>工步时间与电压来自导入文件；球形模式直接采用特征扩散长度 L = R_s / 3，平面模式采用 L = m / (ρ·S·N_sides)；小扰动比 Q_ref 默认基于理论比容量（LCO/NCM 等可在材料栏覆写实际可逆容量）。</p>
           </aside>
         </section>
 
@@ -5861,6 +6062,20 @@ export function PulseWorkbench({
             >
               {hideTwoPhasePlateaus ? '已隐藏疑似两相平台点' : '隐藏疑似两相平台点'}
             </button>
+            {(sequenceProfile.diffusionGeometryMode === 'spherical_particle' ||
+              gittAnalyzedProfiles.some(
+                (item) => (item.sequenceProfile.summary.sphericalFoExceededCount ?? 0) > 0,
+              )) && (
+              <button
+                type="button"
+                className={`product-toggle-pill ${hideSphericalFoExceeded ? 'is-active' : ''}`}
+                onClick={() => setHideSphericalFoExceeded((prev) => !prev)}
+                aria-pressed={hideSphericalFoExceeded}
+                title="球形颗粒自洽傅里叶数 Fo > 0.05 已超出短时半无限近似边界；中位数汇总默认剔除"
+              >
+                {hideSphericalFoExceeded ? '已隐藏球形超 Fo 点' : '隐藏球形超 Fo 点'}
+              </button>
+            )}
           </div>
           <BatchTrendPlot
             points={gittComparisonChart.points}
@@ -5912,7 +6127,10 @@ export function PulseWorkbench({
             <div><h3>逐脉冲文件适配结果</h3></div>
             <div className="product-filter-group" role="group" aria-label="筛选 GITT 脉冲事件">
               {([
-                ['main', `主序列 ${hideTwoPhasePlateaus ? sequenceProfile.summary.displayEligibleExcludingTwoPhaseCount : sequenceProfile.summary.displayEligibleCount}`],
+                ['main', `主序列 ${sequenceProfile.pulses.filter((pulse) => {
+                  const base = hideTwoPhasePlateaus ? pulse.displayEligibleExcludingTwoPhase : pulse.displayEligible;
+                  return hideSphericalFoExceeded ? base && pulse.sphericalFoBoundaryExceeded !== true : base;
+                }).length}`],
                 ['two_phase', `疑似两相 ${sequenceProfile.summary.twoPhaseSuspectedCount}`],
                 ['cutoff', `截止早停 ${sequenceProfile.summary.stopVoltageTerminatedCount}`],
                 ['rest', `静置截断 ${sequenceProfile.summary.postRestAbsentOrTruncatedCount}`],
@@ -6463,15 +6681,25 @@ export function PulseWorkbench({
                       <div><dt>模型适用性</dt><dd>{modelApplicabilityLabel(focusedGittResult.modelApplicability)}</dd></div>
                       <div><dt>解释范围</dt><dd>{interpretationScopeLabel(focusedGittResult.interpretationScope)}</dd></div>
                       <div><dt>Endpoint QC</dt><dd>{sciQcStatusLabel(focusedGittResult.primaryEndpointQcStatus)}</dd></div>
-                      <div><dt>CFx10s QC</dt><dd>{sciQcStatusLabel(focusedGittResult.cfx10SlopeQcStatus)}</dd></div>
+                      <div>
+                        <dt>
+                          {focusedGittResult.activeAuxiliarySlopeWindowId
+                            ? `早期 √t 辅助斜率 QC (${focusedGittResult.activeAuxiliarySlopeWindowId})`
+                            : 'CFx10s QC'}
+                        </dt>
+                        <dd>{sciQcStatusLabel(focusedGittResult.auxiliarySlopeQcStatus ?? focusedGittResult.cfx10SlopeQcStatus)}</dd>
+                      </div>
+                      {focusedGittResult.sphericalFoBoundaryExceeded !== undefined && (
+                        <div><dt>球形短时 Fo 筛查</dt><dd>{focusedGittResult.sphericalFoBoundaryExceeded ? '超出边界 (Fo > 0.05，中位数已剔除)' : '处于短时边界内'}</dd></div>
+                      )}
                       <div><dt>主比较资格</dt><dd>{primaryComparisonLabel(focusedGittUniversalEvent?.pulseProfile?.primaryComparisonEligibility ?? focusedGittResult.primaryComparisonEligibility)}</dd></div>
                       <div><dt>兼容诊断状态</dt><dd>{sciQcStatusLabel(focusedGittResult.qcStatus)}</dd></div>
                     </dl>
                     {focusedGittResult.qcCodes.length > 0 && <code>{focusedGittResult.qcCodes.join(' · ')}</code>}
-                    {(focusedGittResult.primaryEndpointQcReasons.length > 0 || focusedGittResult.cfx10SlopeQcReasons.length > 0) && (
+                    {(focusedGittResult.primaryEndpointQcReasons.length > 0 || (focusedGittResult.auxiliarySlopeQcReasons ?? focusedGittResult.cfx10SlopeQcReasons).length > 0) && (
                       <details className="product-audit-details">
                         <summary>查看 QC 原因、值和阈值</summary>
-                        <code>{JSON.stringify([...focusedGittResult.primaryEndpointQcReasons, ...focusedGittResult.cfx10SlopeQcReasons], null, 2)}</code>
+                        <code>{JSON.stringify([...focusedGittResult.primaryEndpointQcReasons, ...(focusedGittResult.auxiliarySlopeQcReasons ?? focusedGittResult.cfx10SlopeQcReasons)], null, 2)}</code>
                       </details>
                     )}
                   </section>

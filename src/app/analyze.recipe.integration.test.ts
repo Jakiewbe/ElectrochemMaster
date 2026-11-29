@@ -434,33 +434,119 @@ describe('analysis recipe integration', () => {
     expect(adaptive?.windowCoverageIncomplete).toBe(false);
     expect(adaptive?.samplingCoverage).toBe('full');
 
-    // Exact unrounded formula: clamp(0.25 * tau, 5, 64)
+    // Exact unrounded formula clamped to [min(5, tau), min(64, tau)] so endS never exceeds tau
     const nonCfx = settings({ material: createPresetFromProfileId('ncm811') });
     const w219 = buildPulseRegressionWindowSpecs(nonCfx, 21.9).find((w) => w.kind === 'fixed_time' && w.id === 'adaptive_early_sqrt_t');
     expect(w219?.kind === 'fixed_time' ? w219.endS : null).toBeCloseTo(5.475, 12);
     const w4 = buildPulseRegressionWindowSpecs(nonCfx, 4).find((w) => w.kind === 'fixed_time' && w.id === 'adaptive_early_sqrt_t');
-    expect(w4?.kind === 'fixed_time' ? w4.endS : null).toBe(5);
+    expect(w4?.kind === 'fixed_time' ? w4.endS : null).toBe(4);
+    const w600 = buildPulseRegressionWindowSpecs(nonCfx, 600).find((w) => w.kind === 'fixed_time' && w.id === 'adaptive_early_sqrt_t');
+    expect(w600?.kind === 'fixed_time' ? w600.endS : null).toBe(64);
+    expect(analysis.versions.qcPolicyId).toBe('GITT_QC_POLICY_MULTI_CHEM_1_2_0');
+    expect(analysis.gittResults[0].activeAuxiliarySlopeWindowId).toBe('adaptive_early_sqrt_t');
 
-    // Exact HEAD hash parity on legacy CFx 1200s GITT baseline (no datasetProgramContext or stepCurrentRangeMaByStepId leakage)
-    const { hashAnalysisInput, hashScientificResult } = await import('../science/hash');
+    // Literal c7a5899 golden hash parity on legacy CFx 1200s planar GITT (both normal and suspected-plateau ΔEs ≈ -1 mV)
     const cfxDs = cfxGittDataset();
     const cfxResult = analyzeNewareDataset(cfxDs, settings());
-    const expectedLegacyInputHash = hashAnalysisInput({
-      canonicalDatasetHash: cfxDs.canonicalDatasetHash,
-      configHash: cfxResult.configHash,
-      versions: cfxResult.versions,
+    expect(cfxResult.configHash).toBe('f13901d593f637cf04b0d20e39de6de1d279b7cd1da424f5c8df964039c00abc');
+    expect(cfxResult.analysisInputHash).toBe('9a83546f3a4ac5a13a2aeec0593c11ea07532d97d769b18669503881c1a56625');
+    expect(cfxResult.resultHash).toBe('e712d590b4113991af6d0b05295a3921d7a4446d5e6fa0c38d7cf0c1dbdf936c');
+
+    const plateauCfxDs: NewareCanonicalDataset = {
+      ...cfxDs,
+      rows: cfxDs.rows.map((row) =>
+        row.analysisStepId === 'post-rest' ? { ...row, voltageV: 2.999 } : row,
+      ),
+    };
+    const plateauCfxResult = analyzeNewareDataset(plateauCfxDs, settings());
+    expect(plateauCfxResult.configHash).toBe('f13901d593f637cf04b0d20e39de6de1d279b7cd1da424f5c8df964039c00abc');
+    expect(plateauCfxResult.analysisInputHash).toBe('9a83546f3a4ac5a13a2aeec0593c11ea07532d97d769b18669503881c1a56625');
+    expect(plateauCfxResult.resultHash).toBe('e312bfd09059216a270c09c3216cec2906eab33120c62b676018e37bce549ebd');
+    const plateauReason = plateauCfxResult.gittResults[0].primaryEndpointQcReasons.find(
+      (reason) => reason.code === 'two_phase_plateau_suspected',
+    );
+    expect(plateauReason?.domain).toBe('data');
+  });
+
+  it('uses step-time pulseDurationS (2s..60s => 60s) for adaptive_early_sqrt_t and includes particleRadiusSource in input hashes', async () => {
+    const { normalizeCyclerTabular } = await import('../adapters/tabular/cyclerTabular');
+    const noT0Csv = [
+      'Step Index,Step Type,Total Time(s),Step Time(s),Voltage(V),Current(mA)',
+      '1,Rest,0,0,3.800,0',
+      '1,Rest,60,60,3.800,0',
+      '2,CC_DChg,62,2,3.750,-0.5',
+      '2,CC_DChg,64,4,3.743,-0.5',
+      '2,CC_DChg,66,6,3.738,-0.5',
+      '2,CC_DChg,69,9,3.732,-0.5',
+      '2,CC_DChg,72,12,3.727,-0.5',
+      '2,CC_DChg,75,15,3.723,-0.5',
+      '2,CC_DChg,120,60,3.700,-0.5',
+      '3,Rest,120,0,3.735,0',
+      '3,Rest,720,600,3.765,0',
+    ].join('\n');
+    const ds = await normalizeCyclerTabular(new TextEncoder().encode(noT0Csv), 'ncm_no_t0_gitt.csv');
+    const baseSpherical = settings({
+      material: createPresetFromProfileId('ncm811'),
+      diffusionGeometryMode: 'spherical_particle',
+      particleRadiusUm: 5,
+      particleRadiusSource: 'preset_example',
+      activeMassOverrideG: 0.002,
+      activeMassSourceId: 'test',
     });
-    expect(cfxResult.analysisInputHash).toBe(expectedLegacyInputHash);
-    const expectedLegacyResultHash = hashScientificResult({
-      schema: 'workbench-result-v1',
-      analysisInputHash: expectedLegacyInputHash,
-      classification: cfxResult.classification,
-      dcrResults: cfxResult.dcrResults,
-      gittResults: cfxResult.gittResults,
-      cfxLiterature1200s: cfxResult.cfxLiterature1200s,
-      activeMassProvenance: cfxResult.activeMassProvenance,
-      socTrajectory: cfxResult.socTrajectory,
+    const presetRun = analyzeNewareDataset(ds, baseSpherical);
+    const adaptive = presetRun.gittResults[0].regressionWindows.find(
+      (w) => w.windowId === 'adaptive_early_sqrt_t',
+    );
+    expect(adaptive?.requestedEndS).toBe(15);
+    expect(adaptive?.actualEndS).toBe(15);
+    expect(adaptive?.pointCount).toBe(6);
+
+    const userRun = analyzeNewareDataset(ds, {
+      ...baseSpherical,
+      particleRadiusSource: 'user_input',
     });
-    expect(cfxResult.resultHash).toBe(expectedLegacyResultHash);
+    expect(userRun.configHash).not.toBe(presetRun.configHash);
+    expect(userRun.analysisInputHash).not.toBe(presetRun.analysisInputHash);
+    expect(userRun.resultHash).not.toBe(presetRun.resultHash);
+
+    // Planar CF1 ignores lingering particleRadiusSource so hashes stay identical
+    const cfxDs = cfxGittDataset();
+    const planarUndefined = analyzeNewareDataset(cfxDs, settings({
+      diffusionGeometryMode: 'planar_equivalent',
+      particleRadiusUm: 5,
+    }));
+    const planarPreset = analyzeNewareDataset(cfxDs, settings({
+      diffusionGeometryMode: 'planar_equivalent',
+      particleRadiusUm: 5,
+      particleRadiusSource: 'preset_example',
+    }));
+    const planarUser = analyzeNewareDataset(cfxDs, settings({
+      diffusionGeometryMode: 'planar_equivalent',
+      particleRadiusUm: 5,
+      particleRadiusSource: 'user_input',
+    }));
+    expect(planarPreset.configHash).toBe(planarUndefined.configHash);
+    expect(planarPreset.analysisInputHash).toBe(planarUndefined.analysisInputHash);
+    expect(planarPreset.resultHash).toBe(planarUndefined.resultHash);
+    expect(planarUser.configHash).toBe(planarUndefined.configHash);
+    expect(planarUser.analysisInputHash).toBe(planarUndefined.analysisInputHash);
+    expect(planarUser.resultHash).toBe(planarUndefined.resultHash);
+
+    // Changing initialLithiationPct on an anode half-cell invalidates configHash and analysisInputHash
+    const anodeBase = settings({
+      material: createPresetFromProfileId('graphite'),
+      cellConfiguration: 'half_cell',
+      activeMassOverrideG: 0.002,
+      activeMassSourceId: 'test',
+      socRequested: true,
+      initialSocPct: null,
+      initialSocSource: 'unknown',
+      initialLithiationPct: 20,
+    });
+    const anode20 = analyzeNewareDataset(ds, anodeBase);
+    const anode80 = analyzeNewareDataset(ds, { ...anodeBase, initialLithiationPct: 80 });
+    expect(anode80.configHash).not.toBe(anode20.configHash);
+    expect(anode80.analysisInputHash).not.toBe(anode20.analysisInputHash);
+    expect(anode80.resultHash).not.toBe(anode20.resultHash);
   });
 });

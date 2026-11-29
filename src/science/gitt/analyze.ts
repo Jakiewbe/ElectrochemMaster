@@ -32,20 +32,32 @@ import { findLoadedPulseT0Point } from './endpoint';
 import {
   boundedStatus,
   GITT_QC_POLICY_V1 as POLICY,
+  isSupportedGittQcPolicyId,
   lowerBoundStatus,
   upperBoundStatus,
 } from './policy';
 import {
+  assessAuxiliarySlopeQuality,
   assessCfx10sQuality,
   assessPrimaryEndpointQuality,
 } from './qcModel';
 import { diagnoseRest } from './rest';
 import { buildRestEndSensitivityAudit } from './restSensitivity';
 
-const SENSITIVITIES = {
+const PLANAR_SENSITIVITIES = {
   mass: 2,
   diameter: -4,
   density: -2,
+  deltaEs: 2,
+  deltaEt: -2,
+  pulseDuration: -1,
+} as const;
+
+const SPHERICAL_SENSITIVITIES = {
+  mass: 0,
+  diameter: 0,
+  density: 0,
+  particleRadius: 2,
   deltaEs: 2,
   deltaEt: -2,
   pulseDuration: -1,
@@ -107,7 +119,40 @@ function modelAssessment(input: GittPulseInputV1): ModelAssessmentV1 & {
       metricKind: 'apparent_chemical_diffusivity',
     };
   }
-  if (input.material.materialFamily === 'layered_insertion') {
+  if (
+    input.material.whModelApplicability !== undefined ||
+    input.material.whInterpretationScope !== undefined
+  ) {
+    const scope =
+      input.material.whInterpretationScope ??
+      (input.material.whModelApplicability === 'supported'
+        ? 'solid_state_chemical_diffusivity'
+        : 'model_dependent_apparent_transport');
+    const applicability =
+      input.material.whModelApplicability ??
+      (scope === 'solid_state_chemical_diffusivity' ? 'supported' : 'limited');
+    return {
+      modelFamily,
+      modelApplicability: applicability,
+      interpretationScope: scope,
+      metricKind:
+        scope === 'comparative_index_only'
+          ? 'wh_comparative_transport_index'
+          : 'apparent_chemical_diffusivity',
+    };
+  }
+  if (input.material.materialFamily === 'dissolution_conversion') {
+    return {
+      modelFamily,
+      modelApplicability: 'limited',
+      interpretationScope: 'comparative_index_only',
+      metricKind: 'wh_comparative_transport_index',
+    };
+  }
+  if (
+    input.material.materialFamily === 'layered_insertion' ||
+    input.material.materialFamily === 'polyanion_solid_solution'
+  ) {
     return {
       modelFamily,
       modelApplicability: 'supported',
@@ -248,13 +293,13 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
       ),
     );
   }
-  if (input.config.qcPolicyId !== POLICY.id) {
+  if (!isSupportedGittQcPolicyId(input.config.qcPolicyId)) {
     findings.push(
       qcFinding(
         'qc_policy_id_mismatch',
         'rejected',
         null,
-        `Requested ${input.config.qcPolicyId}; this implementation is frozen to ${POLICY.id}.`,
+        `Requested ${input.config.qcPolicyId}; supported policies are ${POLICY.id} and ${POLICY.multiChemId}.`,
       ),
     );
   }
@@ -513,9 +558,16 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
       deltaEsV,
     ),
   );
+  const isCfxMaterial = input.material.materialFamily === 'cfx_conversion';
   const cfx10sRegressionWindow = regressionWindows.find(
     (window) => window.windowId === 'cfx_10s',
   );
+  const adaptiveRegressionWindow = regressionWindows.find(
+    (window) => window.windowId === 'adaptive_early_sqrt_t',
+  );
+  const activeAuxSlopeWindow = isCfxMaterial
+    ? cfx10sRegressionWindow
+    : (adaptiveRegressionWindow ?? cfx10sRegressionWindow);
   const legacyRegressionWindow = regressionWindows.find(
     (window) => window.windowId === 'legacy_first_5',
   );
@@ -528,17 +580,17 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     log10DRange: calculateLog10DRange(finitePositiveRegressionValues),
     finitePositiveWindowCount: finitePositiveRegressionValues.length,
   };
-  const cfx10sMetricValueCm2PerS = cfx10sRegressionWindow?.metricValueCm2PerS ?? null;
+  const activeAuxMetricValueCm2PerS = activeAuxSlopeWindow?.metricValueCm2PerS ?? null;
   const legacyMetricValueCm2PerS = legacyRegressionWindow?.metricValueCm2PerS ?? null;
   const windowStabilityDecades =
-    finite(cfx10sMetricValueCm2PerS) && cfx10sMetricValueCm2PerS > 0 &&
+    finite(activeAuxMetricValueCm2PerS) && activeAuxMetricValueCm2PerS > 0 &&
     finite(legacyMetricValueCm2PerS) && legacyMetricValueCm2PerS > 0
-      ? Math.abs(Math.log10(legacyMetricValueCm2PerS) - Math.log10(cfx10sMetricValueCm2PerS))
+      ? Math.abs(Math.log10(legacyMetricValueCm2PerS) - Math.log10(activeAuxMetricValueCm2PerS))
       : null;
   const methodDivergenceDecades =
-    finite(cfx10sMetricValueCm2PerS) && cfx10sMetricValueCm2PerS > 0 &&
+    finite(activeAuxMetricValueCm2PerS) && activeAuxMetricValueCm2PerS > 0 &&
     finite(diagnosticCandidateMetricValueCm2PerS) && diagnosticCandidateMetricValueCm2PerS > 0
-      ? Math.log10(cfx10sMetricValueCm2PerS) - Math.log10(diagnosticCandidateMetricValueCm2PerS)
+      ? Math.log10(activeAuxMetricValueCm2PerS) - Math.log10(diagnosticCandidateMetricValueCm2PerS)
       : null;
   const absMethodDivergenceDecades = finite(methodDivergenceDecades)
     ? Math.abs(methodDivergenceDecades)
@@ -730,20 +782,55 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     );
   }
 
+  const pulseFoThresholds = isSphericalMode
+    ? POLICY.sphericalDimensionlessPulseTime
+    : POLICY.dimensionlessPulseTime;
+  const fitFoThresholds = isSphericalMode
+    ? POLICY.sphericalDimensionlessFitTime
+    : POLICY.dimensionlessFitTime;
   addUpperBoundFinding(
     findings,
     'dimensionless_pulse_time',
     dimensionlessPulseTime,
-    POLICY.dimensionlessPulseTime.validMaximum,
-    POLICY.dimensionlessPulseTime.reviewMaximum,
+    pulseFoThresholds.validMaximum,
+    pulseFoThresholds.reviewMaximum,
   );
   addUpperBoundFinding(
     findings,
     'dimensionless_fit_time',
     dimensionlessFitTime,
-    POLICY.dimensionlessFitTime.validMaximum,
-    POLICY.dimensionlessFitTime.reviewMaximum,
+    fitFoThresholds.validMaximum,
+    fitFoThresholds.reviewMaximum,
   );
+  const sphericalFoBoundaryExceeded =
+    isSphericalMode &&
+    finite(dimensionlessPulseTime) &&
+    dimensionlessPulseTime > POLICY.sphericalDimensionlessPulseTime.reviewMaximum;
+  if (sphericalFoBoundaryExceeded) {
+    findings.push(
+      qcFinding(
+        'spherical_short_time_fo_exceeded',
+        'review',
+        dimensionlessPulseTime,
+        '球形颗粒自洽傅里叶数 Fo = Dτ/Rₚ² 超过短时半无限近似边界（0.05），经典 WH 球形公式会显著低估真实扩散系数；主图保留预警，中位数汇总默认剔除。',
+        {
+          domain: 'endpoint_model',
+          threshold: POLICY.sphericalDimensionlessPulseTime.reviewMaximum,
+        },
+      ),
+    );
+  }
+  if (isSphericalMode) {
+    findings.push(
+      qcFinding(
+        'spherical_particle_radius_uncertainty_unquantified',
+        'review',
+        geometry.particleRadiusUm,
+        '球形颗粒模式下粒径来源不确定度尚未量化；多晶样品一次晶粒与二次团聚体尺度差异会按 Rₚ² 放大。',
+        { domain: 'material_input' },
+      ),
+    );
+  }
   const fitEndFraction =
     finite(fitEndTimeS) && finite(pulseDurationS) && pulseDurationS > 0
       ? fitEndTimeS / pulseDurationS
@@ -927,6 +1014,15 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     windowStabilityDecades,
     absMethodDivergenceDecades,
   );
+  const auxiliarySlopeQuality = isCfxMaterial
+    ? cfx10sQuality
+    : assessAuxiliarySlopeQuality(
+        activeAuxSlopeWindow ?? null,
+        [],
+        windowStabilityDecades,
+        absMethodDivergenceDecades,
+        { isCfx: false },
+      );
   const metricValueCm2PerS = calculationState === 'computed'
     ? diagnosticCandidateMetricValueCm2PerS
     : null;
@@ -1014,7 +1110,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     metricStandardUncertainty,
     metricExpandedUncertaintyK2,
     uncertaintyScope: 'measurement_and_input_only_model_discrepancy_excluded',
-    sensitivities: SENSITIVITIES,
+    sensitivities: isSphericalMode ? SPHERICAL_SENSITIVITIES : PLANAR_SENSITIVITIES,
     preRestDiagnostics: preRest.diagnostics,
     postRestDiagnostics: postRest.diagnostics,
     fitDiagnostics: fitSelection.diagnostics,
@@ -1023,11 +1119,26 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     primaryEndpointQcReasons: endpointQuality.reasons,
     cfx10SlopeQcStatus: cfx10sQuality.status,
     cfx10SlopeQcReasons: cfx10sQuality.reasons,
+    ...(!isCfxMaterial
+      ? {
+          activeAuxiliarySlopeWindowId: activeAuxSlopeWindow?.windowId ?? null,
+          auxiliarySlopeQcStatus: auxiliarySlopeQuality.status,
+          auxiliarySlopeQcReasons: auxiliarySlopeQuality.reasons,
+        }
+      : {}),
     primaryComparisonEligibility: endpointQuality.eligibility,
     characteristicDiffusionLengthCm: lengthCm,
     diffusionGeometryMode,
     coatedSides: geometry.coatedSides,
     particleRadiusUm: geometry.particleRadiusUm,
+    ...(isSphericalMode
+      ? {
+          sphericalFoBoundaryExceeded,
+          ...(input.config.particleRadiusSource !== undefined
+            ? { particleRadiusSource: input.config.particleRadiusSource }
+            : {}),
+        }
+      : {}),
     twoPhasePlateauSuspected,
     irDropV,
     polarizationOverpotentialV,

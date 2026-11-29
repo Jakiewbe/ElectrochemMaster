@@ -11,9 +11,12 @@ import {
 import {
   createPresetFromProfileId,
   formatDiffusivitySymbol,
+  formatDiffusivitySymbolForMaterial,
   getMaterialProfileById,
+  getMaterialProfileByPresetId,
   inferMaterialProfileFromText,
   listBuiltinMaterialProfiles,
+  resolveMaterialProfile,
   resolveMobileIon,
   suggestMaterialProfilesFromTextHints,
 } from './materialPresets';
@@ -152,7 +155,7 @@ describe('multi-chemistry material presets and double-sided geometry', () => {
     expect(resolveMobileIon(CF1_MATERIAL_PRESET_V1)).toBe('Li+');
   });
 
-  it('registers all 23 built-in material profiles across 6 Chinese groups', () => {
+  it('registers all 24 built-in material profiles across 6 Chinese groups with literature-aligned constants', () => {
     const profiles = listBuiltinMaterialProfiles();
     const groups = new Set(profiles.map((profile) => profile.group));
     expect(groups).toEqual(
@@ -165,12 +168,48 @@ describe('multi-chemistry material presets and double-sided geometry', () => {
         '自定义',
       ]),
     );
-    expect(profiles).toHaveLength(23);
+    expect(profiles).toHaveLength(24);
     expect(getMaterialProfileById('ncm811')?.preset.molarMassGPerMol).toBe(97.28);
+    expect(getMaterialProfileById('ncm523')?.preset.molarMassGPerMol).toBe(96.55);
+    expect(getMaterialProfileById('lmo')?.preset.materialFamily).toBe('spinel_insertion');
+    expect(getMaterialProfileById('lmo')?.preset.whModelApplicability).toBe('limited');
+    expect(getMaterialProfileById('li_rich_mn')?.preset.whModelApplicability).toBe('limited');
+    expect(getMaterialProfileById('na_layered_o3')?.preset.molarMassGPerMol).toBe(111.48);
+    expect(getMaterialProfileById('na_layered_o3')?.preset.whModelApplicability).toBe('limited');
+    expect(getMaterialProfileById('na_nfpp')?.preset).toMatchObject({
+      molarMassGPerMol: 623.38,
+      densityGPerCm3: 3.29,
+      theoreticalSpecificCapacityMahPerG: 129,
+      materialFamily: 'polyanion_solid_solution',
+      whModelApplicability: 'supported',
+    });
+    expect(getMaterialProfileById('na_nfpp')?.preset.twoPhaseDominant).toBeUndefined();
+    expect(getMaterialProfileById('na_prussian_white')?.preset).toMatchObject({
+      molarMassGPerMol: 313.78,
+      theoreticalSpecificCapacityMahPerG: 170.8,
+      twoPhaseDominant: true,
+    });
+    expect(getMaterialProfileById('li_s_cathode')?.preset).toMatchObject({
+      materialFamily: 'dissolution_conversion',
+      whModelApplicability: 'limited',
+      whInterpretationScope: 'comparative_index_only',
+    });
     expect(getMaterialProfileById('lfp')?.preset.twoPhaseDominant).toBe(true);
     expect(getMaterialProfileById('hard_carbon')?.preset.mobileIon).toBe('Na+');
     expect(getMaterialProfileById('zn_cathode')?.preset.mobileIon).toBe('Zn2+');
+    expect(getMaterialProfileById('zn_v2o5')?.preset).toMatchObject({
+      molarMassGPerMol: 181.88,
+      densityGPerCm3: 3.36,
+      theoreticalSpecificCapacityMahPerG: 294.7,
+      mobileIon: 'Zn2+',
+    });
     expect(getMaterialProfileById('nonexistent')).toBeNull();
+    // Every built-in presetId resolves cleanly via getMaterialProfileByPresetId / resolveMaterialProfile
+    for (const profile of profiles) {
+      expect(getMaterialProfileByPresetId(profile.preset.materialPresetId)?.profileId).toBe(profile.profileId);
+      expect(resolveMaterialProfile(profile.preset.materialPresetId)?.profileId).toBe(profile.profileId);
+      expect(resolveMaterialProfile(profile.profileId)?.profileId).toBe(profile.profileId);
+    }
   });
 
   it('recomputes derived molar volume when overrides alter molar mass or density', () => {
@@ -204,14 +243,25 @@ describe('multi-chemistry material presets and double-sided geometry', () => {
     expect(inferMaterialProfileFromText('硬碳钠电.ndax')).toBe('hard_carbon');
     expect(inferMaterialProfileFromText('NVP_cathode.ndax')).toBe('na_nvp');
     expect(inferMaterialProfileFromText('NFPP_pulse.ndax')).toBe('na_nfpp');
+    // Aqueous Zn disambiguation: explicit cathode chemistry auto-matches; generic Zn terms suggest both
     expect(inferMaterialProfileFromText('Zn-MnO2-aqueous.ndax')).toBe('zn_cathode');
-    expect(inferMaterialProfileFromText('水系锌电池正极.ndax')).toBe('zn_cathode');
+    expect(inferMaterialProfileFromText('Zn-V2O5-GITT.ndax')).toBe('zn_v2o5');
+    expect(inferMaterialProfileFromText('五氧化二钒_GITT.ndax')).toBe('zn_v2o5');
+    expect(inferMaterialProfileFromText('aqueous-zn-GITT.ndax')).toBeNull();
+    expect(suggestMaterialProfilesFromTextHints('aqueous-zn-GITT.ndax').map((s) => s.profileId)).toEqual(['zn_cathode', 'zn_v2o5']);
+    expect(inferMaterialProfileFromText('水系锌电池正极.ndax')).toBeNull();
+    expect(suggestMaterialProfilesFromTextHints('水系锌电池正极.ndax').map((s) => s.profileId)).toEqual(['zn_cathode', 'zn_v2o5']);
+    expect(inferMaterialProfileFromText('zn_cathode_GITT.ndax')).toBeNull();
+    expect(suggestMaterialProfilesFromTextHints('zn_cathode_GITT.ndax').map((s) => s.profileId)).toEqual(['zn_cathode', 'zn_v2o5']);
+    expect(inferMaterialProfileFromText('水系锌电_二氧化锰_GITT.ndax')).toBe('zn_cathode');
+    expect(inferMaterialProfileFromText('普鲁士蓝_GITT.ndax')).toBeNull();
+    expect(suggestMaterialProfilesFromTextHints('普鲁士蓝_GITT.ndax').map((s) => s.profileId)).toEqual(['na_prussian_white']);
     expect(inferMaterialProfileFromText('NCM811_vs_LFP.ndax')).toBeNull();
     expect(suggestMaterialProfilesFromTextHints('NCM811_vs_LFP.ndax').map((s) => s.profileId)).toEqual(['lfp', 'ncm811']);
     expect(inferMaterialProfileFromText('sample-B-1.00mg.ndax')).toBeNull();
   });
 
-  it('formats ion-specific diffusivity symbols for plain, UI, and Origin outputs', () => {
+  it('formats ion-specific and co-intercalation-guarded diffusivity symbols for plain, UI, and Origin outputs', () => {
     expect(formatDiffusivitySymbol('Li+', 'plain')).toBe('D_Li');
     expect(formatDiffusivitySymbol('Li+', 'ui')).toBe('D_Li⁺');
     expect(formatDiffusivitySymbol('Li+', 'origin')).toBe('\\i(D)\\-(Li\\+(+))');
@@ -223,6 +273,10 @@ describe('multi-chemistry material presets and double-sided geometry', () => {
     expect(formatDiffusivitySymbol('Zn2+', 'origin')).toBe('\\i(D)\\-(Zn\\+(2+))');
     expect(formatDiffusivitySymbol('app', 'ui')).toBe('D_app');
     expect(formatDiffusivitySymbol('app', 'origin')).toBe('\\i(D)\\-(app)');
+    expect(formatDiffusivitySymbolForMaterial(createPresetFromProfileId('zn_cathode'), 'plain')).toBe('D_app');
+    expect(formatDiffusivitySymbolForMaterial(createPresetFromProfileId('zn_cathode'), 'ui')).toBe('D_app (Zn²⁺/H⁺)');
+    expect(formatDiffusivitySymbolForMaterial(createPresetFromProfileId('li_s_cathode'), 'ui')).toBe('D_app');
+    expect(formatDiffusivitySymbolForMaterial(createPresetFromProfileId('na_nfpp'), 'ui')).toBe('D_Na⁺');
   });
 
   it('halves equivalent thickness for double-sided coating while preserving singleFaceAreaCm2', () => {

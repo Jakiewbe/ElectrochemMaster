@@ -111,6 +111,7 @@ export type GittPlotExportBundleV1 = {
     inAutomaticFitWindow: boolean;
     usedByLegacyFirst5: boolean;
     usedByCfx10s: boolean;
+    usedByAdaptiveEarly?: boolean;
     usedByCfx4To25: boolean;
     usedByCfx1To64: boolean;
     usedByManual: boolean;
@@ -377,7 +378,8 @@ export function formatTauFitEquation(slopeVPerSqrtS: number, interceptV: number)
  */
 export function selectShortTimeDiffusionPlotFit(
   pulseTimeline: readonly TimedPulsePoint[],
-  result: Pick<GittResultV1, 'regressionWindows'> & Partial<Pick<GittResultV1, 'fitDiagnostics'>>,
+  result: Pick<GittResultV1, 'regressionWindows'> &
+    Partial<Pick<GittResultV1, 'fitDiagnostics' | 'activeAuxiliarySlopeWindowId'>>,
 ): ShortTimeDiffusionPlotFitV1 {
   const emptyFit = (): ShortTimeDiffusionPlotFitV1 => ({
     fittedRowIds: new Set(),
@@ -440,6 +442,59 @@ export function selectShortTimeDiffusionPlotFit(
       slopeVPerSqrtS: slope,
       interceptV: intercept,
       rSquared: manualWindow.rSquared,
+      startTimeS,
+      endTimeS,
+      windowLabel: finite(startTimeS) && finite(endTimeS) ? formatFitWindowLabel(startTimeS, endTimeS) : null,
+      fitLine: startSqrtTime !== null && endSqrtTime !== null
+        ? {
+          startSqrtTime,
+          endSqrtTime,
+          startVoltageV: intercept + slope * startSqrtTime,
+          endVoltageV: intercept + slope * endSqrtTime,
+        }
+        : null,
+    };
+  }
+
+  if (result.activeAuxiliarySlopeWindowId) {
+    const activeWindow =
+      regressionWindows.find((window) => window.windowId === result.activeAuxiliarySlopeWindowId) ?? null;
+    if (
+      activeWindow === null ||
+      activeWindow.status === 'infeasible' ||
+      activeWindow.pointCount < 2 ||
+      !finite(activeWindow.slopeVPerSqrtS) ||
+      !finite(activeWindow.interceptV) ||
+      !finite(activeWindow.rSquared)
+    ) {
+      return emptyFit();
+    }
+    const startBound = finite(activeWindow.actualStartS)
+      ? activeWindow.actualStartS
+      : activeWindow.requestedStartS;
+    const endBound = finite(activeWindow.actualEndS)
+      ? activeWindow.actualEndS
+      : activeWindow.requestedEndS;
+    const activePoints = finite(startBound) && finite(endBound)
+      ? orderedPositive.filter((point) => point.timeS >= startBound - 1e-9 && point.timeS <= endBound + 1e-9)
+      : [];
+    const fittedRowIds = new Set(activePoints.flatMap((point) => point.contributingRowIds));
+    const startTimeS = activePoints.length >= 2
+      ? activePoints[0].timeS
+      : (finite(activeWindow.actualStartS) ? activeWindow.actualStartS : null);
+    const endTimeS = activePoints.length >= 2
+      ? activePoints[activePoints.length - 1].timeS
+      : (finite(activeWindow.actualEndS) ? activeWindow.actualEndS : null);
+    const slope = activeWindow.slopeVPerSqrtS;
+    const intercept = activeWindow.interceptV;
+    const startSqrtTime = finite(startTimeS) ? Math.sqrt(Math.max(0, startTimeS)) : null;
+    const endSqrtTime = finite(endTimeS) ? Math.sqrt(Math.max(0, endTimeS)) : null;
+    return {
+      fittedRowIds,
+      isManual: false,
+      slopeVPerSqrtS: slope,
+      interceptV: intercept,
+      rSquared: activeWindow.rSquared,
       startTimeS,
       endTimeS,
       windowLabel: finite(startTimeS) && finite(endTimeS) ? formatFitWindowLabel(startTimeS, endTimeS) : null,
@@ -637,7 +692,7 @@ export function buildGittPlotExportBundleV1(
           point.timeS >= startBound - 1e-9 && point.timeS <= endBound + 1e-9;
       }
       return finite(window.requestedStartS) && finite(window.requestedEndS) &&
-        point.timeS >= window.requestedStartS && point.timeS <= window.requestedEndS;
+        point.timeS >= window.requestedStartS - 1e-9 && point.timeS <= window.requestedEndS + 1e-9;
     };
     if (model !== null) {
       for (const point of model.timeline) {
@@ -650,6 +705,9 @@ export function buildGittPlotExportBundleV1(
         });
       }
       for (const point of model.sqrtTimePoints) {
+        const hasAdaptiveEarly = regressionWindows.some(
+          (candidate) => candidate.windowId === 'adaptive_early_sqrt_t',
+        );
         sqrtFitRows.push({
           pulseId: result.pulseId,
           pulseOrder,
@@ -659,6 +717,12 @@ export function buildGittPlotExportBundleV1(
           inAutomaticFitWindow: point.id.split('|').some((rowId) => plotFit.fittedRowIds.has(rowId)),
           usedByLegacyFirst5: usedByWindow(point, 'legacy_first_5'),
           usedByCfx10s: usedByWindow(point, 'cfx_10s'),
+          ...(hasAdaptiveEarly
+            ? {
+                usedByAdaptiveEarly:
+                  point.timeS > 0 && usedByWindow(point, 'adaptive_early_sqrt_t'),
+              }
+            : {}),
           usedByCfx4To25: usedByWindow(point, 'cfx_4_25s'),
           usedByCfx1To64: usedByWindow(point, 'cfx_1_64s'),
           usedByManual: usedByWindow(point, 'manual'),
