@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { CanonicalRowV1 } from '../science/contracts';
 import { createCf1MaterialPreset } from '../science/material';
 import { createPresetFromProfileId } from '../science/materialPresets';
-import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import {
   analyzeNewareDataset,
   buildGittRegressionWindowSpecs,

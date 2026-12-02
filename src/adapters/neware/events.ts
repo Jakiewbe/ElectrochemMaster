@@ -1,11 +1,11 @@
 import type { CanonicalRowV1, DcrEventInputV1, GittPulseInputV1, MaterialPresetV1 } from '../../science/contracts';
 import { DCR_QC_POLICY_V1 } from '../../science/dcr/policy';
 import { resolveEffectiveGittQcPolicyId } from '../../science/gitt/policy';
+import type { NewareCanonicalDataset } from '../contracts';
 import {
   deriveAdapterMeasurementResolution,
   resolveStepScopedLandCexCurrentEvidence,
-  type NewareCanonicalDataset,
-} from './normalize';
+} from '../resolution';
 import {
   assessNewareIndependentQualification,
   type NewareIndependentQualification,

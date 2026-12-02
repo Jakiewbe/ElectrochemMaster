@@ -1,5 +1,5 @@
 import { createProjectArchive, openProjectFile } from '../app/projectArchive';
-import type { ProjectWorkerRequest, ProjectWorkerResponse } from '../app/projectWorker';
+import type { ProjectWorkerRequest, ProjectWorkerResponse } from '../app/projectWorkerProtocol';
 
 const scope = self as unknown as { postMessage: (response: ProjectWorkerResponse) => void };
 self.onmessage = async (event: MessageEvent<ProjectWorkerRequest>) => {

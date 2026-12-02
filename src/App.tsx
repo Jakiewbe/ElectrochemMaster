@@ -82,12 +82,12 @@ import type {
   PulseProjectHandoff,
 } from './workspaces/PulseWorkbench';
 
+import type { MainModule, NotifyOptions } from './app/workbenchTypes';
+
 const EisWorkbench = lazy(() => import('./workspaces/EisWorkbench'));
 const PulseWorkbench = lazy(() => import('./workspaces/PulseWorkbench'));
 const CcWorkbench = lazy(() => import('./workspaces/CcWorkbench'));
 const CrossModalWorkbench = lazy(() => import('./workspaces/CrossModalWorkbench'));
-
-type MainModule = 'eis' | 'pulse' | 'cc' | 'cross';
 
 const LAST_MODULE_STORAGE_KEY = 'ecm.lastModule';
 const RAIL_COLLAPSED_STORAGE_KEY = 'ecm.railCollapsed.v1';
@@ -111,12 +111,6 @@ function loadSavedRailCollapsed(): boolean {
   } catch {
     return false;
   }
-}
-
-export interface NotifyOptions {
-  actionLabel?: string;
-  onAction?: () => void;
-  durationMs?: number;
 }
 
 interface ToastNotice {

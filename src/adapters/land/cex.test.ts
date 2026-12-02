@@ -544,7 +544,7 @@ describe('LAND CEX adapter', () => {
     expect(legacyEvents[0].config.transitionLatencyKnown).toBe(false);
 
     // Conservative lattice inference on 1 mA-encoded -5 uA pulse step yields 1 mA range -> 161 LSB (review), NOT 16.1 LSB (rejected)
-    const { resolveStepScopedLandCexCurrentEvidence } = await import('../neware/normalize');
+    const { resolveStepScopedLandCexCurrentEvidence } = await import('../resolution');
     const inferredEvidence = resolveStepScopedLandCexCurrentEvidence(legacySavedDataset, ['land-step-1']);
     expect(inferredEvidence?.basisValue).toBe(32_256_000);
   });
@@ -583,7 +583,7 @@ describe('LAND CEX adapter', () => {
       rows: freshDataset.rows.map((r) => ({ ...r, stepElapsedTimeTicks: r.stepElapsedTimeTicks ?? 0n })),
     };
 
-    const { resolveStepScopedLandCexCurrentEvidence } = await import('../neware/normalize');
+    const { resolveStepScopedLandCexCurrentEvidence } = await import('../resolution');
     const inferredEvidence = resolveStepScopedLandCexCurrentEvidence(legacySavedDataset, [
       'land-step-1',
       'land-step-2',

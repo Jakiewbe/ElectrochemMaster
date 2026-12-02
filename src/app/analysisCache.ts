@@ -1,4 +1,4 @@
-import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import type { AppBuildMetadata, NewareAnalysisBundle, WorkbenchSettings } from './analyze';
 import { createNewareAnalysisIdentity } from './analyze';
 

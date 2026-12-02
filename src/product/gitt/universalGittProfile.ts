@@ -1,5 +1,5 @@
 import type { NewareProgramStep } from '../../adapters/neware/ndax';
-import type { NewareCanonicalDataset } from '../../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../../adapters/contracts';
 import type {
   CanonicalRowV1,
   DiffusionGeometryModeV1,

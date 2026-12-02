@@ -1,13 +1,16 @@
-import type { DcrProtocolKindV1 } from '../../adapters/neware/events';
-import type { NewareAnalysisBundle } from '../../app/analyze';
-import type { WorkbenchDatasetV1 } from '../../app/project';
+import type { NewareCanonicalDataset } from '../../adapters/contracts';
 import type {
+  DcrProtocolKindV1,
+  NewareProfileClassification,
+} from '../../adapters/neware/events';
+import type {
+  AnalysisVersionsV1,
   CalculationState,
   CanonicalRowV1,
   DcrMetricResultV1,
   QcStatus,
 } from '../../science/contracts';
-import { computeSocTrajectory } from '../../science/soc';
+import { computeSocTrajectory, type SocTrajectoryResultV1 } from '../../science/soc';
 
 /**
  * Product-layer projection for batch DCR/HPPC review. It deliberately does not
@@ -116,28 +119,27 @@ type DcrBatchPointSpecV1 =
 export type DcrBatchPointStateV1 = 'usable' | 'review' | 'missing';
 export type DcrBatchInsightToneV1 = 'information' | 'caution';
 
-export type DcrBatchDatasetSourceV1 = Pick<
-  WorkbenchDatasetV1,
-  'id' | 'fileName' | 'fileSize' | 'importedAtIso'
-> & {
+export type DcrBatchDatasetSourceV1 = {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  importedAtIso: string;
   canonical: Pick<
-    WorkbenchDatasetV1['canonical'],
+    NewareCanonicalDataset,
     'sourceFileHash' | 'canonicalDatasetHash' | 'normalizationReceiptHash' | 'metadata'
   > & {
     rows?: readonly CanonicalRowV1[];
   };
 };
 
-export type DcrBatchAnalysisSourceV1 = Pick<
-  NewareAnalysisBundle,
-  | 'classification'
-  | 'dcrResults'
-  | 'configHash'
-  | 'analysisInputHash'
-  | 'resultHash'
-  | 'versions'
-> & {
-  socTrajectory?: NewareAnalysisBundle['socTrajectory'];
+export type DcrBatchAnalysisSourceV1 = {
+  classification: NewareProfileClassification;
+  dcrResults: DcrMetricResultV1[];
+  configHash: string;
+  analysisInputHash: string;
+  resultHash: string;
+  versions: AnalysisVersionsV1;
+  socTrajectory?: SocTrajectoryResultV1 | null;
 };
 
 /** A structural subset of the existing dataset + analysis pair. */

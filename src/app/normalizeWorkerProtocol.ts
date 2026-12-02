@@ -1,4 +1,4 @@
-import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 
 export type NormalizeWorkerRequest = {
   requestId: string;

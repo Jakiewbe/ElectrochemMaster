@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildNewareGittPulses } from '../../adapters/neware/events';
-import type { NewareCanonicalDataset } from '../../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../../adapters/contracts';
 import type { CanonicalRowV1, CanonicalStepType } from '../../science/contracts';
 import { analyzeGittPulse } from '../../science/gitt';
 import { createRowId, hashCanonicalDataset } from '../../science/hash';

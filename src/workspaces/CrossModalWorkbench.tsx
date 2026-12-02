@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { Download, GitCompareArrows, RotateCcw, Sparkles } from 'lucide-react';
-import type { NotifyOptions } from '../App';
+import type { NotifyOptions } from '../app/workbenchTypes';
 import { SlidingIndicator, useSlidingIndicator } from '../components/ui/motionPrimitives';
 import type { XlsxCellValue, XlsxSheet } from '../app/xlsx';
 import { fitArrheniusActivationEnergy, type ArrheniusForm } from '../eis/arrhenius';

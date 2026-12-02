@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import { createCf1MaterialPreset } from '../science/material';
 import { createAnalysisCache, createAnalysisCacheKey } from './analysisCache';
 import {

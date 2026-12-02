@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NewareCanonicalDataset } from '../../adapters/neware/normalize';
-import { buildDatasetRecipePlan, createDefaultWorkbenchRecipe, type WorkbenchRecipeV1 } from '../../app/recipe';
-import { suggestMaterialProfilesFromElectrochemistry } from '../../science/materialPresets';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
+import { buildDatasetRecipePlan, createDefaultWorkbenchRecipe, type WorkbenchRecipeV1 } from './recipe';
+import { suggestMaterialProfilesFromElectrochemistry } from '../science/materialPresets';
 import {
   applyCellConfigurationAdaptation,
   detectProjectMaterialScope,

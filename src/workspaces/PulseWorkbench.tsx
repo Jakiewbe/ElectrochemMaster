@@ -21,7 +21,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { NotifyOptions } from '../App';
+import type { NotifyOptions } from '../app/workbenchTypes';
 import {
   SlidingIndicator,
   usePresence,
@@ -48,20 +48,22 @@ import {
   reconcileRecipeAfterFileImport,
   resolveGeometryFieldsForMaterialSwitch,
   resolveGeometryForMaterialSwitch,
-  type MinimalRecipeAutoResolvedV1,
-  type RecipeCellConfigurationV1,
-  type RecipeGeometryInputModeV1,
-  type RecipeGeometryInputV1,
-  type RecipeMaterialPhysicalParametersV1,
-  type RecipeMaterialProfileIdV1,
-  type RecipeProtocolOverrideV1,
+} from '../app/materialAdaptation';
+import type {
+  MinimalRecipeAutoResolvedV1,
+  RecipeCellConfigurationV1,
+  RecipeGeometryInputModeV1,
+  RecipeGeometryInputV1,
+  RecipeMaterialPhysicalParametersV1,
+  RecipeMaterialProfileIdV1,
+  RecipeProtocolOverrideV1,
 } from '../product/recipe';
 import { classifyNewareProfile } from '../adapters/neware/events';
 import {
   getMultiChemistryDemoScenario,
   listMultiChemistryDemoScenarios,
   type MultiChemistryDemoIdV1,
-} from '../product/demo/multiChemistryDemos';
+} from '../app/demo/multiChemistryDemos';
 import type {
   DiffusionGeometryModeV1,
   ElectrodeRoleV1,

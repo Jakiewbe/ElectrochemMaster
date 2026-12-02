@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CanonicalRowV1 } from '../../science/contracts';
-import type { NewareCanonicalDataset } from './normalize';
+import type { NewareCanonicalDataset } from '../contracts';
 import { buildNewareDcrEvents, classifyNewareProfile } from './events';
 import { analyzeDcrEventV1 } from '../../science/dcr/analyze';
 

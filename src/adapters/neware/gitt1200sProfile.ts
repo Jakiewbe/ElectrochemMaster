@@ -1,6 +1,6 @@
 import type { CanonicalRowV1, GittResultV1 } from '../../science/contracts';
 import type { NewareProgramStep } from './ndax';
-import type { NewareCanonicalDataset } from './normalize';
+import type { NewareCanonicalDataset } from '../contracts';
 
 /**
  * Evidence-backed program profile observed in standard CFx Neware files:

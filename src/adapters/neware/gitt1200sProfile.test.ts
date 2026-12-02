@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CanonicalRowV1, GittResultV1 } from '../../science/contracts';
-import type { NewareCanonicalDataset } from './normalize';
+import type { NewareCanonicalDataset } from '../contracts';
 import { buildNewareCfxGitt1200sProfile } from './gitt1200sProfile';
 
 const sourceFileHash = 'source-hash';

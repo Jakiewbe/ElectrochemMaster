@@ -1,7 +1,7 @@
 import type { NewareProgramStep } from '../../adapters/neware/ndax';
-import type { NewareCanonicalDataset } from '../../adapters/neware/normalize';
-import type { WorkbenchDatasetV1 } from '../../app/project';
-import { createDefaultWorkbenchRecipe, type WorkbenchRecipeV1 } from '../../app/recipe';
+import type { NewareCanonicalDataset } from '../../adapters/contracts';
+import type { WorkbenchDatasetV1 } from '../project';
+import { createDefaultWorkbenchRecipe, type WorkbenchRecipeV1 } from '../recipe';
 import type { CanonicalRowV1, CanonicalStepType, MobileIonSpeciesV1 } from '../../science/contracts';
 import { createRowId, hashCanonicalDataset, sha256Hex } from '../../science/hash';
 import type { BuiltinMaterialProfileIdV1 } from '../../science/materialPresets';

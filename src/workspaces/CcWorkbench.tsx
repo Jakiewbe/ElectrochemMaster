@@ -8,7 +8,7 @@ import {
   PanelLeftOpen,
   Trash2,
 } from 'lucide-react';
-import type { NotifyOptions } from '../App';
+import type { NotifyOptions } from '../app/workbenchTypes';
 import {
   ConfirmActionButton,
   SlidingIndicator,

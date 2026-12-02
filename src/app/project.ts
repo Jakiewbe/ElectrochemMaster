@@ -1,4 +1,4 @@
-import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import type {
   CanonicalRowV1,
   MaterialFamilyV1,

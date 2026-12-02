@@ -14,7 +14,7 @@ import {
   listBuiltinMaterialProfiles,
   resolveMobileIon,
 } from '../../science/materialPresets';
-import type { NewareCanonicalDataset } from '../../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../../adapters/contracts';
 
 /**
  * The product-level recipe intentionally has a much smaller surface than the

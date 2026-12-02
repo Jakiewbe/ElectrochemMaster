@@ -12,7 +12,7 @@
 | Batch | Scope | Status | Commit | Notes |
 |---|---|---|---|---|
 | B0 | Governance docs (`AGENTS.md`, `docs/ARCHITECTURE.md`, ADRs, progress, pending decisions) + delete dead `src/utils/{dcrSolver,gittSolver}.js` & orphan `src/science/index.ts` + harden `tsconfig.json` (`allowJs: false`) + fix `vitest.config.ts` Windows root casing | Done | B0 commit | 57/57 Vitest files pass (incl. lowercase drive cwd); `tsc --noEmit` & `vite build` clean |
-| B1 | Eliminate all 4 circular dependencies (`workspaces ↔ App`, `workers ↔ app`, `adapters/land ↔ adapters/neware`, `product/recipe ↔ app/recipe`) | Pending | — | — |
+| B1 | Eliminate all 4 circular dependencies (`workspaces ↔ App`, `workers ↔ app`, `adapters/land ↔ adapters/neware`, `product/recipe ↔ app/recipe`) | Done | B1 commit | 0 SCC cycles, 0 orphan prod files, 0 `product → app` edges, 0 `workspaces → App` edges; 57/57 Vitest pass |
 | B2 | Add automated architecture guard suite (`tests/architecture/architecture.guard.test.ts`), shared file-classification golden (`tests/fixtures/file-classification-golden.json`), IPC manifest parity, version sync, and line-budget ratchet | Pending | — | — |
 | B3 | Create canonical `src/platform/` layer (Tauri runtime, native file IO/save, preferences storage, file classifier, Origin types/IPC), split `src/eis/bridge.ts` (`fallbackParsers.ts`), break `app ↔ eis` coupling | Pending | — | — |
 | B4 | Deduplicate canonical helpers across `science/`, `adapters/`, `product/gitt/`, `app/*PlotExport.ts`, and shared UI formatters | Pending | — | — |

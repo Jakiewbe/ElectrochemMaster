@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import { createCf1MaterialPreset } from '../science/material';
 import type { WorkbenchSettings } from './analyze';
 import type { WorkbenchDatasetV1 } from './project';

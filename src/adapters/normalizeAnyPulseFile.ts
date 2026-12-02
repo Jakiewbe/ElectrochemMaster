@@ -1,7 +1,8 @@
 import { Uint8ArrayReader, ZipReader } from '@zip.js/zip.js';
 import { isBiologicMptBytes, normalizeBiologicMpt } from './biologic/mpt';
 import { normalizeLandCex } from './land/cex';
-import { normalizeNewareNdax, type NewareCanonicalDataset } from './neware/normalize';
+import type { NewareCanonicalDataset } from './contracts';
+import { normalizeNewareNdax } from './neware/normalize';
 import { isZipBytes, normalizeCyclerTabular } from './tabular/cyclerTabular';
 
 const LAND_CEX_MAGIC = [0x10, 0x11, 0x09, 0x88] as const;

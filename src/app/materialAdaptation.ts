@@ -1,20 +1,20 @@
-import { classifyNewareProfile, type NewareProfileClassification } from '../../adapters/neware/events';
-import type { NewareCanonicalDataset } from '../../adapters/neware/normalize';
+import { classifyNewareProfile, type NewareProfileClassification } from '../adapters/neware/events';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import {
   resolveEffectiveDatasetGeometry,
   type DatasetRecipePlanV1,
   type WorkbenchRecipeV1,
-} from '../../app/recipe';
+} from './recipe';
 import type {
   RecipeCellConfigurationV1,
   RecipeGeometryInputV1,
   RecipeMaterialProfileIdV1,
-} from './minimalExperimentRecipe';
+} from '../product/recipe/minimalExperimentRecipe';
 import {
   getMaterialProfileById,
   inferMaterialProfileFromText,
   type BuiltinMaterialProfileIdV1,
-} from '../../science/materialPresets';
+} from '../science/materialPresets';
 
 export type GeometrySwitchOptionsV1 = {
   hasActiveMass: boolean;

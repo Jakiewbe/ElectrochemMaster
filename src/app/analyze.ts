@@ -46,11 +46,11 @@ import {
   NEWARE_CFX_GITT_1200S_PROGRAM_PROFILE_V1,
   type NewareGitt1200sProfileResultV1,
 } from '../adapters/neware/gitt1200sProfile';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import {
   deriveAdapterMeasurementResolution,
   resolveStepScopedLandCexCurrentEvidence,
-  type NewareCanonicalDataset,
-} from '../adapters/neware/normalize';
+} from '../adapters/resolution';
 import {
   analyzeCfxLiterature1200sGittProfile,
   CFX_LITERATURE_GITT_1200S_PROFILE_V1,

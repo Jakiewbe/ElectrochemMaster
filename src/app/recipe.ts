@@ -1,5 +1,5 @@
 import type { NewareProfileClassification } from '../adapters/neware/events';
-import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import type {
   DiffusionGeometryModeV1,
   MaterialPresetV1,

@@ -21,7 +21,7 @@ import {
   Waves,
 } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
-import type { NotifyOptions } from '../App';
+import type { NotifyOptions } from '../app/workbenchTypes';
 import {
   CollapsibleChevron,
   CollapsibleSection,

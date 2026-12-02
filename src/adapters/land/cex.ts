@@ -8,7 +8,7 @@ import {
 import { unavailableMeasurementResolutionSet } from '../../science/measurementResolution';
 import { ticksToSeconds } from '../../science/time';
 import type { NewareNdaxMetadata, NewareProgramStep } from '../neware/ndax';
-import type { NewareCanonicalDataset } from '../neware/normalize';
+import type { NewareCanonicalDataset } from '../contracts';
 
 export const LAND_CEX_PARSER_PROFILE_ID = 'land-cex-binary-v1' as const;
 export const LAND_CEX_PARSER_VERSION = '0.5.0-provisional' as const;

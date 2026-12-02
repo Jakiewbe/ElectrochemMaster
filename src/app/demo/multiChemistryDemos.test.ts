@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import { classifyNewareProfile } from '../../adapters/neware/events';
-import { analyzeNewareDataset } from '../../app/analyze';
-import { parseWorkbenchProject, serializeWorkbenchProject } from '../../app/project';
+import { analyzeNewareDataset } from '../analyze';
+import { parseWorkbenchProject, serializeWorkbenchProject } from '../project';
 import {
   applyRecipePlanToWorkbenchSettings,
   buildDatasetRecipePlan,
-} from '../../app/recipe';
+} from '../recipe';
 import { createCf1MaterialPreset } from '../../science/material';
-import type { WorkbenchSettings } from '../../app/analyze';
-import { buildDcrBatchWorkbenchViewModelV1 } from '../dcr/batchWorkbench';
+import type { WorkbenchSettings } from '../analyze';
+import { buildDcrBatchWorkbenchViewModelV1 } from '../../product/dcr/batchWorkbench';
 import {
   getMultiChemistryDemoScenario,
   listMultiChemistryDemoScenarios,

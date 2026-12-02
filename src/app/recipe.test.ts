@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { NewareProfileClassification } from '../adapters/neware/events';
-import type { NewareCanonicalDataset } from '../adapters/neware/normalize';
+import type { NewareCanonicalDataset } from '../adapters/contracts';
 import { createCf1MaterialPreset } from '../science/material';
 import type { WorkbenchSettings } from './analyze';
 import {

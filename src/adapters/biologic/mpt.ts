@@ -12,7 +12,8 @@ import {
   type DecimalTimeUnit,
 } from '../../science/time';
 import type { NewareNdaxMetadata } from '../neware/ndax';
-import { deriveAdapterMeasurementResolution, type NewareCanonicalDataset } from '../neware/normalize';
+import type { NewareCanonicalDataset } from '../contracts';
+import { deriveAdapterMeasurementResolution } from '../resolution';
 
 export const BIOLOGIC_MPT_PARSER_PROFILE_ID = 'biologic-mpt-ascii-v1' as const;
 export const BIOLOGIC_MPT_PARSER_VERSION = '1.0.0-provisional' as const;
