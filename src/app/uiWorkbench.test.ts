@@ -30,6 +30,21 @@ function readProjectFile(relativePath: string): string {
   return readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8');
 }
 
+function readProjectBundle(relativePaths: readonly string[]): string {
+  return relativePaths.map((relativePath) => readProjectFile(relativePath)).join('\n');
+}
+
+const EIS_WORKSPACE_FILES = [
+  'workspaces/EisWorkbench.tsx',
+  'workspaces/eis/eisShared.ts',
+  'workspaces/eis/useMatlabDrtBridge.ts',
+  'workspaces/eis/EisQueueSidebar.tsx',
+  'workspaces/eis/EisSingleCanvas.tsx',
+  'workspaces/eis/EisSingleInspector.tsx',
+  'workspaces/eis/EisBatchViews.tsx',
+  'workspaces/eis/EisDrtViews.tsx',
+] as const;
+
 describe('ElectrochemMaster UI workbench regression guards', () => {
   it('defines unified plot surface tokens, Arial plot font, and stable shell columns in index.css', () => {
     const indexCss = readProjectFile('index.css');
@@ -174,7 +189,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
   });
 
   it('localizes workspace status labels and removes fake temperature seeding', () => {
-    const eisWorkbench = readProjectFile('workspaces/EisWorkbench.tsx');
+    const eisWorkbench = readProjectBundle(EIS_WORKSPACE_FILES);
     const statusBadge = readProjectFile('components/workbench/StatusBadge.tsx');
     const ccWorkbench = readProjectFile('workspaces/CcWorkbench.tsx');
     const crossModal = readProjectFile('workspaces/CrossModalWorkbench.tsx');
@@ -385,7 +400,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
   it('prevents double drop routing, cross-project races, stem DRT leakage, and undo clobbering', () => {
     const appTsx = readProjectFile('App.tsx');
     const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
-    const eisWorkbench = readProjectFile('workspaces/EisWorkbench.tsx');
+    const eisWorkbench = readProjectBundle(EIS_WORKSPACE_FILES);
     const ccWorkbench = readProjectFile('workspaces/CcWorkbench.tsx');
 
     // Window drop listener respects defaultPrevented so single .pulselab / pure .ndax on PulseWorkbench runs once,
