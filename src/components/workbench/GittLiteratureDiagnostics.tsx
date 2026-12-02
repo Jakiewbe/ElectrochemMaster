@@ -719,7 +719,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
                       cx={hoveredTimelinePoint.svgX}
                       cy={hoveredTimelinePoint.svgY}
                       r="3.8"
-                      fill={hoveredTimelinePoint.point.segment === 'pulse' ? 'var(--product-blue-strong)' : 'var(--gitt-ref-pre)'}
+                      fill={hoveredTimelinePoint.point.segment === 'pulse' ? 'var(--ecm-accent-strong)' : 'var(--gitt-ref-pre)'}
                       stroke="var(--ecm-plot-marker-bg)"
                       strokeWidth="1.5"
                       vectorEffect="non-scaling-stroke"
@@ -780,7 +780,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
                         ? '恒流脉冲'
                         : '后静置'
                   })`}
-                  swatchColor={hoveredTimelinePoint.point.segment === 'pulse' ? 'var(--product-blue-strong)' : 'var(--gitt-ref-pre)'}
+                  swatchColor={hoveredTimelinePoint.point.segment === 'pulse' ? 'var(--ecm-accent-strong)' : 'var(--gitt-ref-pre)'}
                   rows={[
                     { label: '时间', value: `${hoveredTimelinePoint.point.timeMinutes.toFixed(3)} min` },
                     ...(hoveredTimelinePoint.point.segment === 'pulse'
@@ -987,7 +987,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
                       cy={hoveredTauPoint.svgY}
                       r="5.6"
                       fill="none"
-                      stroke={hoveredTauPoint.inFit ? 'var(--product-amber)' : 'var(--product-blue-strong)'}
+                      stroke={hoveredTauPoint.inFit ? 'var(--ecm-warn)' : 'var(--ecm-accent-strong)'}
                       strokeWidth="1.5"
                       vectorEffect="non-scaling-stroke"
                     />
@@ -1014,7 +1014,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
                   viewWidth={WIDTH}
                   viewHeight={HEIGHT}
                   title={`脉冲 #${pulseOrder} (${hoveredTauPoint.inFit ? '短时拟合窗口点' : '平台/后段点'})`}
-                  swatchColor={hoveredTauPoint.inFit ? 'var(--product-amber)' : 'var(--product-blue-strong)'}
+                  swatchColor={hoveredTauPoint.inFit ? 'var(--ecm-warn)' : 'var(--ecm-accent-strong)'}
                   rows={[
                     { label: 'τ¹ᐟ²', value: `${hoveredTauPoint.sqrtTau.toFixed(3)} s¹ᐟ²` },
                     { label: '脉冲时间 τ', value: `${hoveredTauPoint.point.tauS.toFixed(1)} s` },

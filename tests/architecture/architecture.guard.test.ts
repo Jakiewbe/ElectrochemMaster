@@ -237,6 +237,21 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     expect(offenders, 'Direct localStorage access outside src/platform/storage.ts').toEqual([]);
   });
 
+  it('uses canonical --ecm-* design tokens instead of legacy --product-* CSS aliases', () => {
+    const cssAndTsx = walkFiles(
+      SRC_ROOT,
+      (abs) => /\.(css|ts|tsx)$/.test(abs) && !/\.test\.(ts|tsx)$/.test(abs),
+    );
+    const offenders: string[] = [];
+    for (const abs of cssAndTsx) {
+      const content = fs.readFileSync(abs, 'utf8');
+      if (/--product-/.test(content)) {
+        offenders.push(toPosixRel(SRC_ROOT, abs));
+      }
+    }
+    expect(offenders, 'Found legacy --product-* CSS token aliases').toEqual([]);
+  });
+
   it('keeps Rust CNLS optimizer and model modules decoupled from workbook export crates', () => {
     for (const rel of [
       'crates/eismaster-core/src/fitting/optimizer.rs',

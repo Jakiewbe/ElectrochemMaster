@@ -57,6 +57,13 @@ const PULSE_WORKSPACE_FILES = [
   'workspaces/pulse/PulseReportPage.tsx',
 ] as const;
 
+const CROSS_MODAL_WORKSPACE_FILES = [
+  'workspaces/CrossModalWorkbench.tsx',
+  'workspaces/crossModal/crossModalExport.ts',
+  'workspaces/crossModal/ArrheniusPanel.tsx',
+  'workspaces/crossModal/SynchronizedKineticsCanvas.tsx',
+] as const;
+
 describe('ElectrochemMaster UI workbench regression guards', () => {
   it('defines unified plot surface tokens, Arial plot font, and stable shell columns in index.css', () => {
     const indexCss = readProjectFile('index.css');
@@ -161,7 +168,8 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
       'components/eis/BatchEisTrendChart.tsx',
       'components/eis/NativeDrtChart.tsx',
       'components/cc/CcPlot.tsx',
-      'workspaces/CrossModalWorkbench.tsx',
+      'workspaces/crossModal/ArrheniusPanel.tsx',
+      'workspaces/crossModal/SynchronizedKineticsCanvas.tsx',
     ];
 
     for (const file of plotFiles) {
@@ -204,7 +212,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
     const eisWorkbench = readProjectBundle(EIS_WORKSPACE_FILES);
     const statusBadge = readProjectFile('components/workbench/StatusBadge.tsx');
     const ccWorkbench = readProjectFile('workspaces/CcWorkbench.tsx');
-    const crossModal = readProjectFile('workspaces/CrossModalWorkbench.tsx');
+    const crossModal = readProjectBundle(CROSS_MODAL_WORKSPACE_FILES);
 
     expect(eisWorkbench).not.toContain('currentFit.status.toUpperCase()');
     expect(statusBadge).not.toContain('暂定 profile');
@@ -746,7 +754,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
 
   it('wires multi-chemistry material presets, demo loader, bidirectional GITT axes, DCR/HPPC controls, and CrossModal mobile-ion metadata', () => {
     const pulseWorkbench = readProjectBundle(PULSE_WORKSPACE_FILES);
-    const crossModal = readProjectFile('workspaces/CrossModalWorkbench.tsx');
+    const crossModal = readProjectBundle(CROSS_MODAL_WORKSPACE_FILES);
     const appOverlays = readProjectFile('shell/AppOverlays.tsx');
 
     // Multi-format import & routing
