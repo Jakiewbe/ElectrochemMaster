@@ -234,6 +234,17 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     expect(offenders, 'Direct localStorage access outside src/platform/storage.ts').toEqual([]);
   });
 
+  it('keeps Rust CNLS optimizer and model modules decoupled from workbook export crates', () => {
+    for (const rel of [
+      'crates/eismaster-core/src/fitting/optimizer.rs',
+      'crates/eismaster-core/src/fitting/models.rs',
+    ]) {
+      const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      expect(content, `${rel} must not depend on rust_xlsxwriter`).not.toContain('rust_xlsxwriter');
+      expect(content, `${rel} must not depend on fitting::export`).not.toContain('super::export');
+    }
+  });
+
   it('keeps frontend Tauri invoke() commands strictly in sync with src-tauri/src/lib.rs', () => {
     const libRs = fs.readFileSync(path.join(REPO_ROOT, 'src-tauri/src/lib.rs'), 'utf8');
     const handlerMatch = /tauri::generate_handler!\[([\s\S]*?)\]/.exec(libRs);
