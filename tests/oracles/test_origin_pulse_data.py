@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+import builtins
+import importlib
 import math
 from pathlib import Path
 import sys
@@ -73,6 +76,136 @@ class PulseDataTests(unittest.TestCase):
         self.assertIn(r"\g(t)\+(1/2)", pulse_data._format_tau_eq_origin(-0.01234, 3.1, bold=True))
         self.assertEqual(pulse_data._contrast_fit_hex("#D84B5C"), "#1F5AA6")
         self.assertEqual(pulse_data._contrast_fit_hex("#1F5AA6"), "#D84B5C")
+
+    def test_all_origin_bridge_modules_import_and_have_no_undefined_symbols(self) -> None:
+        builtin_names = set(dir(builtins)) | {
+            "__file__",
+            "__name__",
+            "__doc__",
+            "__package__",
+            "__spec__",
+        }
+        bridge_root = Path(BRIDGE_DIR)
+
+        def collect_targets(node: ast.AST, target_set: set[str]) -> None:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                target_set.add(node.id)
+            elif isinstance(node, (ast.Tuple, ast.List)):
+                for elt in node.elts:
+                    collect_targets(elt, target_set)
+            elif isinstance(node, ast.Starred):
+                collect_targets(node.value, target_set)
+
+        def find_undefined(path: Path) -> list[tuple[int, str]]:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            missing: list[tuple[int, str]] = []
+
+            def visit_scope(node: ast.AST, outer: set[str]) -> None:
+                local = set(outer)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    for arg in (
+                        node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+                    ):
+                        local.add(arg.arg)
+                    if node.args.vararg:
+                        local.add(node.args.vararg.arg)
+                    if node.args.kwarg:
+                        local.add(node.args.kwarg.arg)
+
+                def collect_defs(parent: ast.AST) -> None:
+                    for ch in ast.iter_child_nodes(parent):
+                        if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                            local.add(ch.name)
+                        elif isinstance(ch, ast.Import):
+                            for alias in ch.names:
+                                local.add(alias.asname or alias.name.split(".")[0])
+                        elif isinstance(ch, ast.ImportFrom):
+                            for alias in ch.names:
+                                local.add(alias.asname or alias.name)
+                        elif isinstance(ch, ast.Assign):
+                            for tgt in ch.targets:
+                                collect_targets(tgt, local)
+                        elif isinstance(ch, ast.AnnAssign):
+                            collect_targets(ch.target, local)
+                        elif isinstance(ch, ast.AugAssign):
+                            collect_targets(ch.target, local)
+                        elif isinstance(ch, (ast.For, ast.AsyncFor)):
+                            collect_targets(ch.target, local)
+                            collect_defs(ch)
+                        elif isinstance(ch, (ast.With, ast.AsyncWith)):
+                            for item in ch.items:
+                                if item.optional_vars is not None:
+                                    collect_targets(item.optional_vars, local)
+                            collect_defs(ch)
+                        elif isinstance(ch, ast.ExceptHandler):
+                            if ch.name:
+                                local.add(ch.name)
+                            collect_defs(ch)
+                        elif isinstance(ch, ast.NamedExpr):
+                            collect_targets(ch.target, local)
+                        elif isinstance(
+                            ch,
+                            (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda),
+                        ):
+                            pass
+                        else:
+                            collect_defs(ch)
+
+                if not isinstance(node, ast.Lambda):
+                    collect_defs(node)
+
+                def check_loads(parent: ast.AST, cur: set[str]) -> None:
+                    for ch in ast.iter_child_nodes(parent):
+                        if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            for dec in ch.decorator_list:
+                                check_loads(dec, cur)
+                            for default in ch.args.defaults + ch.args.kw_defaults:
+                                if default is not None:
+                                    check_loads(default, cur)
+                            visit_scope(ch, cur)
+                        elif isinstance(ch, ast.ClassDef):
+                            for base in ch.bases:
+                                check_loads(base, cur)
+                            for kw in ch.keywords:
+                                check_loads(kw, cur)
+                            visit_scope(ch, cur)
+                        elif isinstance(ch, ast.Lambda):
+                            visit_scope(ch, cur)
+                        elif isinstance(
+                            ch, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+                        ):
+                            comp_scope = set(cur)
+                            for gen in ch.generators:
+                                check_loads(gen.iter, comp_scope)
+                                collect_targets(gen.target, comp_scope)
+                                for if_cond in gen.ifs:
+                                    check_loads(if_cond, comp_scope)
+                            if isinstance(ch, ast.DictComp):
+                                check_loads(ch.key, comp_scope)
+                                check_loads(ch.value, comp_scope)
+                            else:
+                                check_loads(ch.elt, comp_scope)
+                        elif isinstance(ch, ast.AnnAssign):
+                            if ch.value is not None:
+                                check_loads(ch.value, cur)
+                        elif isinstance(ch, ast.Name) and isinstance(ch.ctx, ast.Load):
+                            if ch.id not in cur:
+                                missing.append((ch.lineno, ch.id))
+                        else:
+                            check_loads(ch, cur)
+
+                check_loads(node, local)
+
+            visit_scope(tree, builtin_names)
+            return sorted(set(missing))
+
+        for py_path in sorted(bridge_root.glob("*.py")):
+            self.assertEqual(
+                find_undefined(py_path),
+                [],
+                f"Undefined symbols detected in {py_path.name}",
+            )
+            importlib.import_module(py_path.stem)
 
 
 if __name__ == "__main__":

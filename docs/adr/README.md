@@ -31,5 +31,11 @@
 ## ADR-005: Modularize Monolithic Files Along Domain Seams Without Shallow Forwarding
 - **Status**: Accepted
 - **Context**: Eight files exceeded 1,100–6,700 lines across TS, Rust, and Python, creating merge conflicts and preventing parallel agent work.
-- **Decision**: Split monoliths only along genuine cohesive boundaries (domain commands, CNLS solver vs workbook export, independent chart components, workspace pages & hooks, GITT vs DCR Origin builders) and apply the Deletion Test so every extracted module encapsulates real complexity rather than acting as a pass-through wrapper.
-- **Consequences**: Preserves existing public entry points (`crate::fitting::*`, `commands::*`, `EisPlots.tsx`, `export_pulse_origin.py`) while reducing per-file blast radius dramatically.
+- **Decision**: Split monoliths only along genuine cohesive boundaries (domain commands, CNLS solver vs workbook export, independent chart components, workspace pages & hooks, GITT vs DCR Origin builders) and apply the Deletion Test so every extracted module encapsulates real complexity rather than acting as a pass-through wrapper. Migrate callers directly and delete obsolete wrappers (e.g., `src/components/eis/EisPlots.tsx` was deleted rather than kept as a pass-through barrel).
+- **Consequences**: Preserves external public entry points (`crate::fitting::*`, `commands::*`, `export_pulse_origin.py`) while eliminating shallow forwarding layers and sharply reducing per-file blast radius.
+
+## ADR-006: Canonical `--ecm-*` CSS Design Token Single Source of Truth
+- **Status**: Accepted
+- **Context**: `src/product-workbench.css` re-aliased 19 `--ecm-*` tokens under `--product-*` names, creating parallel token vocabularies and hiding a dangling reference to undefined `var(--product-text-secondary)`.
+- **Decision**: Replace all `--product-*` references with their canonical `--ecm-*` equivalents (mapping the undefined `--product-text-secondary` on `.product-method-pill` to `var(--ecm-muted)`), delete the alias layer, and enforce via architecture guard that `--product-*` never returns.
+- **Consequences**: One authoritative design-token vocabulary across light/dark themes and plot surfaces with zero visual regressions.

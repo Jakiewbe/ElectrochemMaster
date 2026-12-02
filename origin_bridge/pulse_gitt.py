@@ -29,6 +29,8 @@ from pulse_data import (
     _downsample_trace_extrema,
     _format_tau_eq_origin,
     _format_tau_eq_plain,
+    _format_tau_slope,
+    _linear_ols,
     _safe_long_suffix,
     _sample_polyline,
     _select_first_five_tau_fit,

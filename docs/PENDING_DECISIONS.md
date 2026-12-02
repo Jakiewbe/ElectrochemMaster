@@ -14,8 +14,8 @@ Items listed below were identified during architectural governance and intention
    - **Current state**: Preserved intact for backward compatibility with user archives created in earlier versions.
    - **Decision needed**: Confirm deprecation timeline before removing legacy archive loaders or stopping `eisExcludedByKey` dual-write.
 
-4. **Visual Polish vs `DESIGN.md` / `sloplint` Findings (Gradients, Color Literals Outside Tokens, 4px Grid)**
-   - **Current state**: `sloplint src --scope app` flags existing gradients, hardcoded color literals in `src/index.css` / `src/product-workbench.css`, and minor copy formatting (`–`, `·`). Changing these alters visible UI appearance.
+4. **Visual Polish vs `DESIGN.md` / `sloplint` Findings (Gradients, Color Literals Outside Tokens, 4px Grid, Minor Narrow-Pane Clipping)**
+   - **Current state**: `sloplint src --scope app` flags existing gradients, hardcoded color literals in `src/index.css` / `src/product-workbench.css`, and minor copy formatting (`–`, `·`). Live browser inspection (`1440×900` / `1280×800`) also noted 3 minor pre-existing narrow-pane horizontal clippings (EIS Bode 2-column grid when both sidebars are open, EIS queue filter placeholder truncation, and CC segment table rightmost header overflow). Changing these alters visible UI appearance.
    - **Decision needed**: Confirm whether to keep pixel-identical current visuals or execute a dedicated visual-refinement pass with `browser` before/after comparison.
 
 5. **External Toolchain & Remote CI (`.github/workflows/ci.yml`, ESLint, `dependency-cruiser`, `ts-rs`)**
@@ -25,3 +25,7 @@ Items listed below were identified during architectural governance and intention
 6. **IPC Binary Transfer & Structured Rust Errors (`parse_eis_bytes_cmd`, `load_cc_payloads_cmd`)**
    - **Current state**: Some byte-passing IPC commands still serialize `Vec<u8>` via JSON arrays (`Array.from(bytes)`) and return `Result<T, String>`.
    - **Decision needed**: Confirm whether to migrate these to Tauri raw binary `Request`/`Response` and typed `{ code, message }` error envelopes in a future minor release.
+
+7. **Further `PulseWorkbench.tsx` State/Recipe Decomposition & Branch Merge into `main`**
+   - **Current state**: `PulseWorkbench.tsx` has been reduced from `6,748` to `4,186` lines with all 4 pages, audit drawer, export builders, normalization worker client, and helpers extracted under `src/workspaces/pulse/` and `src/app/normalizeWorker.ts`. The remaining lines coordinate tightly coupled React state/effects across project IO, material adaptation, and inline recipe dialogs.
+   - **Decision needed**: Confirm whether to merge the current isolated branch (`oc/arch-governance-20261202-165800-f63f`) into `main` now (clean, fully verified) or continue a follow-up state-hook extraction pass for `PulseWorkbench.tsx` first.
