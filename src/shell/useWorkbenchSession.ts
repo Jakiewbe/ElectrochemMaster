@@ -1,0 +1,810 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { APP_VERSION } from '../app/buildInfo';
+import type { MainModule, NotifyOptions } from '../app/workbenchTypes';
+import {
+  fitBatchSpectra,
+  loadCcFromFiles,
+  loadCcFromPaths,
+  parseEisBytes,
+  parseEisFilePath,
+} from '../eis/bridge';
+import { buildOperandoDemoBundle } from '../eis/metadata';
+import {
+  defaultBatchConfig,
+  defaultSpectrumSettings,
+  mergeSafeFitResults,
+  mergeUniqueSpectra,
+  normalizeIndices,
+  serializeSpectrumSettings,
+  spectrumContentSignature,
+  spectrumKey,
+} from '../eis/spectrumState';
+import type {
+  CCCurve,
+  EisBatchConfig,
+  EisSpectrumSettings,
+  FitOutcome,
+  LinKkResult,
+  SpectrumData,
+} from '../eis/types';
+import {
+  UNIFIED_PROJECT_SCHEMA,
+  isUnifiedProjectFileName,
+  packUnifiedWorkbenchProject,
+  unpackUnifiedWorkbenchProject,
+} from '../eis/unifiedProject';
+import { classifyFileHeader, classifyNativePaths } from '../platform/fileClassification';
+import { readNativeFileBytes, saveBlobWithNativeDialog } from '../platform/nativeFiles';
+import { isTauriRuntime } from '../platform/tauriRuntime';
+import type { PulseCrossModalPayload } from '../workspaces/CrossModalWorkbench';
+import type {
+  PulseFileBatchHandoff,
+  PulseProjectBridge,
+  PulseProjectHandoff,
+} from '../workspaces/PulseWorkbench';
+import type { ToastNotice } from './AppOverlays';
+
+interface EcmSessionSnapshotV1 {
+  kind: 'electrochemmaster_session_v1';
+  savedAtIso: string;
+  eisSpectra: SpectrumData[];
+  eisFitsByKey: Record<string, FitOutcome>;
+  ccCurves: CCCurve[];
+}
+
+export interface UseWorkbenchSessionArgs {
+  ensureMounted: (modules: MainModule[]) => void;
+  switchModule: (next: MainModule) => void;
+  notify: (text: string, tone?: ToastNotice['tone'], options?: NotifyOptions) => void;
+  clearToast: () => void;
+}
+
+export function useWorkbenchSession({
+  ensureMounted,
+  switchModule,
+  notify,
+  clearToast,
+}: UseWorkbenchSessionArgs) {
+  const [projectEpoch, setProjectEpoch] = useState(0);
+  const projectEpochRef = useRef(0);
+  const unifiedRestoreSeqRef = useRef(0);
+  const navOpSeqRef = useRef(0);
+  const latestProjectSwitchSeqRef = useRef(0);
+
+  const advanceProjectEpoch = useCallback(() => {
+    const nextEpoch = projectEpochRef.current + 1;
+    projectEpochRef.current = nextEpoch;
+    setProjectEpoch(nextEpoch);
+    return nextEpoch;
+  }, []);
+
+  // Shared top-level state for EIS, CC & Cross-Modal Telemetry
+  const [eisSpectra, setEisSpectra] = useState<SpectrumData[]>([]);
+  const eisSpectraRef = useRef(eisSpectra);
+  eisSpectraRef.current = eisSpectra;
+  const [eisFitsByKey, setEisFitsByKey] = useState<Record<string, FitOutcome>>({});
+  const eisFitsByKeyRef = useRef(eisFitsByKey);
+  eisFitsByKeyRef.current = eisFitsByKey;
+  const [eisSettingsByKey, setEisSettingsByKey] = useState<Record<string, EisSpectrumSettings>>({});
+  const eisSettingsByKeyRef = useRef(eisSettingsByKey);
+  eisSettingsByKeyRef.current = eisSettingsByKey;
+  const [eisDirtyByKey, setEisDirtyByKey] = useState<Record<string, boolean>>({});
+  const eisDirtyByKeyRef = useRef(eisDirtyByKey);
+  eisDirtyByKeyRef.current = eisDirtyByKey;
+  const [eisBatchConfig, setEisBatchConfig] = useState<EisBatchConfig>(() => defaultBatchConfig());
+  const [eisLinKkByKey, setEisLinKkByKey] = useState<Record<string, LinKkResult>>({});
+  const [eisAutoFitBatch, setEisAutoFitBatch] = useState<{ token: number; keys: string[] } | null>(
+    null,
+  );
+  const [ccCurves, setCcCurves] = useState<CCCurve[]>([]);
+  const [ccCurrentMaInput, setCcCurrentMaInput] = useState('');
+  const [ccActiveMassMgInput, setCcActiveMassMgInput] = useState('');
+  const [voltageOverrides, setVoltageOverrides] = useState<Record<string, string>>({});
+  const [tempOverrides, setTempOverrides] = useState<Record<string, string>>({});
+  const [pulseStats, setPulseStats] = useState({ total: 0, gitt: 0, dcr: 0 });
+  const [pulsePayload, setPulsePayload] = useState<PulseCrossModalPayload>({
+    gittSeries: [],
+    dcrRows: [],
+  });
+
+  // Tokenized, epoch-stamped external handoff queues into PulseWorkbench
+  const handoffSeqRef = useRef(1);
+  const [incomingPulseBatches, setIncomingPulseBatches] = useState<PulseFileBatchHandoff[]>([]);
+  const [incomingProjectHandoffs, setIncomingProjectHandoffs] = useState<PulseProjectHandoff[]>([]);
+  const pulseBridgeRef = useRef<PulseProjectBridge | null>(null);
+  const [isSavingProject, setIsSavingProject] = useState(false);
+
+  useEffect(() => {
+    if (!isSavingProject) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isSavingProject]);
+
+  const commitParsedEisSpectra = useCallback((parsed: SpectrumData[], summaryParts: string[]) => {
+    const existingKeys = new Set(eisSpectraRef.current.map(spectrumKey));
+    const mergedPreview = mergeUniqueSpectra(eisSpectraRef.current, parsed);
+    const addedKeys = mergedPreview.next
+      .map(spectrumKey)
+      .filter((key) => !existingKeys.has(key));
+    setEisSpectra((prev) => mergeUniqueSpectra(prev, parsed).next);
+    if (addedKeys.length > 0) {
+      const dropStaleKeys = <T,>(prev: Record<string, T>) => {
+        const next = { ...prev };
+        for (const key of addedKeys) delete next[key];
+        return next;
+      };
+      setEisFitsByKey(dropStaleKeys);
+      setEisDirtyByKey(dropStaleKeys);
+      setEisLinKkByKey(dropStaleKeys);
+    }
+    if (isTauriRuntime()) {
+      setEisAutoFitBatch({
+        token: Date.now(),
+        keys: addedKeys.length > 0 ? addedKeys : parsed.map(spectrumKey),
+      });
+    }
+    summaryParts.push(`EIS 阻抗谱 ${parsed.length} 个`);
+  }, []);
+
+  const finalizeRoutedImport = useCallback(
+    ({
+      pulseFiles,
+      projectFile,
+      startEpoch,
+      summaryParts,
+      unsupported,
+      targetModule,
+    }: {
+      pulseFiles: File[];
+      projectFile: File | null;
+      startEpoch: number;
+      summaryParts: string[];
+      unsupported: string[];
+      targetModule: MainModule | null;
+    }) => {
+      let nextTarget = targetModule;
+      if (pulseFiles.length > 0) {
+        const handoffId = handoffSeqRef.current++;
+        ensureMounted(['pulse']);
+        setIncomingPulseBatches((prev) => [
+          ...prev,
+          { id: handoffId, epoch: startEpoch, files: pulseFiles },
+        ]);
+        summaryParts.push(`GITT/DCR 脉冲数据 ${pulseFiles.length} 个`);
+        nextTarget = nextTarget ?? 'pulse';
+      }
+
+      if (projectFile) {
+        const handoffId = handoffSeqRef.current++;
+        ensureMounted(['pulse']);
+        setIncomingProjectHandoffs((prev) => [
+          ...prev,
+          { id: handoffId, epoch: startEpoch, file: projectFile },
+        ]);
+        summaryParts.push(`项目归档 ${projectFile.name}`);
+        nextTarget = 'pulse';
+      }
+
+      if (nextTarget) {
+        switchModule(nextTarget);
+        notify(
+          `已按文件类型导入：${summaryParts.join(' · ')}${
+            unsupported.length ? `（跳过: ${unsupported.join(', ')}）` : ''
+          }`,
+          unsupported.length ? 'warn' : 'ok',
+        );
+      } else if (unsupported.length > 0) {
+        notify(`未能识别所选文件格式: ${unsupported.join(', ')}`, 'warn');
+      }
+    },
+    [ensureMounted, notify, switchModule],
+  );
+
+  const restoreUnifiedProjectBlob = useCallback(
+    async (blob: Blob, fileName: string, callerOpSeq?: number) => {
+      const opSeq = callerOpSeq ?? ++navOpSeqRef.current;
+      latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, opSeq);
+      const restoreSeq = ++unifiedRestoreSeqRef.current;
+      const { workbench, pulseArchiveBlob, recoveryWarning } =
+        await unpackUnifiedWorkbenchProject(blob);
+      if (restoreSeq !== unifiedRestoreSeqRef.current || opSeq < latestProjectSwitchSeqRef.current) {
+        return;
+      }
+
+      const restoredSettings: Record<string, EisSpectrumSettings> = {};
+      if (workbench.eisSettingsByKey) {
+        for (const [k, v] of Object.entries(workbench.eisSettingsByKey)) {
+          restoredSettings[k] = {
+            ...defaultSpectrumSettings(),
+            ...v,
+            excludedIndices: normalizeIndices(v.excludedIndices),
+          };
+        }
+      }
+      for (const [k, ex] of Object.entries(workbench.eisExcludedByKey ?? {})) {
+        const clean = normalizeIndices(ex);
+        if (!restoredSettings[k]) {
+          restoredSettings[k] = { ...defaultSpectrumSettings(), excludedIndices: clean };
+        } else if (restoredSettings[k].excludedIndices.length === 0 && clean.length > 0) {
+          restoredSettings[k] = { ...restoredSettings[k], excludedIndices: clean };
+        }
+      }
+
+      const nextEpoch = advanceProjectEpoch();
+      setEisAutoFitBatch(null);
+      setEisSpectra(workbench.eisSpectra);
+      setEisFitsByKey(workbench.eisFitsByKey);
+      setEisSettingsByKey(restoredSettings);
+      setEisDirtyByKey(workbench.eisDirtyByKey ?? {});
+      setEisBatchConfig(workbench.eisBatchConfig ?? defaultBatchConfig());
+      setEisLinKkByKey(workbench.eisLinKkByKey ?? {});
+      setCcCurves(workbench.ccCurves);
+      setCcCurrentMaInput(workbench.ccParams?.currentMaInput ?? '');
+      setCcActiveMassMgInput(workbench.ccParams?.activeMassMgInput ?? '');
+      setVoltageOverrides(workbench.voltageOverrides);
+      setTempOverrides(workbench.tempOverrides);
+
+      // Always wipe prior project pulse state and pending handoff queues before queueing B
+      pulseBridgeRef.current?.resetProject();
+      setIncomingPulseBatches([]);
+      setPulseStats({ total: 0, gitt: 0, dcr: 0 });
+      setPulsePayload({ gittSeries: [], dcrRows: [] });
+
+      const toMount: MainModule[] = ['eis', 'cc', 'cross'];
+      if (pulseArchiveBlob !== null) {
+        toMount.push('pulse');
+        const handoffId = handoffSeqRef.current++;
+        setIncomingProjectHandoffs([
+          {
+            id: handoffId,
+            epoch: nextEpoch,
+            file: new File([pulseArchiveBlob], 'restored-pulse.pulselab'),
+          },
+        ]);
+      } else {
+        setIncomingProjectHandoffs([]);
+      }
+      ensureMounted(toMount);
+
+      const target: MainModule =
+        workbench.eisSpectra.length > 0
+          ? 'eis'
+          : pulseArchiveBlob !== null
+            ? 'pulse'
+            : workbench.ccCurves.length > 0
+              ? 'cc'
+              : 'eis';
+      switchModule(target);
+      if (recoveryWarning) {
+        notify(
+          `已抢救恢复工程 ${fileName}：EIS ${workbench.eisSpectra.length} 张 · CC ${workbench.ccCurves.length} 条。${recoveryWarning}`,
+          'warn',
+        );
+      } else {
+        notify(
+          `已恢复一体化工程 ${fileName}：EIS ${workbench.eisSpectra.length} 张 · CC ${workbench.ccCurves.length} 条${
+            pulseArchiveBlob !== null ? ' · 含脉冲动力学数据集' : ''
+          }`,
+          'ok',
+        );
+      }
+    },
+    [advanceProjectEpoch, ensureMounted, notify, switchModule],
+  );
+
+  const handleLoadDemo = useCallback(async () => {
+    const demo = buildOperandoDemoBundle();
+    const demoSettings: Record<string, EisSpectrumSettings> = {};
+    for (const sp of demo.spectra) {
+      demoSettings[spectrumKey(sp)] = {
+        ...defaultSpectrumSettings(),
+        modelKey: 'zview_double_rq_qrwo',
+      };
+    }
+    const opSeq = ++navOpSeqRef.current;
+    latestProjectSwitchSeqRef.current = opSeq;
+    unifiedRestoreSeqRef.current += 1;
+    const demoEpoch = advanceProjectEpoch();
+    setEisAutoFitBatch(null);
+    setEisSpectra(demo.spectra);
+    setEisFitsByKey({});
+    setEisSettingsByKey(demoSettings);
+    setEisDirtyByKey({});
+    setEisLinKkByKey({});
+    setCcCurves(demo.ccCurves);
+    setCcCurrentMaInput('');
+    setCcActiveMassMgInput('');
+    ensureMounted(['eis', 'cc', 'cross']);
+    switchModule('eis');
+
+    if (isTauriRuntime()) {
+      const submittedSignatures: Record<string, string> = {};
+      const submittedContentSignatures: Record<string, string> = {};
+      for (const sp of demo.spectra) {
+        const k = spectrumKey(sp);
+        submittedSignatures[k] = serializeSpectrumSettings(demoSettings[k]);
+        submittedContentSignatures[k] = spectrumContentSignature(sp);
+      }
+      try {
+        const batch = await fitBatchSpectra(demo.spectra, 'zview_double_rq_qrwo');
+        if (
+          projectEpochRef.current !== demoEpoch ||
+          opSeq < latestProjectSwitchSeqRef.current
+        ) {
+          return;
+        }
+        const activeKeys = new Set(eisSpectraRef.current.map(spectrumKey));
+        const currentSpectraByKey = Object.fromEntries(
+          eisSpectraRef.current.map((s) => [spectrumKey(s), s]),
+        );
+        const incoming = batch.items
+          .map((it, idx) => ({
+            key: demo.spectra[idx] ? spectrumKey(demo.spectra[idx]) : '',
+            fit: it.fit,
+            error: it.error,
+            clearDirtyToFalse: false,
+          }))
+          .filter((it) => it.key !== '');
+        const merged = mergeSafeFitResults({
+          activeKeys,
+          currentFits: eisFitsByKeyRef.current,
+          currentDirty: eisDirtyByKeyRef.current,
+          currentErrors: {},
+          currentSettingsByKey: eisSettingsByKeyRef.current,
+          submittedSignatures,
+          submittedContentSignatures,
+          currentSpectraByKey,
+          preserveExistingFits: true,
+          incoming,
+        });
+        setEisFitsByKey(merged.nextFits);
+        setEisDirtyByKey(merged.nextDirty);
+        notify('已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据并完成全谱拟合', 'ok');
+        return;
+      } catch {
+        // Fall through to raw load
+      }
+    }
+    if (projectEpochRef.current !== demoEpoch || opSeq < latestProjectSwitchSeqRef.current) {
+      return;
+    }
+    notify('已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据集', 'ok');
+  }, [advanceProjectEpoch, ensureMounted, notify, switchModule]);
+
+  const handleSaveUnifiedProject = useCallback(async () => {
+    if (isSavingProject) return;
+    const hasPulse = pulseBridgeRef.current?.hasDatasets() ?? false;
+    if (eisSpectra.length === 0 && ccCurves.length === 0 && !hasPulse) {
+      notify('当前尚无 EIS、GITT/DCR 或 CC 实验数据可保存', 'warn');
+      return;
+    }
+    const saveEpoch = projectEpochRef.current;
+    const saveSwitchSeq = latestProjectSwitchSeqRef.current;
+    const canContinueSave = () =>
+      projectEpochRef.current === saveEpoch && latestProjectSwitchSeqRef.current === saveSwitchSeq;
+
+    setIsSavingProject(true);
+    notify('正在压缩打包工程文件，请稍候…', 'info');
+    try {
+      const legacyExcluded: Record<string, number[]> = {};
+      for (const [k, s] of Object.entries(eisSettingsByKey)) {
+        if (s.excludedIndices.length > 0) {
+          legacyExcluded[k] = s.excludedIndices;
+        }
+      }
+      const pulseBlob = hasPulse ? await pulseBridgeRef.current!.exportArchiveBlob() : null;
+      if (!canContinueSave()) return;
+      const archiveBlob = await packUnifiedWorkbenchProject(
+        {
+          kind: UNIFIED_PROJECT_SCHEMA,
+          version: APP_VERSION,
+          savedAtIso: new Date().toISOString(),
+          eisSpectra,
+          eisFitsByKey,
+          eisExcludedByKey: legacyExcluded,
+          eisSettingsByKey,
+          eisDirtyByKey,
+          eisBatchConfig,
+          eisLinKkByKey,
+          ccCurves,
+          ccParams: {
+            currentMaInput: ccCurrentMaInput,
+            activeMassMgInput: ccActiveMassMgInput,
+          },
+          voltageOverrides,
+          tempOverrides,
+        },
+        pulseBlob,
+      );
+      if (!canContinueSave()) return;
+      const defaultName = `electrochem-project-${new Date().toISOString().slice(0, 10)}.ecproject`;
+      const savedPath = await saveBlobWithNativeDialog(
+        defaultName,
+        archiveBlob,
+        'ElectrochemMaster Unified Project',
+        undefined,
+        (written, total) => {
+          if (!canContinueSave()) return;
+          if (total > 4 * 1024 * 1024 && written < total) {
+            const pct = Math.min(99, Math.round((written / total) * 100));
+            notify(`正在写入工程文件 (${pct}%)…`, 'info');
+          }
+        },
+        canContinueSave,
+      );
+      if (!canContinueSave()) return;
+      if (savedPath) {
+        notify(
+          `已保存一体化工程: ${savedPath}（EIS ${eisSpectra.length} · CC ${ccCurves.length}${
+            pulseBlob ? ` · 脉冲数据集 ${pulseStats.total}` : ''
+          }）`,
+          'ok',
+        );
+      } else {
+        clearToast();
+      }
+    } catch (err) {
+      if (canContinueSave()) {
+        notify(`保存工程失败: ${String(err)}`, 'err');
+      }
+    } finally {
+      setIsSavingProject(false);
+    }
+  }, [
+    isSavingProject,
+    eisSpectra,
+    eisFitsByKey,
+    eisSettingsByKey,
+    eisDirtyByKey,
+    eisBatchConfig,
+    eisLinKkByKey,
+    ccCurves,
+    ccCurrentMaInput,
+    ccActiveMassMgInput,
+    voltageOverrides,
+    tempOverrides,
+    pulseStats.total,
+    notify,
+    clearToast,
+  ]);
+
+  const applyLegacyJsonSession = useCallback(
+    (parsedJson: Partial<EcmSessionSnapshotV1>, callerOpSeq?: number) => {
+      const opSeq = callerOpSeq ?? ++navOpSeqRef.current;
+      if (opSeq < latestProjectSwitchSeqRef.current) return;
+      latestProjectSwitchSeqRef.current = opSeq;
+      unifiedRestoreSeqRef.current += 1;
+      advanceProjectEpoch();
+      setEisAutoFitBatch(null);
+      setEisSpectra(parsedJson.eisSpectra ?? []);
+      setEisFitsByKey(parsedJson.eisFitsByKey ?? {});
+      setEisSettingsByKey({});
+      setEisDirtyByKey({});
+      setEisLinKkByKey({});
+      setCcCurves(parsedJson.ccCurves ?? []);
+      setCcCurrentMaInput('');
+      setCcActiveMassMgInput('');
+      setIncomingPulseBatches([]);
+      setIncomingProjectHandoffs([]);
+      pulseBridgeRef.current?.resetProject();
+      setPulseStats({ total: 0, gitt: 0, dcr: 0 });
+      setPulsePayload({ gittSeries: [], dcrRows: [] });
+      ensureMounted(['eis', 'cc', 'cross']);
+      switchModule((parsedJson.eisSpectra?.length ?? 0) > 0 ? 'eis' : 'cc');
+      notify(
+        `已恢复工作台旧版会话：EIS ${parsedJson.eisSpectra?.length ?? 0} 张 · CC ${parsedJson.ccCurves?.length ?? 0} 条`,
+        'ok',
+      );
+    },
+    [advanceProjectEpoch, ensureMounted, notify, switchModule],
+  );
+
+  const routeNativePaths = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      const myOpSeq = ++navOpSeqRef.current;
+      const startEpoch = projectEpochRef.current;
+      if (paths.some((p) => isUnifiedProjectFileName(p.replace(/^.*[\\/]/, '')))) {
+        latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
+      }
+      const isStaleProjectSwitch = () => myOpSeq < latestProjectSwitchSeqRef.current;
+      const isStaleDataImport = () =>
+        projectEpochRef.current !== startEpoch || myOpSeq < latestProjectSwitchSeqRef.current;
+
+      try {
+        const classified = await classifyNativePaths(paths);
+        if (isStaleProjectSwitch()) return;
+        const eisPaths: string[] = [];
+        const ccPaths: string[] = [];
+        const pulseFiles: File[] = [];
+        let projectFile: File | null = null;
+        const unsupported: string[] = [];
+
+        for (const item of classified) {
+          if (isUnifiedProjectFileName(item.name)) {
+            latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
+            const raw = await readNativeFileBytes(item.path);
+            if (isStaleProjectSwitch()) return;
+            await restoreUnifiedProjectBlob(new Blob([raw as BlobPart]), item.name, myOpSeq);
+            return;
+          }
+
+          if (item.name.toLowerCase().endsWith('.json')) {
+            try {
+              const raw = await readNativeFileBytes(item.path);
+              if (isStaleProjectSwitch()) return;
+              const parsedJson = JSON.parse(
+                new TextDecoder().decode(raw),
+              ) as Partial<EcmSessionSnapshotV1>;
+              if (parsedJson.kind === 'electrochemmaster_session_v1') {
+                applyLegacyJsonSession(parsedJson, myOpSeq);
+                return;
+              }
+            } catch {
+              // Not an ecmaster JSON snapshot, continue
+            }
+          }
+
+          if (isStaleDataImport()) return;
+
+          if (item.domain === 'eis') {
+            eisPaths.push(item.path);
+          } else if (item.domain === 'cc') {
+            ccPaths.push(item.path);
+          } else if (item.domain === 'pulse') {
+            const raw = await readNativeFileBytes(item.path);
+            if (isStaleDataImport()) return;
+            pulseFiles.push(new File([raw as BlobPart], item.name));
+          } else if (item.domain === 'project') {
+            const raw = await readNativeFileBytes(item.path);
+            if (isStaleDataImport()) return;
+            projectFile = new File([raw as BlobPart], item.name);
+          } else {
+            unsupported.push(item.name);
+          }
+        }
+
+        if (isStaleDataImport()) return;
+
+        const summaryParts: string[] = [];
+        let targetModule: MainModule | null = null;
+
+        if (eisPaths.length > 0) {
+          const parsed: SpectrumData[] = [];
+          for (const p of eisPaths) {
+            try {
+              const sp = await parseEisFilePath(p);
+              if (isStaleDataImport()) return;
+              parsed.push(sp);
+            } catch (err) {
+              if (isStaleDataImport()) return;
+              unsupported.push(`${p.replace(/^.*[\\/]/, '')} (${String(err)})`);
+            }
+          }
+          if (isStaleDataImport()) return;
+          if (parsed.length > 0) {
+            commitParsedEisSpectra(parsed, summaryParts);
+            targetModule = 'eis';
+          }
+        }
+
+        if (ccPaths.length > 0) {
+          try {
+            const merged = await loadCcFromPaths(ccPaths);
+            if (isStaleDataImport()) return;
+            setCcCurves(merged);
+            summaryParts.push(`CC 拼接曲线 ${merged.length} 条`);
+            targetModule = targetModule ?? 'cc';
+          } catch (err) {
+            if (isStaleDataImport()) return;
+            unsupported.push(`CC 解析: ${String(err)}`);
+          }
+        }
+
+        if (isStaleDataImport()) return;
+        finalizeRoutedImport({
+          pulseFiles,
+          projectFile,
+          startEpoch,
+          summaryParts,
+          unsupported,
+          targetModule,
+        });
+      } catch (err) {
+        if (!isStaleProjectSwitch() && !isStaleDataImport()) {
+          notify(`文件导入失败: ${String(err)}`, 'err');
+        }
+      }
+    },
+    [
+      applyLegacyJsonSession,
+      commitParsedEisSpectra,
+      finalizeRoutedImport,
+      notify,
+      restoreUnifiedProjectBlob,
+    ],
+  );
+
+  const routeDroppedFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+
+      const myOpSeq = ++navOpSeqRef.current;
+      const startEpoch = projectEpochRef.current;
+      if (files.some((f) => isUnifiedProjectFileName(f.name))) {
+        latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
+      }
+      const isStaleProjectSwitch = () => myOpSeq < latestProjectSwitchSeqRef.current;
+      const isStaleDataImport = () =>
+        projectEpochRef.current !== startEpoch || myOpSeq < latestProjectSwitchSeqRef.current;
+
+      const eisCandidates: Array<{ name: string; bytes: Uint8Array }> = [];
+      const ccCandidates: Array<{ name: string; bytes: Uint8Array }> = [];
+      const pulseCandidates: File[] = [];
+      let projectCandidate: File | null = null;
+      const unsupported: string[] = [];
+
+      for (const f of files) {
+        if (isUnifiedProjectFileName(f.name)) {
+          latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
+          try {
+            await restoreUnifiedProjectBlob(f, f.name, myOpSeq);
+            return;
+          } catch (err) {
+            if (!isStaleProjectSwitch()) {
+              notify(`恢复一体化工程失败: ${String(err)}`, 'err');
+            }
+            return;
+          }
+        }
+
+        const buf = new Uint8Array(await f.arrayBuffer());
+        if (isStaleProjectSwitch()) return;
+        if (f.name.toLowerCase().endsWith('.json')) {
+          try {
+            const parsedJson = JSON.parse(
+              new TextDecoder().decode(buf),
+            ) as Partial<EcmSessionSnapshotV1>;
+            if (parsedJson.kind === 'electrochemmaster_session_v1') {
+              applyLegacyJsonSession(parsedJson, myOpSeq);
+              return;
+            }
+          } catch {
+            // Not an ecmaster JSON snapshot, continue normal classification
+          }
+        }
+
+        if (isStaleDataImport()) return;
+
+        const domain = classifyFileHeader(f.name, buf.subarray(0, 65536));
+        if (domain === 'eis') {
+          eisCandidates.push({ name: f.name, bytes: buf });
+        } else if (domain === 'cc') {
+          ccCandidates.push({ name: f.name, bytes: buf });
+        } else if (domain === 'pulse') {
+          pulseCandidates.push(f);
+        } else if (domain === 'project') {
+          projectCandidate = f;
+        } else {
+          unsupported.push(f.name);
+        }
+      }
+
+      if (isStaleDataImport()) return;
+
+      const summaryParts: string[] = [];
+      let targetModule: MainModule | null = null;
+
+      if (eisCandidates.length > 0) {
+        const parsed: SpectrumData[] = [];
+        for (const item of eisCandidates) {
+          try {
+            const sp = await parseEisBytes(item.name, item.bytes);
+            if (isStaleDataImport()) return;
+            parsed.push(sp);
+          } catch (err) {
+            if (isStaleDataImport()) return;
+            unsupported.push(`${item.name} (${String(err)})`);
+          }
+        }
+        if (isStaleDataImport()) return;
+        if (parsed.length > 0) {
+          commitParsedEisSpectra(parsed, summaryParts);
+          targetModule = 'eis';
+        }
+      }
+
+      if (ccCandidates.length > 0) {
+        try {
+          const merged = await loadCcFromFiles(ccCandidates);
+          if (isStaleDataImport()) return;
+          setCcCurves(merged);
+          summaryParts.push(`CC 拼接曲线 ${merged.length} 条`);
+          targetModule = targetModule ?? 'cc';
+        } catch (err) {
+          if (isStaleDataImport()) return;
+          unsupported.push(`CC 解析: ${String(err)}`);
+        }
+      }
+
+      if (isStaleDataImport()) return;
+      finalizeRoutedImport({
+        pulseFiles: pulseCandidates,
+        projectFile: projectCandidate,
+        startEpoch,
+        summaryParts,
+        unsupported,
+        targetModule,
+      });
+    },
+    [
+      applyLegacyJsonSession,
+      commitParsedEisSpectra,
+      finalizeRoutedImport,
+      notify,
+      restoreUnifiedProjectBlob,
+    ],
+  );
+
+  const hasAnyWorkbenchData =
+    eisSpectra.length > 0 ||
+    ccCurves.length > 0 ||
+    pulseStats.total > 0 ||
+    (pulseBridgeRef.current?.hasDatasets() ?? false);
+
+  const readyModalCount =
+    (eisSpectra.length > 0 ? 1 : 0) +
+    (pulseStats.total > 0 || pulsePayload.gittSeries.length > 0 || pulsePayload.dcrRows.length > 0
+      ? 1
+      : 0) +
+    (ccCurves.length > 0 ? 1 : 0);
+
+  return {
+    projectEpoch,
+    eisSpectra,
+    setEisSpectra,
+    eisFitsByKey,
+    setEisFitsByKey,
+    eisSettingsByKey,
+    setEisSettingsByKey,
+    eisDirtyByKey,
+    setEisDirtyByKey,
+    eisBatchConfig,
+    setEisBatchConfig,
+    eisLinKkByKey,
+    setEisLinKkByKey,
+    eisAutoFitBatch,
+    setEisAutoFitBatch,
+    ccCurves,
+    setCcCurves,
+    ccCurrentMaInput,
+    setCcCurrentMaInput,
+    ccActiveMassMgInput,
+    setCcActiveMassMgInput,
+    voltageOverrides,
+    setVoltageOverrides,
+    tempOverrides,
+    setTempOverrides,
+    pulseStats,
+    setPulseStats,
+    pulsePayload,
+    setPulsePayload,
+    incomingPulseBatches,
+    setIncomingPulseBatches,
+    incomingProjectHandoffs,
+    setIncomingProjectHandoffs,
+    pulseBridgeRef,
+    isSavingProject,
+    hasAnyWorkbenchData,
+    readyModalCount,
+    handleLoadDemo,
+    handleSaveUnifiedProject,
+    routeNativePaths,
+    routeDroppedFiles,
+  };
+}

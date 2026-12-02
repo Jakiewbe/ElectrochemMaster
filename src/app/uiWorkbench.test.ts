@@ -47,22 +47,24 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
     expect(indexCss).not.toMatch(/transition\s*:[^;}]*\bgrid-template-columns\b/i);
   });
 
-  it('persists rail state and plot surface mode without auto-collapsing on EIS in App.tsx', () => {
+  it('persists rail state and plot surface mode without auto-collapsing on EIS in App shell', () => {
     const appTsx = readProjectFile('App.tsx');
+    const railTsx = readProjectFile('shell/NavigationRail.tsx');
+    const shellCombined = `${appTsx}\n${railTsx}`;
     const storageTs = readProjectFile('platform/storage.ts');
 
     expect(storageTs).toContain('ecm.railCollapsed.v1');
     expect(appTsx).toContain('RAIL_COLLAPSED_STORAGE_KEY');
-    expect(appTsx).not.toContain('railExpandedOverride');
-    expect(appTsx).not.toMatch(/activeModule\s*!==\s*['"]eis['"]/);
-    expect(appTsx).not.toMatch(/\bisRailCollapsed\s*=[^;]*\bactiveModule\b/);
+    expect(shellCombined).not.toContain('railExpandedOverride');
+    expect(shellCombined).not.toMatch(/activeModule\s*!==\s*['"]eis['"]/);
+    expect(shellCombined).not.toMatch(/\bisRailCollapsed\s*=[^;{\n]*\bactiveModule\b/);
 
     expect(storageTs).toContain('ecm.plotSurface.v1');
     expect(appTsx).toContain('PLOT_SURFACE_STORAGE_KEY');
     expect(appTsx).toMatch(/dataset\.plotSurface|data-plot-surface/);
 
-    expect(appTsx).toContain('各模块独立导出');
-    expect(appTsx).not.toContain('各模块独立导数');
+    expect(railTsx).toContain('各模块独立导出');
+    expect(shellCombined).not.toContain('各模块独立导数');
 
     for (const railLabel of [
       '交流阻抗 EIS / DRT',
@@ -70,7 +72,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
       '恒流充放电拼接 CC',
       '跨表征动力学联合',
     ]) {
-      expect(appTsx).toContain(`aria-label="${railLabel}"`);
+      expect(railTsx).toContain(`aria-label="${railLabel}"`);
     }
   });
 
@@ -394,9 +396,10 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
     expect(pulseWorkbench).toContain('isSinglePulseArchive =');
 
     // App project & file routing sequences project switches before async unpack/reads
-    expect(appTsx).toContain('latestProjectSwitchSeqRef');
-    expect(appTsx).toContain('isStaleProjectSwitch');
-    expect(appTsx).toContain('isStaleDataImport');
+    const sessionTs = readProjectFile('shell/useWorkbenchSession.ts');
+    expect(sessionTs).toContain('latestProjectSwitchSeqRef');
+    expect(sessionTs).toContain('isStaleProjectSwitch');
+    expect(sessionTs).toContain('isStaleDataImport');
     expect(ccWorkbench).toContain('projectEpochRef');
 
     // EIS DRT never resolves by bare filename stem across directories, and MATLAB/batch exports guard epochs
@@ -717,12 +720,12 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
   it('wires multi-chemistry material presets, demo loader, bidirectional GITT axes, DCR/HPPC controls, and CrossModal mobile-ion metadata', () => {
     const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
     const crossModal = readProjectFile('workspaces/CrossModalWorkbench.tsx');
-    const appTsx = readProjectFile('App.tsx');
+    const appOverlays = readProjectFile('shell/AppOverlays.tsx');
 
     // Multi-format import & routing
     expect(pulseWorkbench).toContain('RAW_PULSE_FILE_REGEX');
     expect(pulseWorkbench).toContain('accept=".ndax,.cex,.mpt,.csv,.txt,.tsv,.xlsx"');
-    expect(appTsx).toContain('.ndax / .cex / .mpt / .csv / .txt / .tsv / .xlsx');
+    expect(appOverlays).toContain('.ndax / .cex / .mpt / .csv / .txt / .tsv / .xlsx');
 
     // Built-in demo scenarios moved to topbar dropdown & multi-chemistry recipe controls
     expect(pulseWorkbench).toContain('listMultiChemistryDemoScenarios');

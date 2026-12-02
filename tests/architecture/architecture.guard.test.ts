@@ -193,7 +193,7 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
         if (fromLayer === 'product' && !['product', 'adapters', 'science'].includes(toLayer)) {
           violations.push(`product/ boundary violation: ${from} -> ${to}`);
         }
-        if (fromLayer === 'app' && ['workspaces', 'components', 'root', 'eis'].includes(toLayer)) {
+        if (fromLayer === 'app' && ['workspaces', 'components', 'root', 'eis', 'shell'].includes(toLayer)) {
           violations.push(`app/ boundary violation: ${from} -> ${to}`);
         }
         if (fromLayer === 'platform' && !['platform', 'eis'].includes(toLayer)) {
@@ -202,11 +202,14 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
         if (fromLayer === 'platform' && toLayer === 'eis' && to !== 'eis/types.ts') {
           violations.push(`platform/ may only import type contracts from eis/types.ts: ${from} -> ${to}`);
         }
-        if (fromLayer === 'components' && ['workspaces', 'root'].includes(toLayer)) {
+        if (fromLayer === 'components' && ['workspaces', 'root', 'shell'].includes(toLayer)) {
           violations.push(`components/ boundary violation: ${from} -> ${to}`);
         }
-        if (fromLayer === 'workspaces' && to === 'App.tsx') {
-          violations.push(`workspaces/ must not import root App.tsx: ${from} -> ${to}`);
+        if (fromLayer === 'workspaces' && (to === 'App.tsx' || toLayer === 'shell')) {
+          violations.push(`workspaces/ must not import root App.tsx or shell/: ${from} -> ${to}`);
+        }
+        if (fromLayer === 'eis' && ['workspaces', 'shell', 'root'].includes(toLayer)) {
+          violations.push(`eis/ boundary violation: ${from} -> ${to}`);
         }
         if (fromLayer === 'workers' && ['app/projectWorker.ts', 'app/useBatchAnalysis.ts'].includes(to)) {
           violations.push(`workers/ must import protocol types, not worker clients: ${from} -> ${to}`);
