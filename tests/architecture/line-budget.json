@@ -1,6 +1,11 @@
 {
   "schema": "architecture-line-budget-v1",
   "defaultMaxSrcTsLines": 1200,
+  "defaultMaxDirLines": {
+    "crates/eismaster-core/src/fitting": 900,
+    "src-tauri/src/commands": 400,
+    "origin_bridge": 1100
+  },
   "files": {
     "src/workspaces/PulseWorkbench.tsx": 4210,
     "src/workspaces/pulse/pulseHelpers.ts": 560,
@@ -32,7 +37,7 @@
     "src/components/eis/BatchEisTrendChart.tsx": 490,
     "src/components/eis/NativeDrtChart.tsx": 240,
     "src/components/eis/plotAxis.ts": 90,
-    "origin_bridge/export_pulse_origin.py": 130,
+    "origin_bridge/export_pulse_origin.py": 145,
     "origin_bridge/pulse_data.py": 330,
     "origin_bridge/pulse_gitt.py": 1050,
     "origin_bridge/pulse_dcr.py": 475,

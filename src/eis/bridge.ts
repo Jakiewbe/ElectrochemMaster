@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import type { XlsxCellValue } from '../app/xlsx';
+import type { XlsxCellValue } from '../platform/xlsx';
 import { saveExportBlob } from '../platform/fileExport';
 import { isTauriRuntime } from '../platform/tauriRuntime';
 import { parseCcBytesFallback, parseEisBytesFallback } from './fallbackParsers';
@@ -272,7 +272,7 @@ export async function exportEisData(
     }
     sheets.push({ name: 'drt_peaks', columns: peakCols, rows: peakRows });
   }
-  const { createXlsxWorkbook } = await import('../app/xlsx');
+  const { createXlsxWorkbook } = await import('../platform/xlsx');
   if (shouldContinue && !shouldContinue()) return null;
   const blob = await createXlsxWorkbook(sheets);
   if (shouldContinue && !shouldContinue()) return null;
@@ -432,7 +432,7 @@ export async function exportCcCurves(
       });
     }
   }
-  const { createXlsxWorkbook } = await import('../app/xlsx');
+  const { createXlsxWorkbook } = await import('../platform/xlsx');
   if (shouldContinue && !shouldContinue()) return null;
   const blob = await createXlsxWorkbook([{ name: 'cc_curve', columns, rows: curveRows }]);
   if (shouldContinue && !shouldContinue()) return null;

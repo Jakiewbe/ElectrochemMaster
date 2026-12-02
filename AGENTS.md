@@ -30,9 +30,10 @@ Dependencies must flow strictly downward with **zero circular dependencies**:
    - **Must not** import React, DOM, `@tauri-apps/*`, `adapters/`, `platform/`, `eis/`, `product/`, `app/`, `components/`, `workspaces/`, or `shell/`.
 2. `src/adapters/` — Pure instrument parsers (Neware `.ndax`/`.ndc`, LAND `.cex`, BioLogic `.mpt`, Tabular `.csv`/`.tsv`/`.xlsx`), canonical `contracts.ts`, `resolution.ts`, and `shared.ts`.
    - **May import** `science/` and shared `adapters/` helpers only (no cycles between vendor adapters).
-3. `src/platform/` — Single Source of Truth for OS/runtime abstractions (`tauriRuntime.ts`, `nativeFiles.ts`, `fileExport.ts`, `storage.ts`, `fileClassification.ts`, `originBridge.ts`).
+3. `src/platform/` — Single Source of Truth for OS/runtime abstractions (`tauriRuntime.ts`, `nativeFiles.ts`, `fileExport.ts`, `storage.ts`, `fileClassification.ts`, `originBridge.ts`, `xlsx.ts`).
    - **Only layer** permitted to import `@tauri-apps/*` (plus `src/eis/bridge.ts` for EIS/DRT/CC IPC) or read/write `window.localStorage` / `__TAURI_INTERNALS__` (with `src/theme.ts` delegating to `src/platform/storage.ts`).
 4. `src/eis/` — Pure EIS/CC/Arrhenius domain logic, spectrum state, `.ecproject` unified archive, browser `fallbackParsers.ts`, and focused EIS/DRT/CC `bridge.ts`.
+   - **May import** `eis/`, `platform/`, and `science/` only.
 5. `src/product/` — Pure GITT/DCR domain models, protocols, minimal experiment recipe rules, series visibility, and project status projections.
 6. `src/app/` — Application orchestration: analysis pipeline, recipe management, `materialAdaptation.ts`, `demo/`, project persistence/archives, XLSX/CSV/Origin export builders (`plotExportShared.ts`), worker protocols (`*WorkerProtocol.ts`) & worker clients (`normalizeWorker.ts`, `projectWorker.ts`, `useBatchAnalysis.ts`), and `workbenchTypes.ts`.
    - **Must not** import `eis/`, `components/`, `workspaces/`, `shell/`, or `App.tsx`.

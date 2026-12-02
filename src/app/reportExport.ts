@@ -1,4 +1,4 @@
-import type { XlsxCellValue, XlsxSheet } from './xlsx';
+import type { XlsxCellValue, XlsxSheet } from '../platform/xlsx';
 
 export type ReportExportScopeV1 = 'dcr' | 'gitt' | 'project';
 export type ReportRowV1 = Record<string, XlsxCellValue>;

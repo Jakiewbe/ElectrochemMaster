@@ -229,7 +229,7 @@ export function CrossModalWorkbench({
     const startedEpoch = projectEpochRef.current;
     try {
       setExportBusy(true);
-      const { createXlsxWorkbook } = await import('../app/xlsx');
+      const { createXlsxWorkbook } = await import('../platform/xlsx');
       const sheets = buildJointWorkbookSheets({
         eisPoints,
         visibleGittSeries,

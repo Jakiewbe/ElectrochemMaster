@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useState } from 'react';
 import { arrayMinMax } from '../../eis/arrayBounds';
 import type { NativeDrtResult } from '../../eis/types';
 import { fmtSci, niceTicks } from './plotAxis';

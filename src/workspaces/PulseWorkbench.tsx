@@ -437,8 +437,6 @@ export function PulseWorkbench({
     () => canonicalizeScientificJson(recipe) !== canonicalizeScientificJson(analysisRecipe),
     [analysisRecipe, recipe],
   );
-  const gittRecipePending = blockedGittDraftRecipePlans.length > 0 ||
-    (gittDraftRecipePlans.length > 0 && recipeHasUncommittedChanges);
   const projectAnalysisSummary = summarizeProjectAnalysisStatusV1({
     analysisPending,
     pendingAnalysisCount: pendingCount,
@@ -3606,7 +3604,7 @@ export function PulseWorkbench({
         hideSphericalFoExceeded,
       });
       exportStage = 'build_xlsx';
-      const { createXlsxWorkbook } = await import('../app/xlsx');
+      const { createXlsxWorkbook } = await import('../platform/xlsx');
       const blob = await createXlsxWorkbook(sheets);
             exportStage = 'save_file';
       const saved = await downloadBlob(`${selectedEntry.loaded.fileName}.analysis.xlsx`, blob, canCommit);
@@ -3658,7 +3656,7 @@ export function PulseWorkbench({
       exportStage = 'build_report_data';
       const data = buildReportData(scope);
       exportStage = 'build_xlsx';
-      const { createXlsxWorkbook } = await import('../app/xlsx');
+      const { createXlsxWorkbook } = await import('../platform/xlsx');
       if (!canCommit()) return;
       const blob = await createXlsxWorkbook(buildReportSheets({
         ...data,
@@ -3707,7 +3705,7 @@ export function PulseWorkbench({
       await nextPaint();
       if (!canCommit()) return;
       exportStage = 'build_report_data';
-      const { createXlsxWorkbook } = await import('../app/xlsx');
+      const { createXlsxWorkbook } = await import('../platform/xlsx');
       if (!canCommit()) return;
       const data = buildReportData('project');
       exportStage = 'build_xlsx';

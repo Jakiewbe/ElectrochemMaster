@@ -1,4 +1,4 @@
-import type { XlsxCellValue, XlsxSheet } from '../../app/xlsx';
+import type { XlsxCellValue, XlsxSheet } from '../../platform/xlsx';
 import { formatCompactNumber } from '../../components/formatters';
 import type { ArrheniusFitResult } from '../../eis/arrhenius';
 import type { CCCurve, FitOutcome } from '../../eis/types';

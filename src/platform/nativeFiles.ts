@@ -86,32 +86,3 @@ export async function readNativeFileBytes(path: string): Promise<Uint8Array> {
   }
   return new Uint8Array(raw);
 }
-
-export async function pickUniversalNativePaths(): Promise<string[] | null> {
-  if (!isTauriRuntime()) return null;
-  const selected = await open({
-    multiple: true,
-    filters: [
-      {
-        name: '电化学实验与工程归档 (.bin, .txt, .csv, .tsv, .mpt, .xlsx, .ndax, .ndc, .cex, .ecproject, .pulselab, .json)',
-        extensions: [
-          'bin',
-          'txt',
-          'csv',
-          'tsv',
-          'mpt',
-          'xlsx',
-          'ndax',
-          'ndc',
-          'cex',
-          'ecproject',
-          'pulselab',
-          'ecmaster',
-          'json',
-        ],
-      },
-    ],
-  });
-  if (!selected) return null;
-  return Array.isArray(selected) ? selected : [selected];
-}

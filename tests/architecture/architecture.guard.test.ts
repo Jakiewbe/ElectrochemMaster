@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { classifyFileHeader } from '../../src/platform/fileClassification';
 import goldenFixture from '../fixtures/file-classification-golden.json';
@@ -7,6 +8,16 @@ import lineBudget from './line-budget.json';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const SRC_ROOT = path.join(REPO_ROOT, 'src');
+
+interface ImportEdge {
+  target: string;
+  isTypeOnly: boolean;
+}
+
+interface ExternalImport {
+  specifier: string;
+  isTypeOnly: boolean;
+}
 
 function walkFiles(dir: string, predicate: (absPath: string) => boolean): string[] {
   if (!fs.existsSync(dir)) return [];
@@ -26,20 +37,96 @@ function toPosixRel(base: string, absPath: string): string {
   return path.relative(base, absPath).replace(/\\/g, '/');
 }
 
-function extractImportSpecifiers(source: string): string[] {
-  const specs: string[] = [];
-  const patterns = [
-    /(?:^|[\s;])(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/gm,
-    /import\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /new\s+URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/g,
-  ];
-  for (const pattern of patterns) {
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(source)) !== null) {
-      if (match[1]) specs.push(match[1]);
-    }
+function parseSourceFile(absPath: string, source: string): ts.SourceFile {
+  const scriptKind = absPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  return ts.createSourceFile(absPath, source, ts.ScriptTarget.Latest, true, scriptKind);
+}
+
+function isImportDeclarationTypeOnly(node: ts.ImportDeclaration): boolean {
+  const clause = node.importClause;
+  if (!clause) return false; // side-effect import
+  if (clause.isTypeOnly) return true;
+  if (clause.name) return false; // runtime default import
+  const bindings = clause.namedBindings;
+  if (!bindings) return false;
+  if (ts.isNamespaceImport(bindings)) return false;
+  return bindings.elements.length > 0 && bindings.elements.every((el) => el.isTypeOnly);
+}
+
+function isExportDeclarationTypeOnly(node: ts.ExportDeclaration): boolean {
+  if (node.isTypeOnly) return true;
+  if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+    return (
+      node.exportClause.elements.length > 0 &&
+      node.exportClause.elements.every((el) => el.isTypeOnly)
+    );
   }
+  return false;
+}
+
+function extractImportsFromAst(sf: ts.SourceFile): ExternalImport[] {
+  const specs: ExternalImport[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      specs.push({
+        specifier: node.moduleSpecifier.text,
+        isTypeOnly: isImportDeclarationTypeOnly(node),
+      });
+    } else if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      specs.push({
+        specifier: node.moduleSpecifier.text,
+        isTypeOnly: isExportDeclarationTypeOnly(node),
+      });
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      specs.push({ specifier: node.arguments[0].text, isTypeOnly: false });
+    } else if (
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'URL' &&
+      node.arguments &&
+      node.arguments.length >= 2 &&
+      ts.isStringLiteralLike(node.arguments[0]) &&
+      ts.isPropertyAccessExpression(node.arguments[1]) &&
+      node.arguments[1].name.text === 'url' &&
+      ts.isMetaProperty(node.arguments[1].expression)
+    ) {
+      specs.push({ specifier: node.arguments[0].text, isTypeOnly: false });
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
   return specs;
+}
+
+function extractInvokedTauriCommands(sf: ts.SourceFile): string[] {
+  const cmds: string[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      (node.expression.text === 'invoke' || node.expression.text === 'tauriInvoke') &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      cmds.push(node.arguments[0].text);
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+  return cmds;
 }
 
 function buildProductionImportGraph() {
@@ -48,25 +135,31 @@ function buildProductionImportGraph() {
     (abs) => /\.(ts|tsx)$/.test(abs) && !/\.test\.(ts|tsx)$/.test(abs),
   );
   const prodRelSet = new Set(prodAbsFiles.map((abs) => toPosixRel(SRC_ROOT, abs)));
-  const edges = new Map<string, Set<string>>();
-  const externalImports = new Map<string, Set<string>>();
+  const edges = new Map<string, Map<string, boolean>>(); // from -> (to -> isTypeOnly; false wins if any runtime import)
+  const externalImports = new Map<string, Map<string, boolean>>();
   const incoming = new Map<string, Set<string>>();
+  const sourceFiles = new Map<string, ts.SourceFile>();
 
   for (const rel of prodRelSet) {
-    edges.set(rel, new Set());
-    externalImports.set(rel, new Set());
+    edges.set(rel, new Map());
+    externalImports.set(rel, new Map());
     incoming.set(rel, new Set());
   }
 
   for (const abs of prodAbsFiles) {
     const fromRel = toPosixRel(SRC_ROOT, abs);
     const source = fs.readFileSync(abs, 'utf8');
-    for (const spec of extractImportSpecifiers(source)) {
-      if (!spec.startsWith('.')) {
-        externalImports.get(fromRel)!.add(spec);
+    const sf = parseSourceFile(abs, source);
+    sourceFiles.set(fromRel, sf);
+
+    for (const { specifier, isTypeOnly } of extractImportsFromAst(sf)) {
+      if (!specifier.startsWith('.')) {
+        const extMap = externalImports.get(fromRel)!;
+        const prev = extMap.get(specifier);
+        extMap.set(specifier, prev === undefined ? isTypeOnly : prev && isTypeOnly);
         continue;
       }
-      const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), spec));
+      const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), specifier));
       const candidates = [
         base,
         `${base}.ts`,
@@ -76,16 +169,18 @@ function buildProductionImportGraph() {
       ];
       const resolved = candidates.find((candidate) => prodRelSet.has(candidate));
       if (resolved && resolved !== fromRel) {
-        edges.get(fromRel)!.add(resolved);
+        const edgeMap = edges.get(fromRel)!;
+        const prev = edgeMap.get(resolved);
+        edgeMap.set(resolved, prev === undefined ? isTypeOnly : prev && isTypeOnly);
         incoming.get(resolved)!.add(fromRel);
       }
     }
   }
 
-  return { prodAbsFiles, prodRelSet, edges, externalImports, incoming };
+  return { prodAbsFiles, prodRelSet, edges, externalImports, incoming, sourceFiles };
 }
 
-function findStronglyConnectedCycles(edges: Map<string, Set<string>>): string[][] {
+function findStronglyConnectedCycles(edges: Map<string, Map<string, boolean>>): string[][] {
   let nextIndex = 0;
   const indexByNode = new Map<string, number>();
   const lowlinkByNode = new Map<string, number>();
@@ -100,7 +195,7 @@ function findStronglyConnectedCycles(edges: Map<string, Set<string>>): string[][
     stack.push(node);
     onStack.add(node);
 
-    for (const target of edges.get(node) ?? []) {
+    for (const target of (edges.get(node) ?? new Map()).keys()) {
       if (!indexByNode.has(target)) {
         visit(target);
         lowlinkByNode.set(node, Math.min(lowlinkByNode.get(node)!, lowlinkByNode.get(target)!));
@@ -163,18 +258,28 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     expect(orphans, `Orphan production files:\n${orphans.join('\n')}`).toEqual([]);
   });
 
-  it('enforces unidirectional layer boundaries across src/', () => {
+  it('enforces unidirectional layer boundaries across src/ (TypeScript AST)', () => {
     const { edges, externalImports } = buildProductionImportGraph();
     const violations: string[] = [];
 
     const layerOf = (rel: string) => (rel.includes('/') ? rel.split('/')[0] : 'root');
+    const WORKER_ALLOWED_APP_RUNTIME = new Set([
+      'app/analyze.ts',
+      'app/project.ts',
+      'app/projectArchive.ts',
+      'app/recipe.ts',
+    ]);
+    const WORKER_PROTOCOL_RE = /^app\/[A-Za-z0-9]+WorkerProtocol\.ts$/;
 
     for (const [from, targets] of edges.entries()) {
       const fromLayer = layerOf(from);
-      const externals = externalImports.get(from) ?? new Set<string>();
+      const externals = externalImports.get(from) ?? new Map<string, boolean>();
 
-      for (const ext of externals) {
-        if ((fromLayer === 'science' || fromLayer === 'adapters' || fromLayer === 'product') && (ext === 'react' || ext.startsWith('react/') || ext.startsWith('@tauri-apps/'))) {
+      for (const [ext] of externals.entries()) {
+        if (
+          (fromLayer === 'science' || fromLayer === 'adapters' || fromLayer === 'product') &&
+          (ext === 'react' || ext.startsWith('react/') || ext.startsWith('@tauri-apps/'))
+        ) {
           violations.push(`${from} (pure layer) must not import ${ext}`);
         }
         if (ext.startsWith('@tauri-apps/') && fromLayer !== 'platform' && from !== 'eis/bridge.ts') {
@@ -182,8 +287,10 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
         }
       }
 
-      for (const to of targets) {
+      for (const [to, isTypeOnly] of targets.entries()) {
         const toLayer = layerOf(to);
+        const edge: ImportEdge = { target: to, isTypeOnly };
+
         if (fromLayer === 'science' && toLayer !== 'science') {
           violations.push(`science/ leaf violation: ${from} -> ${to}`);
         }
@@ -196,26 +303,35 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
         if (fromLayer === 'app' && ['workspaces', 'components', 'root', 'eis', 'shell'].includes(toLayer)) {
           violations.push(`app/ boundary violation: ${from} -> ${to}`);
         }
-        if (fromLayer === 'platform' && !['platform', 'eis'].includes(toLayer)) {
-          violations.push(`platform/ boundary violation: ${from} -> ${to}`);
+        if (fromLayer === 'platform') {
+          const allowedEisTypeOnly = to === 'eis/types.ts' && edge.isTypeOnly;
+          if (toLayer !== 'platform' && !allowedEisTypeOnly) {
+            violations.push(
+              `platform/ may only import platform/ or type-only eis/types.ts: ${from} -> ${to} (typeOnly=${edge.isTypeOnly})`,
+            );
+          }
         }
-        if (fromLayer === 'platform' && toLayer === 'eis' && to !== 'eis/types.ts') {
-          violations.push(`platform/ may only import type contracts from eis/types.ts: ${from} -> ${to}`);
+        if (fromLayer === 'eis' && !['eis', 'platform', 'science'].includes(toLayer)) {
+          violations.push(`eis/ boundary violation (allowlist: eis, platform, science): ${from} -> ${to}`);
         }
-        if (fromLayer === 'components' && ['workspaces', 'root', 'shell'].includes(toLayer)) {
+        if (fromLayer === 'workers') {
+          const allowedWorkerLayer = ['workers', 'science', 'adapters', 'product'].includes(toLayer);
+          const allowedWorkerAppRuntime = WORKER_ALLOWED_APP_RUNTIME.has(to);
+          const allowedWorkerProtocol = WORKER_PROTOCOL_RE.test(to) && edge.isTypeOnly;
+          if (!allowedWorkerLayer && !allowedWorkerAppRuntime && !allowedWorkerProtocol) {
+            violations.push(
+              `workers/ boundary violation (pure layers, protocol types, or whitelisted pure app executors only): ${from} -> ${to}`,
+            );
+          }
+        }
+        if (fromLayer === 'components' && ['workspaces', 'root', 'shell', 'workers'].includes(toLayer)) {
           violations.push(`components/ boundary violation: ${from} -> ${to}`);
         }
-        if (fromLayer === 'workspaces' && (to === 'App.tsx' || toLayer === 'shell' || toLayer === 'workers')) {
-          violations.push(`workspaces/ must not import root App.tsx, shell/, or workers/: ${from} -> ${to}`);
+        if (fromLayer === 'workspaces' && ['root', 'shell', 'workers'].includes(toLayer)) {
+          violations.push(`workspaces/ must not import root, shell/, or workers/: ${from} -> ${to}`);
         }
-        if (fromLayer === 'shell' && to === 'App.tsx') {
-          violations.push(`shell/ must not import root App.tsx: ${from} -> ${to}`);
-        }
-        if (fromLayer === 'eis' && ['workspaces', 'shell', 'root'].includes(toLayer)) {
-          violations.push(`eis/ boundary violation: ${from} -> ${to}`);
-        }
-        if (fromLayer === 'workers' && ['app/projectWorker.ts', 'app/useBatchAnalysis.ts'].includes(to)) {
-          violations.push(`workers/ must import protocol types, not worker clients: ${from} -> ${to}`);
+        if (fromLayer === 'shell' && toLayer === 'root' && !(to === 'theme.ts' && edge.isTypeOnly)) {
+          violations.push(`shell/ must not import root modules (except type-only theme.ts): ${from} -> ${to}`);
         }
       }
     }
@@ -277,15 +393,11 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     }
     expect(registered.size).toBeGreaterThan(10);
 
+    const { sourceFiles } = buildProductionImportGraph();
     const invoked = new Set<string>();
-    const prodFiles = walkFiles(
-      SRC_ROOT,
-      (abs) => /\.(ts|tsx)$/.test(abs) && !/\.test\.(ts|tsx)$/.test(abs),
-    );
-    for (const abs of prodFiles) {
-      const source = fs.readFileSync(abs, 'utf8');
-      for (const match of source.matchAll(/\b(?:invoke|tauriInvoke)(?:<[^>\n]+>)?\(\s*['"]([a-z0-9_]+)['"]/g)) {
-        invoked.add(match[1]);
+    for (const sf of sourceFiles.values()) {
+      for (const cmd of extractInvokedTauriCommands(sf)) {
+        invoked.add(cmd);
       }
     }
 
@@ -335,13 +447,17 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     expect(readmeBadge).toBe(pkg.version);
   });
 
-  it('enforces file line-count ratchet budgets so monoliths only shrink', () => {
+  it('enforces file line-count ratchet budgets across TS, Rust, and Python modules', () => {
     const budgetFiles = lineBudget.files as Record<string, number>;
+    const dirCeilings = (lineBudget.defaultMaxDirLines ?? {}) as Record<string, number>;
     const violations: string[] = [];
 
     for (const [relPath, maxLines] of Object.entries(budgetFiles)) {
       const abs = path.join(REPO_ROOT, relPath);
-      if (!fs.existsSync(abs)) continue;
+      if (!fs.existsSync(abs)) {
+        violations.push(`${relPath}: configured in line-budget.json but file does not exist (stale budget entry)`);
+        continue;
+      }
       const lineCount = fs.readFileSync(abs, 'utf8').split(/\r?\n/).length;
       if (lineCount > maxLines) {
         violations.push(`${relPath}: ${lineCount} lines exceeds budget ${maxLines}`);
@@ -358,6 +474,19 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
       const lineCount = fs.readFileSync(abs, 'utf8').split(/\r?\n/).length;
       if (lineCount > lineBudget.defaultMaxSrcTsLines) {
         violations.push(`${rel}: ${lineCount} lines exceeds default ceiling ${lineBudget.defaultMaxSrcTsLines}`);
+      }
+    }
+
+    for (const [dirRel, maxLines] of Object.entries(dirCeilings)) {
+      const dirAbs = path.join(REPO_ROOT, dirRel);
+      const files = walkFiles(dirAbs, (abs) => /\.(rs|py)$/.test(abs));
+      for (const abs of files) {
+        const rel = toPosixRel(REPO_ROOT, abs);
+        if (rel in budgetFiles) continue;
+        const lineCount = fs.readFileSync(abs, 'utf8').split(/\r?\n/).length;
+        if (lineCount > maxLines) {
+          violations.push(`${rel}: ${lineCount} lines exceeds directory ceiling ${maxLines}`);
+        }
       }
     }
 

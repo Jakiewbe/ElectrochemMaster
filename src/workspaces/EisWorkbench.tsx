@@ -139,6 +139,8 @@ export function EisWorkbench({
   const [overlayKeys, setOverlayKeys] = useState<string[]>([]);
   const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
   const [bottomChartTab, setBottomChartTab] = useState<BottomChartTab>('residual');
+  const [showOutliersList, setShowOutliersList] = useState(false);
+  const [showSecondaryPanel, setShowSecondaryPanel] = useState(false);
 
   // Per-spectrum fit, frequency filter, point mask, and split settings (lifted to App when mounted)
   const [internalSettingsByKey, setInternalSettingsByKey] = useState<
@@ -1598,6 +1600,10 @@ export function EisWorkbench({
                   exportFmt={exportFmt}
                   busyText={busyText}
                   copiedSummary={copiedSummary}
+                  showOutliersList={showOutliersList}
+                  showSecondaryPanel={showSecondaryPanel}
+                  onToggleOutliersList={() => setShowOutliersList((v) => !v)}
+                  onToggleSecondaryPanel={() => setShowSecondaryPanel((v) => !v)}
                   onFMinDraftChange={setFMinDraft}
                   onFMaxDraftChange={setFMaxDraft}
                   onUpdateSettings={updateSettingsForKey}

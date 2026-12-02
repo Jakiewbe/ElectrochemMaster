@@ -28,6 +28,7 @@ from origin_styles import (
     compact_gradient_legend_text,
     discrete_hex,
     evenly_spaced_indices,
+    finalize_staged_opju,
     gradient_hex,
     hex_to_ocolor,
     hex_to_rgb,
@@ -37,6 +38,7 @@ from origin_styles import (
     origin_lock,
     resolve_style_preset,
     short_label,
+    staged_opju_path,
     style_2d_layer,
     style_borderless_legend,
     symbol_kind_for,
@@ -723,8 +725,7 @@ def build_eis_origin_project(payload: Dict[str, Any], out_opju: Path) -> str:
     src_tpl_dir = Path(__file__).resolve().parent / "templates"
     out_p = out_opju.resolve()
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    if out_p.exists():
-        out_p.unlink()
+    tmp_p = staged_opju_path(out_p)
 
     work_root = Path(tempfile.mkdtemp(prefix="ecm_eis_tpl_"))
     try:
@@ -749,10 +750,17 @@ def build_eis_origin_project(payload: Dict[str, Any], out_opju: Path) -> str:
                     _append_drt_section(op, tpl_dir, drt_curves, preset)
 
                 op.pe.cd("/")
-                op.save(win_path(out_p))
-                return win_path(out_p)
+                op.save(win_path(tmp_p))
             finally:
                 op.exit()
+        return finalize_staged_opju(tmp_p, out_p)
+    except BaseException:
+        try:
+            if tmp_p.exists():
+                tmp_p.unlink()
+        except OSError:
+            pass
+        raise
     finally:
         shutil.rmtree(work_root, ignore_errors=True)
 

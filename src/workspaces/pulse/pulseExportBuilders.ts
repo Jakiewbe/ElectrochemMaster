@@ -13,7 +13,7 @@ import {
 } from '../../app/gittPlotExport';
 import type { ReportRowV1, ReportSheetInputV1 } from '../../app/reportExport';
 import type { BatchAnalysisEntryV1 } from '../../app/useBatchAnalysis';
-import type { XlsxSheet } from '../../app/xlsx';
+import type { XlsxSheet } from '../../platform/xlsx';
 import type { DcrBatchEventV1, DcrBatchPointKeyV1 } from '../../product/dcr';
 import {
   buildGittPlotExportBundleV1,

@@ -16,9 +16,24 @@
       "expected": "eis"
     },
     {
+      "name": "chi_eis_offset31.bin",
+      "headUtf8": "0123456789012345678901234567890IMP                              ",
+      "expected": "eis"
+    },
+    {
+      "name": "short_chi_eis.bin",
+      "headUtf8": "01234567IMP",
+      "expected": "unknown"
+    },
+    {
       "name": "chi_cp.bin",
       "headUtf8": "01234567CP      Chronopotentiometry                                                                 ",
       "expected": "cc"
+    },
+    {
+      "name": "short_chi_cp.bin",
+      "headUtf8": "01234567CP      Chronopotentiometry",
+      "expected": "unknown"
     },
     {
       "name": "chi_istep.bin",

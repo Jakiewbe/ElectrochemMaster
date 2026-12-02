@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import uuid
 
 
 _LOCK_PATH = Path(os.environ.get("TEMP", r"C:\Windows\Temp")) / "electrochemmaster_origin_com.lock"
@@ -624,3 +625,18 @@ def style_borderless_legend(
 
 def legend_entry(plot_idx: int, label: str, preset: OriginStylePreset) -> str:
     return f"\\l({plot_idx}) {bold_wrap(label, preset.legend_bold)}"
+
+
+def staged_opju_path(out_p: Path) -> Path:
+    """Return a unique same-directory temporary .opju path for atomic overwrite."""
+    suffix = out_p.suffix if out_p.suffix else ".opju"
+    token = f"{os.getpid()}_{uuid.uuid4().hex[:8]}"
+    return out_p.with_name(f"{out_p.stem}.__ecmtmp_{token}{suffix}")
+
+
+def finalize_staged_opju(tmp_p: Path, out_p: Path) -> str:
+    """Atomically replace `out_p` with `tmp_p` after OriginPro has exited cleanly."""
+    if not tmp_p.is_file():
+        raise RuntimeError(f"OriginPro did not produce staged project file: {tmp_p}")
+    os.replace(str(tmp_p), str(out_p))
+    return win_path(out_p)

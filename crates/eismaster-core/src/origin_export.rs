@@ -555,25 +555,75 @@ fn check_origin_com_ready() -> Result<(), String> {
     Err("Origin (.opju) 导出依赖 Windows 版 OriginPro 组件，当前系统不支持直接调用。".to_string())
 }
 
-/// Fast preflight check invoked before opening the native Save File dialog.
-pub fn preflight_origin_export(origin_bridge_dir: &Path) -> Result<(), String> {
-    if !origin_bridge_dir.join("export_eis_origin.py").is_file()
-        || !origin_bridge_dir.join("export_pulse_origin.py").is_file()
-    {
+pub const REQUIRED_ORIGIN_BRIDGE_FILES: &[&str] = &[
+    "origin_styles.py",
+    "export_eis_origin.py",
+    "export_pulse_origin.py",
+    "pulse_data.py",
+    "pulse_gitt.py",
+    "pulse_dcr.py",
+];
+
+fn verify_origin_bridge_files(origin_bridge_dir: &Path) -> Result<(), String> {
+    let missing: Vec<&str> = REQUIRED_ORIGIN_BRIDGE_FILES
+        .iter()
+        .copied()
+        .filter(|name| !origin_bridge_dir.join(name).is_file())
+        .collect();
+    if !missing.is_empty() {
         return Err(format!(
-            "未找到软件内置的 Origin 导出脚本目录（{}），请重新完整安装软件后再试。",
-            origin_bridge_dir.display()
+            "软件内置的 Origin 导出脚本目录（{}）缺少必需文件（{}），请重新完整安装软件后再试。",
+            origin_bridge_dir.display(),
+            missing.join(", ")
         ));
     }
+    Ok(())
+}
+
+fn verify_origin_bridge_imports(py_exe: &Path, origin_bridge_dir: &Path) -> Result<(), String> {
+    let bridge_arg = strip_win_extended_prefix(origin_bridge_dir);
+    let mut cmd = Command::new(py_exe);
+    configure_clean_python_command(&mut cmd);
+    cmd.args([
+        "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); import export_eis_origin, export_pulse_origin",
+        bridge_arg.as_str(),
+    ]);
+    match run_command_with_timeout(&mut cmd, Duration::from_secs(10)) {
+        Ok(TimedCommandOutcome::Completed(out)) if out.status.success() => Ok(()),
+        Ok(TimedCommandOutcome::Completed(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let detail = stderr
+                .lines()
+                .chain(stdout.lines())
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with("Traceback "))
+                .unwrap_or("导入脚本失败");
+            Err(format!(
+                "软件内置的 Origin 导出脚本初始化检查失败（{detail}），请重新完整安装软件后再试。"
+            ))
+        }
+        Ok(TimedCommandOutcome::TimedOut) => Err(
+            "检查软件内置 Origin 导出脚本时超时，请关闭占用 Python 进程后重试。".to_string(),
+        ),
+        Err(e) => Err(format!("启动内置 Origin 导出预检失败: {e}")),
+    }
+}
+
+/// Fast preflight check invoked before opening the native Save File dialog.
+pub fn preflight_origin_export(origin_bridge_dir: &Path) -> Result<(), String> {
+    verify_origin_bridge_files(origin_bridge_dir)?;
 
     check_origin_com_ready()?;
 
-    if discover_python_with_originpro_near(Some(origin_bridge_dir)).is_none() {
-        return Err(
-            "软件内置的 Origin 桥接运行组件（origin_runtime）缺失或不完整，请使用安装包重新安装软件后再试。"
-                .to_string(),
-        );
-    }
+    let py_exe = discover_python_with_originpro_near(Some(origin_bridge_dir)).ok_or_else(|| {
+        "软件内置的 Origin 桥接运行组件（origin_runtime）缺失或不完整，请使用安装包重新安装软件后再试。"
+            .to_string()
+    })?;
+
+    verify_origin_bridge_imports(&py_exe, origin_bridge_dir)?;
 
     Ok(())
 }
@@ -644,6 +694,9 @@ fn run_origin_python_script(
             "未找到软件内置的 Origin 导出脚本（{}），请重新安装软件后再试。",
             script_path.display()
         ));
+    }
+    if let Some(bridge_dir) = script_path.parent() {
+        verify_origin_bridge_files(bridge_dir)?;
     }
 
     check_origin_com_ready()?;
@@ -1096,12 +1149,42 @@ mod tests {
         });
 
         let out_opju = env::temp_dir().join("electrochemmaster_test_pulse_origin.opju");
-        let _ = std::fs::remove_file(&out_opju);
+        std::fs::write(&out_opju, b"pre-existing-opju-sentinel").unwrap();
         let saved = export_pulse_to_origin_opju(&bridge_dir, &out_opju, &payload)
             .expect("export GITT+DCR to .opju");
         assert!(saved.is_file());
         let meta = std::fs::metadata(&saved).unwrap();
         assert!(meta.len() > 20_000, "unexpectedly small pulse .opju: {}", meta.len());
         let _ = std::fs::remove_file(&saved);
+    }
+
+    #[test]
+    fn preflight_origin_export_rejects_missing_pulse_submodule() {
+        let tmp_dir = env::temp_dir().join(format!(
+            "electrochemmaster_preflight_missing_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        for name in REQUIRED_ORIGIN_BRIDGE_FILES {
+            if *name != "pulse_dcr.py" {
+                std::fs::write(tmp_dir.join(name), "# stub\n").unwrap();
+            }
+        }
+        let err = preflight_origin_export(&tmp_dir).expect_err("missing pulse_dcr.py must fail preflight");
+        assert!(err.contains("pulse_dcr.py"), "unexpected preflight error: {err}");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn preflight_origin_export_passes_on_real_bridge_when_origin_available() {
+        if check_origin_com_ready().is_err() || discover_python_with_originpro().is_none() {
+            return;
+        }
+        let bridge_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("origin_bridge");
+        preflight_origin_export(&bridge_dir).expect("preflight should validate all origin_bridge modules");
     }
 }

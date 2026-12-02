@@ -1,4 +1,4 @@
-"""Pure-Python unit tests for origin_bridge.pulse_data (no OriginPro COM required)."""
+"""Pure-Python unit tests for origin_bridge (no OriginPro COM required)."""
 
 from __future__ import annotations
 
@@ -8,13 +8,170 @@ import importlib
 import math
 from pathlib import Path
 import sys
+import tempfile
+import types
 import unittest
+from unittest import mock
 
 BRIDGE_DIR = str(Path(__file__).resolve().parents[2] / "origin_bridge")
 if BRIDGE_DIR not in sys.path:
     sys.path.insert(0, BRIDGE_DIR)
 
+import export_eis_origin  # noqa: E402
+import export_pulse_origin  # noqa: E402
 import pulse_data  # noqa: E402
+
+
+_BUILTIN_NAMES = set(dir(builtins)) | {
+    "__file__",
+    "__name__",
+    "__doc__",
+    "__package__",
+    "__spec__",
+}
+
+
+def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") -> list[tuple[int, str]]:
+    """Static AST checker that detects unbound Name(Load) references across Python scopes."""
+    tree = ast.parse(source, filename=filename)
+    missing: list[tuple[int, str]] = []
+
+    def collect_targets(node: ast.AST, target_set: set[str]) -> None:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            target_set.add(node.id)
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            for elt in node.elts:
+                collect_targets(elt, target_set)
+        elif isinstance(node, ast.Starred):
+            collect_targets(node.value, target_set)
+
+    def collect_defs(parent: ast.AST, target_set: set[str]) -> None:
+        for ch in ast.iter_child_nodes(parent):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                target_set.add(ch.name)
+            elif isinstance(ch, ast.Import):
+                for alias in ch.names:
+                    target_set.add(alias.asname or alias.name.split(".")[0])
+            elif isinstance(ch, ast.ImportFrom):
+                for alias in ch.names:
+                    target_set.add(alias.asname or alias.name)
+            elif isinstance(ch, ast.Assign):
+                for tgt in ch.targets:
+                    collect_targets(tgt, target_set)
+            elif isinstance(ch, ast.AnnAssign):
+                collect_targets(ch.target, target_set)
+            elif isinstance(ch, ast.AugAssign):
+                collect_targets(ch.target, target_set)
+            elif isinstance(ch, (ast.For, ast.AsyncFor)):
+                collect_targets(ch.target, target_set)
+                collect_defs(ch, target_set)
+            elif isinstance(ch, (ast.With, ast.AsyncWith)):
+                for item in ch.items:
+                    if item.optional_vars is not None:
+                        collect_targets(item.optional_vars, target_set)
+                collect_defs(ch, target_set)
+            elif isinstance(ch, ast.ExceptHandler):
+                if ch.name:
+                    target_set.add(ch.name)
+                collect_defs(ch, target_set)
+            elif isinstance(ch, ast.NamedExpr):
+                collect_targets(ch.target, target_set)
+            elif isinstance(
+                ch,
+                (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda),
+            ):
+                pass
+            else:
+                collect_defs(ch, target_set)
+
+    def check_node(node: ast.AST, cur: set[str], method_outer: set[str] | None = None) -> None:
+        enclosing_for_methods = cur if method_outer is None else method_outer
+
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load) and node.id not in cur:
+                missing.append((node.lineno, node.id))
+            return
+
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                check_node(dec, cur)
+            for default in node.args.defaults + node.args.kw_defaults:
+                if default is not None:
+                    check_node(default, cur)
+            visit_function_scope(node, enclosing_for_methods)
+            return
+
+        if isinstance(node, ast.ClassDef):
+            for dec in node.decorator_list:
+                check_node(dec, cur)
+            for base in node.bases:
+                check_node(base, cur)
+            for kw in node.keywords:
+                check_node(kw.value, cur)
+            # Python class body is NOT a lexical closure for methods (PEP 227):
+            # class-body statements see class locals, but methods inside resolve against `cur`.
+            class_scope = set(cur)
+            collect_defs(node, class_scope)
+            for stmt in node.body:
+                check_node(stmt, class_scope, method_outer=cur)
+            return
+
+        if isinstance(node, ast.Lambda):
+            for default in node.args.defaults + node.args.kw_defaults:
+                if default is not None:
+                    check_node(default, cur)
+            visit_function_scope(node, cur)
+            return
+
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            comp_scope = set(cur)
+            for gen in node.generators:
+                check_node(gen.iter, comp_scope)
+                collect_targets(gen.target, comp_scope)
+                for if_cond in gen.ifs:
+                    check_node(if_cond, comp_scope)
+            if isinstance(node, ast.DictComp):
+                check_node(node.key, comp_scope)
+                check_node(node.value, comp_scope)
+            else:
+                check_node(node.elt, comp_scope)
+            return
+
+        if isinstance(node, ast.AnnAssign):
+            # Skip stringified / postponed type annotations (`from __future__ import annotations`).
+            if not isinstance(node.target, ast.Name):
+                check_node(node.target, cur)
+            if node.value is not None:
+                check_node(node.value, cur)
+            return
+
+        for ch in ast.iter_child_nodes(node):
+            check_node(ch, cur)
+
+    def visit_function_scope(
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+        outer: set[str],
+    ) -> None:
+        local = set(outer)
+        for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+            local.add(arg.arg)
+        if node.args.vararg:
+            local.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            local.add(node.args.kwarg.arg)
+        if isinstance(node, ast.Lambda):
+            check_node(node.body, local)
+        else:
+            collect_defs(node, local)
+            for stmt in node.body:
+                check_node(stmt, local)
+
+    module_scope = set(_BUILTIN_NAMES)
+    collect_defs(tree, module_scope)
+    for stmt in tree.body:
+        check_node(stmt, module_scope)
+
+    return sorted(set(missing))
 
 
 class PulseDataTests(unittest.TestCase):
@@ -77,135 +234,95 @@ class PulseDataTests(unittest.TestCase):
         self.assertEqual(pulse_data._contrast_fit_hex("#D84B5C"), "#1F5AA6")
         self.assertEqual(pulse_data._contrast_fit_hex("#1F5AA6"), "#D84B5C")
 
+    def test_ast_guard_catches_undefined_in_comprehensions_defaults_and_class_methods(self) -> None:
+        comp_missing = find_undefined_symbols_in_source(
+            "def f():\n    return [missing_elt for x in missing_iter if missing_cond]\n"
+        )
+        self.assertEqual(
+            [name for _, name in comp_missing],
+            ["missing_cond", "missing_elt", "missing_iter"],
+        )
+
+        default_missing = find_undefined_symbols_in_source(
+            "def f(a=missing_default):\n    val: int = missing_val\n    return a + val\n"
+        )
+        self.assertEqual(
+            [name for _, name in default_missing],
+            ["missing_default", "missing_val"],
+        )
+
+        class_method_missing = find_undefined_symbols_in_source(
+            "class Box:\n    attr = 1\n    def method(self):\n        return attr\n"
+        )
+        self.assertEqual([name for _, name in class_method_missing], ["attr"])
+
     def test_all_origin_bridge_modules_import_and_have_no_undefined_symbols(self) -> None:
-        builtin_names = set(dir(builtins)) | {
-            "__file__",
-            "__name__",
-            "__doc__",
-            "__package__",
-            "__spec__",
-        }
         bridge_root = Path(BRIDGE_DIR)
-
-        def collect_targets(node: ast.AST, target_set: set[str]) -> None:
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                target_set.add(node.id)
-            elif isinstance(node, (ast.Tuple, ast.List)):
-                for elt in node.elts:
-                    collect_targets(elt, target_set)
-            elif isinstance(node, ast.Starred):
-                collect_targets(node.value, target_set)
-
-        def find_undefined(path: Path) -> list[tuple[int, str]]:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            missing: list[tuple[int, str]] = []
-
-            def visit_scope(node: ast.AST, outer: set[str]) -> None:
-                local = set(outer)
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                    for arg in (
-                        node.args.posonlyargs + node.args.args + node.args.kwonlyargs
-                    ):
-                        local.add(arg.arg)
-                    if node.args.vararg:
-                        local.add(node.args.vararg.arg)
-                    if node.args.kwarg:
-                        local.add(node.args.kwarg.arg)
-
-                def collect_defs(parent: ast.AST) -> None:
-                    for ch in ast.iter_child_nodes(parent):
-                        if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                            local.add(ch.name)
-                        elif isinstance(ch, ast.Import):
-                            for alias in ch.names:
-                                local.add(alias.asname or alias.name.split(".")[0])
-                        elif isinstance(ch, ast.ImportFrom):
-                            for alias in ch.names:
-                                local.add(alias.asname or alias.name)
-                        elif isinstance(ch, ast.Assign):
-                            for tgt in ch.targets:
-                                collect_targets(tgt, local)
-                        elif isinstance(ch, ast.AnnAssign):
-                            collect_targets(ch.target, local)
-                        elif isinstance(ch, ast.AugAssign):
-                            collect_targets(ch.target, local)
-                        elif isinstance(ch, (ast.For, ast.AsyncFor)):
-                            collect_targets(ch.target, local)
-                            collect_defs(ch)
-                        elif isinstance(ch, (ast.With, ast.AsyncWith)):
-                            for item in ch.items:
-                                if item.optional_vars is not None:
-                                    collect_targets(item.optional_vars, local)
-                            collect_defs(ch)
-                        elif isinstance(ch, ast.ExceptHandler):
-                            if ch.name:
-                                local.add(ch.name)
-                            collect_defs(ch)
-                        elif isinstance(ch, ast.NamedExpr):
-                            collect_targets(ch.target, local)
-                        elif isinstance(
-                            ch,
-                            (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda),
-                        ):
-                            pass
-                        else:
-                            collect_defs(ch)
-
-                if not isinstance(node, ast.Lambda):
-                    collect_defs(node)
-
-                def check_loads(parent: ast.AST, cur: set[str]) -> None:
-                    for ch in ast.iter_child_nodes(parent):
-                        if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                            for dec in ch.decorator_list:
-                                check_loads(dec, cur)
-                            for default in ch.args.defaults + ch.args.kw_defaults:
-                                if default is not None:
-                                    check_loads(default, cur)
-                            visit_scope(ch, cur)
-                        elif isinstance(ch, ast.ClassDef):
-                            for base in ch.bases:
-                                check_loads(base, cur)
-                            for kw in ch.keywords:
-                                check_loads(kw, cur)
-                            visit_scope(ch, cur)
-                        elif isinstance(ch, ast.Lambda):
-                            visit_scope(ch, cur)
-                        elif isinstance(
-                            ch, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-                        ):
-                            comp_scope = set(cur)
-                            for gen in ch.generators:
-                                check_loads(gen.iter, comp_scope)
-                                collect_targets(gen.target, comp_scope)
-                                for if_cond in gen.ifs:
-                                    check_loads(if_cond, comp_scope)
-                            if isinstance(ch, ast.DictComp):
-                                check_loads(ch.key, comp_scope)
-                                check_loads(ch.value, comp_scope)
-                            else:
-                                check_loads(ch.elt, comp_scope)
-                        elif isinstance(ch, ast.AnnAssign):
-                            if ch.value is not None:
-                                check_loads(ch.value, cur)
-                        elif isinstance(ch, ast.Name) and isinstance(ch.ctx, ast.Load):
-                            if ch.id not in cur:
-                                missing.append((ch.lineno, ch.id))
-                        else:
-                            check_loads(ch, cur)
-
-                check_loads(node, local)
-
-            visit_scope(tree, builtin_names)
-            return sorted(set(missing))
-
         for py_path in sorted(bridge_root.glob("*.py")):
             self.assertEqual(
-                find_undefined(py_path),
+                find_undefined_symbols_in_source(py_path.read_text(encoding="utf-8"), str(py_path)),
                 [],
                 f"Undefined symbols detected in {py_path.name}",
             )
             importlib.import_module(py_path.stem)
+
+    def test_pulse_and_eis_origin_overwrite_preserve_target_on_com_error_and_replace_on_success(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            pulse_target = tmp_root / "existing_pulse.opju"
+            eis_target = tmp_root / "existing_eis.opju"
+            pulse_target.write_bytes(b"ORIGINAL_PULSE_OPJU")
+            eis_target.write_bytes(b"ORIGINAL_EIS_OPJU")
+
+            # 1) Failing COM session must preserve existing .opju and leave zero temp files.
+            failing_op = types.ModuleType("originpro")
+            failing_op.set_show = lambda _flag: None
+            failing_op.new = lambda: (_ for _ in ()).throw(RuntimeError("simulated COM failure"))
+            failing_op.exit = lambda: None
+            failing_op.pe = types.SimpleNamespace(cd=lambda _p: None)
+
+            pulse_payload = {"scope": "dcr", "dcr_samples": [{"label": "S1"}]}
+            eis_payload = {"spectra": [{"name": "S1", "freq_hz": [1.0], "z_real_ohm": [1.0], "z_imag_ohm": [-0.5]}]}
+
+            with mock.patch.dict(sys.modules, {"originpro": failing_op}):
+                with self.assertRaisesRegex(RuntimeError, "simulated COM failure"):
+                    export_pulse_origin.build_pulse_origin_project(pulse_payload, pulse_target)
+                with self.assertRaisesRegex(RuntimeError, "simulated COM failure"):
+                    export_eis_origin.build_eis_origin_project(eis_payload, eis_target)
+
+            self.assertEqual(pulse_target.read_bytes(), b"ORIGINAL_PULSE_OPJU")
+            self.assertEqual(eis_target.read_bytes(), b"ORIGINAL_EIS_OPJU")
+            self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
+
+            # 2) Successful COM session saves to staging path and atomically replaces target.
+            saved_paths: list[str] = []
+
+            def fake_save(dest: str) -> None:
+                saved_paths.append(dest)
+                Path(dest).write_bytes(b"NEW_OPJU_CONTENT")
+
+            ok_op = types.ModuleType("originpro")
+            ok_op.set_show = lambda _flag: None
+            ok_op.new = lambda: None
+            ok_op.save = fake_save
+            ok_op.exit = lambda: None
+            ok_op.pe = types.SimpleNamespace(cd=lambda _p: None)
+
+            with (
+                mock.patch.dict(sys.modules, {"originpro": ok_op}),
+                mock.patch.object(export_pulse_origin, "_build_dcr_section", lambda *_a, **_kw: None),
+                mock.patch.object(export_eis_origin, "_build_nyquist_and_rct_section", lambda *_a, **_kw: None),
+            ):
+                export_pulse_origin.build_pulse_origin_project(pulse_payload, pulse_target)
+                export_eis_origin.build_eis_origin_project(eis_payload, eis_target)
+
+            self.assertEqual(len(saved_paths), 2)
+            self.assertTrue(all(".__ecmtmp_" in p for p in saved_paths))
+            self.assertEqual(pulse_target.read_bytes(), b"NEW_OPJU_CONTENT")
+            self.assertEqual(eis_target.read_bytes(), b"NEW_OPJU_CONTENT")
+            self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
 
 
 if __name__ == "__main__":

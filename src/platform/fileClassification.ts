@@ -68,6 +68,21 @@ function hasPulseHeaderMarkers(lowerHead: string): boolean {
   );
 }
 
+function isChiEisBinHeader(headerBytes: Uint8Array): boolean {
+  if (headerBytes.length < 64) return false;
+  const maxStart = Math.min(31, headerBytes.length - 3);
+  for (let i = 0; i <= maxStart; i += 1) {
+    if (
+      headerBytes[i] === 0x49 &&
+      headerBytes[i + 1] === 0x4d &&
+      headerBytes[i + 2] === 0x50
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function classifyFileHeader(fileName: string, headerBytes: Uint8Array): FileDomain {
   const lower = fileName.toLowerCase();
   if (
@@ -88,14 +103,16 @@ export function classifyFileHeader(fileName: string, headerBytes: Uint8Array): F
     return 'project';
   }
   if (lower.endsWith('.bin')) {
-    const headStr = ASCII_DECODER.decode(headerBytes.subarray(0, 128));
-    if (
-      (headStr.slice(8, 10) === 'CP' && headStr.includes('Chronopotentiometry')) ||
-      (headStr.slice(8, 13) === 'ISTEP' && headStr.includes('Multi-Current Steps'))
-    ) {
-      return 'cc';
+    if (headerBytes.length >= 96) {
+      const head96 = ASCII_DECODER.decode(headerBytes.subarray(0, 96));
+      if (
+        (head96.slice(8, 10) === 'CP' && head96.includes('Chronopotentiometry')) ||
+        (head96.slice(8, 13) === 'ISTEP' && head96.includes('Multi-Current Steps'))
+      ) {
+        return 'cc';
+      }
     }
-    if (headStr.slice(0, 32).includes('IMP')) {
+    if (isChiEisBinHeader(headerBytes)) {
       return 'eis';
     }
     return 'unknown';

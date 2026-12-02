@@ -15,7 +15,7 @@ flowchart TD
     APP["src/app/ + src/workers/\n(Orchestration, Exports, Workers, Recipes)"]
     PROD["src/product/\n(GITT/DCR Domain Projections & Profiles)"]
     EIS["src/eis/\n(EIS/CC Domain State, Unified Archive, Bridge, Fallback Parsers)"]
-    PLAT["src/platform/\n(Tauri Runtime, Native IO, Storage, File Classifier, Origin IPC)"]
+    PLAT["src/platform/\n(Tauri Runtime, Native IO, Storage, File Classifier, Origin IPC, XLSX)"]
     ADAPT["src/adapters/\n(Neware, LAND, BioLogic, Tabular Parsers, Shared Contracts)"]
     SCI["src/science/\n(Pure Physics, Exact Time, Contracts, Hash, GITT/DCR Solvers)"]
     TAURI["src-tauri/src/commands/\n(mod, resources, io, classify, eis, drt, cc, origin)"]
@@ -74,11 +74,11 @@ flowchart TD
 1. Zero circular dependencies across all production TypeScript modules (Tarjan SCC).
 2. Zero JavaScript source files in `src/` and `tsconfig.json` `allowJs === false`.
 3. Zero orphan production files inside `src/` (only `main.tsx` may have 0 incoming edges).
-4. Strict unidirectional layer boundaries across `science`, `adapters`, `platform`, `product`, `eis`, `app`, `workers`, `components`, `workspaces`, and `shell`.
+4. Strict unidirectional layer boundaries across `science`, `adapters`, `platform`, `product`, `eis`, `app`, `workers`, `components`, `workspaces`, and `shell` (parsed via TypeScript AST with type-only vs runtime distinction).
 5. Direct `window.localStorage` isolated exclusively to `src/platform/storage.ts`.
 6. Canonical `--ecm-*` CSS design tokens only (forbids legacy `--product-*` aliases across CSS/TS/TSX).
 7. Rust `fitting/optimizer.rs` and `fitting/models.rs` decoupled from `rust_xlsxwriter` and `fitting::export`.
-8. Frontend Tauri `invoke()`/`tauriInvoke()` commands strictly synchronized with `src-tauri/src/lib.rs` `generate_handler![]`.
-9. Shared cross-language file-classification golden parity (`tests/fixtures/file-classification-golden.json`, also tested in Rust).
+8. Frontend Tauri `invoke()`/`tauriInvoke()` commands strictly synchronized with `src-tauri/src/lib.rs` `generate_handler![]` (parsed via TypeScript AST).
+9. Shared cross-language file-classification golden parity (`tests/fixtures/file-classification-golden.json`, incl. `.bin` minimum-length boundaries, also tested in Rust).
 10. Synchronized app version across `package.json`, `Cargo.toml` manifests, `tauri.conf.json`, and `README.md`.
-11. Line-count ratchet budgets (`tests/architecture/line-budget.json`) plus `1,200`-line default ceiling for all unbudgeted `src/` files.
+11. Line-count ratchet budgets (`tests/architecture/line-budget.json`, failing on stale paths) plus default ceilings for unbudgeted `src/` TS/TSX (`1,200`), Rust `fitting/` (`900`), Tauri `commands/` (`400`), and `origin_bridge/` Python (`1,100`).

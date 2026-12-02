@@ -28,7 +28,13 @@ _BRIDGE_DIR = str(Path(__file__).resolve().parent)
 if _BRIDGE_DIR not in sys.path:
     sys.path.insert(0, _BRIDGE_DIR)
 
-from origin_styles import origin_lock, resolve_style_preset, win_path
+from origin_styles import (
+    finalize_staged_opju,
+    origin_lock,
+    resolve_style_preset,
+    staged_opju_path,
+    win_path,
+)
 from pulse_data import (  # noqa: F401 - preserved for direct helper callers/tests
     _clean_dcr_series,
     _clean_dli_series,
@@ -76,27 +82,34 @@ def build_pulse_origin_project(payload: Dict[str, Any], out_opju: Path) -> str:
 
     out_p = out_opju.resolve()
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    if out_p.exists():
-        out_p.unlink()
+    tmp_p = staged_opju_path(out_p)
 
-    with origin_lock():
-        op.set_show(False)
+    try:
+        with origin_lock():
+            op.set_show(False)
+            try:
+                op.new()
+                op.pe.cd("/")
+
+                if gitt_samples:
+                    _build_gitt_section(op, gitt_samples, preset, reverse_dli_y=reverse_dli_y)
+                    op.pe.cd("/")
+
+                if dcr_samples:
+                    _build_dcr_section(op, dcr_samples, preset)
+                    op.pe.cd("/")
+
+                op.save(win_path(tmp_p))
+            finally:
+                op.exit()
+        return finalize_staged_opju(tmp_p, out_p)
+    except BaseException:
         try:
-            op.new()
-            op.pe.cd("/")
-
-            if gitt_samples:
-                _build_gitt_section(op, gitt_samples, preset, reverse_dli_y=reverse_dli_y)
-                op.pe.cd("/")
-
-            if dcr_samples:
-                _build_dcr_section(op, dcr_samples, preset)
-                op.pe.cd("/")
-
-            op.save(win_path(out_p))
-            return win_path(out_p)
-        finally:
-            op.exit()
+            if tmp_p.exists():
+                tmp_p.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def main() -> int:

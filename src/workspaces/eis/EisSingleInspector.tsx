@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -45,6 +44,10 @@ export interface EisSingleInspectorProps {
   exportFmt: 'xlsx' | 'csv' | 'txt';
   busyText: string | null;
   copiedSummary: boolean;
+  showOutliersList: boolean;
+  showSecondaryPanel: boolean;
+  onToggleOutliersList: () => void;
+  onToggleSecondaryPanel: () => void;
   onFMinDraftChange: (raw: string) => void;
   onFMaxDraftChange: (raw: string) => void;
   onUpdateSettings: (key: string, updater: (prev: EisSpectrumSettings) => EisSpectrumSettings) => void;
@@ -74,6 +77,10 @@ export function EisSingleInspector({
   exportFmt,
   busyText,
   copiedSummary,
+  showOutliersList,
+  showSecondaryPanel,
+  onToggleOutliersList,
+  onToggleSecondaryPanel,
   onFMinDraftChange,
   onFMaxDraftChange,
   onUpdateSettings,
@@ -85,8 +92,6 @@ export function EisSingleInspector({
   onExportSingle,
   onRunLinKk,
 }: EisSingleInspectorProps) {
-  const [showOutliersList, setShowOutliersList] = useState(false);
-  const [showSecondaryPanel, setShowSecondaryPanel] = useState(false);
   const outlierIndices = inspectInfo?.quality.suspected_outlier_indices ?? [];
 
   return (
@@ -257,7 +262,7 @@ export function EisSingleInspector({
               className={`ecm-chip-btn ${showOutliersList ? 'is-active' : ''}`}
               disabled={outlierIndices.length === 0}
               aria-expanded={showOutliersList}
-              onClick={() => setShowOutliersList((v) => !v)}
+              onClick={onToggleOutliersList}
               title="点开逐个定位可能异常的频点，并在图上或列表中决定是否排除"
             >
               {outlierIndices.length > 0
@@ -400,7 +405,7 @@ export function EisSingleInspector({
               className={`ecm-chip-btn ${showSecondaryPanel ? 'is-active' : ''}`}
               style={{ width: '100%', justifyContent: 'space-between' }}
               aria-expanded={showSecondaryPanel}
-              onClick={() => setShowSecondaryPanel((v) => !v)}
+              onClick={onToggleSecondaryPanel}
             >
               <span>导出设置与完整诊断明细</span>
               <CollapsibleChevron open={showSecondaryPanel} />
