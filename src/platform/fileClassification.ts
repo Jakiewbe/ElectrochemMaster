@@ -68,15 +68,45 @@ function hasPulseHeaderMarkers(lowerHead: string): boolean {
   );
 }
 
+const ASCII_ENCODER = new TextEncoder();
+const BYTES_CP = ASCII_ENCODER.encode('CP');
+const BYTES_CHRONOPOTENTIOMETRY = ASCII_ENCODER.encode('Chronopotentiometry');
+const BYTES_ISTEP = ASCII_ENCODER.encode('ISTEP');
+const BYTES_MULTI_CURRENT_STEPS = ASCII_ENCODER.encode('Multi-Current Steps');
+const BYTES_IMP = ASCII_ENCODER.encode('IMP');
+
+function bytesMatchAt(haystack: Uint8Array, offset: number, needle: Uint8Array): boolean {
+  if (offset < 0 || offset + needle.length > haystack.length) return false;
+  for (let i = 0; i < needle.length; i += 1) {
+    if (haystack[offset + i] !== needle[i]) return false;
+  }
+  return true;
+}
+
+function bytesContain(haystack: Uint8Array, needle: Uint8Array): boolean {
+  if (needle.length === 0 || haystack.length < needle.length) return false;
+  const limit = haystack.length - needle.length;
+  for (let i = 0; i <= limit; i += 1) {
+    if (bytesMatchAt(haystack, i, needle)) return true;
+  }
+  return false;
+}
+
+function isSupportedCcBinHeader(headerBytes: Uint8Array): boolean {
+  if (headerBytes.length < 96) return false;
+  const head96 = headerBytes.subarray(0, 96);
+  const isCp =
+    bytesMatchAt(head96, 8, BYTES_CP) && bytesContain(head96, BYTES_CHRONOPOTENTIOMETRY);
+  const isIstep =
+    bytesMatchAt(head96, 8, BYTES_ISTEP) && bytesContain(head96, BYTES_MULTI_CURRENT_STEPS);
+  return isCp || isIstep;
+}
+
 function isChiEisBinHeader(headerBytes: Uint8Array): boolean {
   if (headerBytes.length < 64) return false;
   const maxStart = Math.min(31, headerBytes.length - 3);
   for (let i = 0; i <= maxStart; i += 1) {
-    if (
-      headerBytes[i] === 0x49 &&
-      headerBytes[i + 1] === 0x4d &&
-      headerBytes[i + 2] === 0x50
-    ) {
+    if (bytesMatchAt(headerBytes, i, BYTES_IMP)) {
       return true;
     }
   }
@@ -103,14 +133,8 @@ export function classifyFileHeader(fileName: string, headerBytes: Uint8Array): F
     return 'project';
   }
   if (lower.endsWith('.bin')) {
-    if (headerBytes.length >= 96) {
-      const head96 = ASCII_DECODER.decode(headerBytes.subarray(0, 96));
-      if (
-        (head96.slice(8, 10) === 'CP' && head96.includes('Chronopotentiometry')) ||
-        (head96.slice(8, 13) === 'ISTEP' && head96.includes('Multi-Current Steps'))
-      ) {
-        return 'cc';
-      }
+    if (isSupportedCcBinHeader(headerBytes)) {
+      return 'cc';
     }
     if (isChiEisBinHeader(headerBytes)) {
       return 'eis';

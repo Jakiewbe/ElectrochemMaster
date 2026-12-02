@@ -29,6 +29,7 @@ if _BRIDGE_DIR not in sys.path:
     sys.path.insert(0, _BRIDGE_DIR)
 
 from origin_styles import (
+    cleanup_staged_opju,
     finalize_staged_opju,
     origin_lock,
     resolve_style_preset,
@@ -99,16 +100,16 @@ def build_pulse_origin_project(payload: Dict[str, Any], out_opju: Path) -> str:
                     _build_dcr_section(op, dcr_samples, preset)
                     op.pe.cd("/")
 
-                op.save(win_path(tmp_p))
+                saved_ok = op.save(win_path(tmp_p))
+                if not saved_ok:
+                    raise RuntimeError(
+                        f"OriginPro reported save failure for staged project: {tmp_p}"
+                    )
             finally:
                 op.exit()
         return finalize_staged_opju(tmp_p, out_p)
     except BaseException:
-        try:
-            if tmp_p.exists():
-                tmp_p.unlink()
-        except OSError:
-            pass
+        cleanup_staged_opju(tmp_p)
         raise
 
 

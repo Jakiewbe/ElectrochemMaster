@@ -16,6 +16,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import uuid
@@ -640,3 +641,23 @@ def finalize_staged_opju(tmp_p: Path, out_p: Path) -> str:
         raise RuntimeError(f"OriginPro did not produce staged project file: {tmp_p}")
     os.replace(str(tmp_p), str(out_p))
     return win_path(out_p)
+
+
+def cleanup_staged_opju(tmp_p: Path) -> None:
+    """Best-effort retry cleanup for a failed staged .opju without hiding the caller's error."""
+    last_err: Optional[OSError] = None
+    for attempt in range(4):
+        try:
+            if not tmp_p.exists():
+                return
+            tmp_p.unlink()
+            return
+        except OSError as exc:
+            last_err = exc
+            if attempt < 3:
+                time.sleep(0.05)
+    if last_err is not None:
+        print(
+            f"[origin_bridge] warning: failed to remove staged file {tmp_p}: {last_err}",
+            file=sys.stderr,
+        )

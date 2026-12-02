@@ -25,6 +25,7 @@ if _BRIDGE_DIR not in sys.path:
 
 from origin_styles import (
     OriginStylePreset,
+    cleanup_staged_opju,
     compact_gradient_legend_text,
     discrete_hex,
     evenly_spaced_indices,
@@ -750,16 +751,16 @@ def build_eis_origin_project(payload: Dict[str, Any], out_opju: Path) -> str:
                     _append_drt_section(op, tpl_dir, drt_curves, preset)
 
                 op.pe.cd("/")
-                op.save(win_path(tmp_p))
+                saved_ok = op.save(win_path(tmp_p))
+                if not saved_ok:
+                    raise RuntimeError(
+                        f"OriginPro reported save failure for staged project: {tmp_p}"
+                    )
             finally:
                 op.exit()
         return finalize_staged_opju(tmp_p, out_p)
     except BaseException:
-        try:
-            if tmp_p.exists():
-                tmp_p.unlink()
-        except OSError:
-            pass
+        cleanup_staged_opju(tmp_p)
         raise
     finally:
         shutil.rmtree(work_root, ignore_errors=True)

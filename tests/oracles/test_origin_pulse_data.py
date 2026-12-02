@@ -60,8 +60,9 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
                     collect_targets(tgt, target_set)
             elif isinstance(ch, ast.AnnAssign):
                 collect_targets(ch.target, target_set)
-            elif isinstance(ch, ast.AugAssign):
-                collect_targets(ch.target, target_set)
+            elif isinstance(ch, (ast.Global, ast.Nonlocal)):
+                for name in ch.names:
+                    target_set.add(name)
             elif isinstance(ch, (ast.For, ast.AsyncFor)):
                 collect_targets(ch.target, target_set)
                 collect_defs(ch, target_set)
@@ -84,7 +85,12 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
             else:
                 collect_defs(ch, target_set)
 
-    def check_node(node: ast.AST, cur: set[str], method_outer: set[str] | None = None) -> None:
+    def check_node(
+        node: ast.AST,
+        cur: set[str],
+        method_outer: set[str] | None = None,
+        local_bindings: set[str] | None = None,
+    ) -> None:
         enclosing_for_methods = cur if method_outer is None else method_outer
 
         if isinstance(node, ast.Name):
@@ -92,22 +98,32 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
                 missing.append((node.lineno, node.id))
             return
 
+        if isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                allowed = local_bindings if local_bindings is not None else cur
+                if node.target.id not in allowed:
+                    missing.append((node.target.lineno, node.target.id))
+            else:
+                check_node(node.target, cur, local_bindings=local_bindings)
+            check_node(node.value, cur, local_bindings=local_bindings)
+            return
+
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in node.decorator_list:
-                check_node(dec, cur)
+                check_node(dec, cur, local_bindings=local_bindings)
             for default in node.args.defaults + node.args.kw_defaults:
                 if default is not None:
-                    check_node(default, cur)
+                    check_node(default, cur, local_bindings=local_bindings)
             visit_function_scope(node, enclosing_for_methods)
             return
 
         if isinstance(node, ast.ClassDef):
             for dec in node.decorator_list:
-                check_node(dec, cur)
+                check_node(dec, cur, local_bindings=local_bindings)
             for base in node.bases:
-                check_node(base, cur)
+                check_node(base, cur, local_bindings=local_bindings)
             for kw in node.keywords:
-                check_node(kw.value, cur)
+                check_node(kw.value, cur, local_bindings=local_bindings)
             # Python class body is NOT a lexical closure for methods (PEP 227):
             # class-body statements see class locals, but methods inside resolve against `cur`.
             class_scope = set(cur)
@@ -119,7 +135,7 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
         if isinstance(node, ast.Lambda):
             for default in node.args.defaults + node.args.kw_defaults:
                 if default is not None:
-                    check_node(default, cur)
+                    check_node(default, cur, local_bindings=local_bindings)
             visit_function_scope(node, cur)
             return
 
@@ -140,31 +156,32 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
         if isinstance(node, ast.AnnAssign):
             # Skip stringified / postponed type annotations (`from __future__ import annotations`).
             if not isinstance(node.target, ast.Name):
-                check_node(node.target, cur)
+                check_node(node.target, cur, local_bindings=local_bindings)
             if node.value is not None:
-                check_node(node.value, cur)
+                check_node(node.value, cur, local_bindings=local_bindings)
             return
 
         for ch in ast.iter_child_nodes(node):
-            check_node(ch, cur)
+            check_node(ch, cur, local_bindings=local_bindings)
 
     def visit_function_scope(
         node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
         outer: set[str],
     ) -> None:
-        local = set(outer)
+        own_locals: set[str] = set()
         for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
-            local.add(arg.arg)
+            own_locals.add(arg.arg)
         if node.args.vararg:
-            local.add(node.args.vararg.arg)
+            own_locals.add(node.args.vararg.arg)
         if node.args.kwarg:
-            local.add(node.args.kwarg.arg)
+            own_locals.add(node.args.kwarg.arg)
         if isinstance(node, ast.Lambda):
-            check_node(node.body, local)
+            check_node(node.body, outer | own_locals, local_bindings=own_locals)
         else:
-            collect_defs(node, local)
+            collect_defs(node, own_locals)
+            local = outer | own_locals
             for stmt in node.body:
-                check_node(stmt, local)
+                check_node(stmt, local, local_bindings=own_locals)
 
     module_scope = set(_BUILTIN_NAMES)
     collect_defs(tree, module_scope)
@@ -256,6 +273,11 @@ class PulseDataTests(unittest.TestCase):
         )
         self.assertEqual([name for _, name in class_method_missing], ["attr"])
 
+        aug_assign_unbound = find_undefined_symbols_in_source(
+            "count = 0\ndef bump():\n    count += 1\n    other += 1\n    return count\n"
+        )
+        self.assertEqual([name for _, name in aug_assign_unbound], ["count", "other"])
+
     def test_all_origin_bridge_modules_import_and_have_no_undefined_symbols(self) -> None:
         bridge_root = Path(BRIDGE_DIR)
         for py_path in sorted(bridge_root.glob("*.py")):
@@ -296,12 +318,65 @@ class PulseDataTests(unittest.TestCase):
             self.assertEqual(eis_target.read_bytes(), b"ORIGINAL_EIS_OPJU")
             self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
 
-            # 2) Successful COM session saves to staging path and atomically replaces target.
+            # 2) save() creating partial file and returning False must fail and preserve original.
+            def fake_save_false(dest: str) -> bool:
+                Path(dest).write_bytes(b"CORRUPT_PARTIAL")
+                return False
+
+            save_false_op = types.ModuleType("originpro")
+            save_false_op.set_show = lambda _flag: None
+            save_false_op.new = lambda: None
+            save_false_op.save = fake_save_false
+            save_false_op.exit = lambda: None
+            save_false_op.pe = types.SimpleNamespace(cd=lambda _p: None)
+
+            with (
+                mock.patch.dict(sys.modules, {"originpro": save_false_op}),
+                mock.patch.object(export_pulse_origin, "_build_dcr_section", lambda *_a, **_kw: None),
+                mock.patch.object(export_eis_origin, "_build_nyquist_and_rct_section", lambda *_a, **_kw: None),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "save failure"):
+                    export_pulse_origin.build_pulse_origin_project(pulse_payload, pulse_target)
+                with self.assertRaisesRegex(RuntimeError, "save failure"):
+                    export_eis_origin.build_eis_origin_project(eis_payload, eis_target)
+
+            self.assertEqual(pulse_target.read_bytes(), b"ORIGINAL_PULSE_OPJU")
+            self.assertEqual(eis_target.read_bytes(), b"ORIGINAL_EIS_OPJU")
+            self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
+
+            # 3) Exception in op.exit() AFTER save() succeeded must preserve target and clean temp file.
+            def fake_save_true(dest: str) -> bool:
+                Path(dest).write_bytes(b"STAGED_BEFORE_EXIT_FAIL")
+                return True
+
+            exit_fail_op = types.ModuleType("originpro")
+            exit_fail_op.set_show = lambda _flag: None
+            exit_fail_op.new = lambda: None
+            exit_fail_op.save = fake_save_true
+            exit_fail_op.exit = lambda: (_ for _ in ()).throw(RuntimeError("simulated exit error"))
+            exit_fail_op.pe = types.SimpleNamespace(cd=lambda _p: None)
+
+            with (
+                mock.patch.dict(sys.modules, {"originpro": exit_fail_op}),
+                mock.patch.object(export_pulse_origin, "_build_dcr_section", lambda *_a, **_kw: None),
+                mock.patch.object(export_eis_origin, "_build_nyquist_and_rct_section", lambda *_a, **_kw: None),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "simulated exit error"):
+                    export_pulse_origin.build_pulse_origin_project(pulse_payload, pulse_target)
+                with self.assertRaisesRegex(RuntimeError, "simulated exit error"):
+                    export_eis_origin.build_eis_origin_project(eis_payload, eis_target)
+
+            self.assertEqual(pulse_target.read_bytes(), b"ORIGINAL_PULSE_OPJU")
+            self.assertEqual(eis_target.read_bytes(), b"ORIGINAL_EIS_OPJU")
+            self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
+
+            # 4) Successful COM session saves to staging path and atomically replaces target.
             saved_paths: list[str] = []
 
-            def fake_save(dest: str) -> None:
+            def fake_save(dest: str) -> bool:
                 saved_paths.append(dest)
                 Path(dest).write_bytes(b"NEW_OPJU_CONTENT")
+                return True
 
             ok_op = types.ModuleType("originpro")
             ok_op.set_show = lambda _flag: None

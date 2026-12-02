@@ -31,6 +31,11 @@
       "expected": "cc"
     },
     {
+      "name": "chi_cp_with_utf8_bom_prefix.bin",
+      "headHex": "efbbbf333435363743502020202020204368726f6e6f706f74656e74696f6d6574727920202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020",
+      "expected": "cc"
+    },
+    {
       "name": "short_chi_cp.bin",
       "headUtf8": "01234567CP      Chronopotentiometry",
       "expected": "unknown"

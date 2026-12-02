@@ -101,6 +101,12 @@ function extractImportsFromAst(sf: ts.SourceFile): ExternalImport[] {
       ts.isMetaProperty(node.arguments[1].expression)
     ) {
       specs.push({ specifier: node.arguments[0].text, isTypeOnly: false });
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      specs.push({ specifier: node.argument.literal.text, isTypeOnly: true });
     }
     ts.forEachChild(node, visit);
   };
@@ -110,17 +116,45 @@ function extractImportsFromAst(sf: ts.SourceFile): ExternalImport[] {
 }
 
 function extractInvokedTauriCommands(sf: ts.SourceFile): string[] {
+  const invokeAliases = new Set<string>(['invoke', 'tauriInvoke']);
+  const namespaceAliases = new Set<string>();
+
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const mod = stmt.moduleSpecifier.text;
+    const isInvokeProvider =
+      mod === '@tauri-apps/api/core' ||
+      mod === './tauriRuntime' ||
+      mod.endsWith('/tauriRuntime');
+    if (!isInvokeProvider) continue;
+    const bindings = stmt.importClause?.namedBindings;
+    if (!bindings) continue;
+    if (ts.isNamespaceImport(bindings)) {
+      namespaceAliases.add(bindings.name.text);
+    } else if (ts.isNamedImports(bindings)) {
+      for (const el of bindings.elements) {
+        const imported = (el.propertyName ?? el.name).text;
+        if (imported === 'invoke' || imported === 'tauriInvoke') {
+          invokeAliases.add(el.name.text);
+        }
+      }
+    }
+  }
+
   const cmds: string[] = [];
 
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      (node.expression.text === 'invoke' || node.expression.text === 'tauriInvoke') &&
-      node.arguments.length >= 1 &&
-      ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      cmds.push(node.arguments[0].text);
+    if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteralLike(node.arguments[0])) {
+      const expr = node.expression;
+      const isDirectInvoke = ts.isIdentifier(expr) && invokeAliases.has(expr.text);
+      const isNamespacedInvoke =
+        ts.isPropertyAccessExpression(expr) &&
+        ts.isIdentifier(expr.expression) &&
+        namespaceAliases.has(expr.expression.text) &&
+        (expr.name.text === 'invoke' || expr.name.text === 'tauriInvoke');
+      if (isDirectInvoke || isNamespacedInvoke) {
+        cmds.push(node.arguments[0].text);
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -479,6 +513,12 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
 
     for (const [dirRel, maxLines] of Object.entries(dirCeilings)) {
       const dirAbs = path.join(REPO_ROOT, dirRel);
+      if (!fs.existsSync(dirAbs) || !fs.statSync(dirAbs).isDirectory()) {
+        violations.push(
+          `${dirRel}: configured in defaultMaxDirLines but directory does not exist (stale budget entry)`,
+        );
+        continue;
+      }
       const files = walkFiles(dirAbs, (abs) => /\.(rs|py)$/.test(abs));
       for (const abs of files) {
         const rel = toPosixRel(REPO_ROOT, abs);
@@ -491,5 +531,30 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     }
 
     expect(violations, violations.join('\n')).toEqual([]);
+  });
+
+  it('extracts ImportTypeNode dependencies and aliased invoke calls accurately (self-test)', () => {
+    const sample = parseSourceFile(
+      'sample.ts',
+      [
+        "import { invoke as callNative } from '@tauri-apps/api/core';",
+        "import * as core from '@tauri-apps/api/core';",
+        "type Hidden = typeof import('../workspaces/EisWorkbench').EisWorkbench;",
+        "export async function probe(): Promise<Hidden> {",
+        "  await callNative<Record<string, number>>('cmd_via_alias');",
+        "  return core.invoke<Hidden>('cmd_via_namespace');",
+        '}',
+      ].join('\n'),
+    );
+
+    const imports = extractImportsFromAst(sample);
+    expect(imports).toContainEqual({
+      specifier: '../workspaces/EisWorkbench',
+      isTypeOnly: true,
+    });
+    expect(extractInvokedTauriCommands(sample)).toEqual([
+      'cmd_via_alias',
+      'cmd_via_namespace',
+    ]);
   });
 });
