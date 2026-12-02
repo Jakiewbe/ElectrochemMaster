@@ -1,5 +1,5 @@
 import type { CanonicalRowV1, DcrAnalysisConfigV1 } from '../contracts';
-import { NANOSECONDS_PER_SECOND } from './policy';
+export { nanosecondsToSeconds } from '../time';
 
 export type TimedRow = {
   row: CanonicalRowV1;
@@ -100,9 +100,5 @@ export function buildPulseTimeline(
   }
 
   return { transitionTimeNs, rows: timedRows };
-}
-
-export function nanosecondsToSeconds(value: bigint): number {
-  return Number(value) / Number(NANOSECONDS_PER_SECOND);
 }
 

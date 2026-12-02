@@ -106,20 +106,15 @@ import {
   type TrendXAxisMode,
 } from '../components/eis/EisPlots';
 import { CircuitDiagram } from '../components/eis/CircuitDiagram';
+import { fileBaseName, formatCompactNumber } from '../components/formatters';
 
 type EisSubTab = 'single' | 'batch' | 'drt';
 type DrtEngineMode = 'native' | 'matlab';
 
-function fmtVal(v: number | undefined | null, digits = 4): string {
-  if (v === undefined || v === null || !Number.isFinite(v)) return '—';
-  const a = Math.abs(v);
-  if (a !== 0 && (a < 1e-3 || a >= 1e5)) return v.toExponential(digits - 1);
-  return Number(v.toPrecision(digits)).toString();
-}
+const fmtVal = (v: number | undefined | null, digits = 4): string =>
+  formatCompactNumber(v, digits, 1e-3, 1e5);
 
-function shortName(filePath: string): string {
-  return filePath.replace(/^.*[\\/]/, '');
-}
+const shortName = fileBaseName;
 
 export interface EisWorkbenchProps {
   spectra: SpectrumData[];

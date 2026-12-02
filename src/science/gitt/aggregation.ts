@@ -1,4 +1,7 @@
 import type { CanonicalRowV1 } from '../contracts';
+import { nanosecondsToSeconds } from '../time';
+
+export { nanosecondsToSeconds } from '../time';
 
 export type AggregatedTick = {
   analysisStepId: string;
@@ -22,10 +25,6 @@ export type TimedPulsePoint = AggregatedTick & {
 
 export function tickNanoseconds(ticks: bigint, resolutionNs: bigint): bigint {
   return ticks * resolutionNs;
-}
-
-export function nanosecondsToSeconds(value: bigint): number {
-  return Number(value) / 1_000_000_000;
 }
 
 function arithmeticMean(values: number[]): number {

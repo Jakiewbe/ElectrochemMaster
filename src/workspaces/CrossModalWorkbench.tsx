@@ -9,6 +9,7 @@ import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import { extractSpectrumCoords } from '../eis/metadata';
 import type { CCCurve, FitOutcome, SpectrumData } from '../eis/types';
 import { SERIES_PALETTE } from '../components/eis/EisPlots';
+import { formatCompactNumber } from '../components/formatters';
 import type {
   ElectrodeRoleV1,
   GittResultV1,
@@ -75,12 +76,8 @@ export interface CrossModalWorkbenchProps {
   onNotify: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err', options?: NotifyOptions) => void;
 }
 
-function fmtVal(v: number | null | undefined, digits = 4): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
-  const a = Math.abs(v);
-  if (a !== 0 && (a < 1e-2 || a >= 1e4)) return v.toExponential(digits - 1);
-  return Number(v.toPrecision(digits)).toString();
-}
+const fmtVal = (v: number | null | undefined, digits = 4): string =>
+  formatCompactNumber(v, digits, 1e-2, 1e4);
 
 export function CrossModalWorkbench({
   eisSpectra,

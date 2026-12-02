@@ -3,6 +3,7 @@ import { ExternalLink } from 'lucide-react';
 import type { GittResultV1 } from '../../science/contracts';
 import type { GittPulsePlotModelV1 } from '../../product/gitt';
 import { formatTauFitEquation, formatTauFitSlope } from '../../product/gitt/literaturePlotModel';
+import { formatPotentialV } from '../formatters';
 import { PlotHoverTooltip } from './PlotHoverTooltip';
 import { StatusBadge } from './StatusBadge';
 
@@ -182,9 +183,7 @@ function pathFor<T>(
   ).join(' ');
 }
 
-function formatPotential(value: number | null): string {
-  return finite(value) ? `${value.toFixed(4)} V` : '—';
-}
+const formatPotential = (value: number | null): string => formatPotentialV(value, 4);
 
 function formatScientific(value: number | null): string {
   return finite(value) ? value.toExponential(3) : '—';

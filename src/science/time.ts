@@ -86,6 +86,33 @@ export function parseDecimalTimeToTicks(
   return numerator / denominator;
 }
 
+export function unitNanoseconds(unit: DecimalTimeUnit): bigint {
+  return UNIT_NANOSECONDS[unit];
+}
+
+/**
+ * Converts a decimal time string to integer nanoseconds, rounding half away from zero
+ * when the input has sub-nanosecond digits.
+ */
+export function parseRoundedDecimalToNanoseconds(rawValue: string, unit: DecimalTimeUnit): bigint {
+  const { coefficient, decimalExponent } = parseDecimalParts(rawValue);
+  const unitNs = UNIT_NANOSECONDS[unit];
+  if (decimalExponent >= 0) {
+    return coefficient * unitNs * powerOfTen(decimalExponent);
+  }
+  const divisor = powerOfTen(-decimalExponent);
+  const numerator = coefficient * unitNs;
+  const quotient = numerator / divisor;
+  const remainder = numerator % divisor;
+  if (remainder * 2n >= divisor) return quotient + 1n;
+  if (-remainder * 2n >= divisor) return quotient - 1n;
+  return quotient;
+}
+
+export function nanosecondsToSeconds(value: bigint): number {
+  return Number(value) / 1_000_000_000;
+}
+
 export function ticksToNanoseconds(ticks: bigint, timeResolutionNs: bigint): bigint {
   if (timeResolutionNs <= 0n) throw new RangeError('timeResolutionNs must be greater than zero');
   return ticks * timeResolutionNs;

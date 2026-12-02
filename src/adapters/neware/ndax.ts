@@ -1,4 +1,5 @@
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js';
+import { parseXmlAttributes } from '../shared';
 import {
   parseNdcData,
   parseNdcRunInfo,
@@ -107,17 +108,9 @@ function decodeXml(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
 }
 
-function xmlAttributes(source: string): Record<string, string> {
-  const attributes: Record<string, string> = {};
-  const pattern = /([\w:-]+)="([^"]*)"/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(source)) !== null) attributes[match[1]] = match[2];
-  return attributes;
-}
-
 function elementAttributes(xml: string, tag: string): Record<string, string> | null {
   const match = new RegExp(`<${tag}\\b([^>]*)>`, 'i').exec(xml);
-  return match ? xmlAttributes(match[1]) : null;
+  return match ? parseXmlAttributes(match[1]) : null;
 }
 
 function valueAttribute(xml: string, tag: string): string | null {
@@ -150,7 +143,7 @@ function parseProgramConditions(stepBody: string): NewareProgramCondition[] {
   const pattern = /<Cnd(\d+)\b([^>]*)\/?>(?:<\/Cnd\1>)?/gi;
   let match: RegExpExecArray | null = null;
   while ((match = pattern.exec(stepBody)) !== null) {
-    const attributes = xmlAttributes(match[2]);
+    const attributes = parseXmlAttributes(match[2]);
     const typeCode = finiteInteger(attributes.type ?? null);
     const rawValue = finiteNumber(attributes.Value ?? null);
     conditions.push({
@@ -178,7 +171,7 @@ function parseProgramSteps(stepXml: string): NewareProgramStep[] {
   const pattern = /<Step(\d+)\b([^>]*)>([\s\S]*?)<\/Step\1>/gi;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(stepXml)) !== null) {
-    const attributes = xmlAttributes(match[2]);
+    const attributes = parseXmlAttributes(match[2]);
     const body = match[3];
     const recordMain = nestedElementBody(nestedElementBody(body, 'Record') ?? '', 'Main') ?? '';
     const limitMain = nestedElementBody(nestedElementBody(body, 'Limit') ?? '', 'Main') ?? '';

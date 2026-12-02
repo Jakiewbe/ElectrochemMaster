@@ -7,13 +7,20 @@ import {
   sha256Hex,
 } from '../../science/hash';
 import {
-  parseDecimalParts,
+  parseRoundedDecimalToNanoseconds,
   ticksToSeconds,
   type DecimalTimeUnit,
 } from '../../science/time';
 import type { NewareNdaxMetadata } from '../neware/ndax';
 import type { NewareCanonicalDataset } from '../contracts';
 import { deriveAdapterMeasurementResolution } from '../resolution';
+import {
+  inferDecadeCurrentRangeMa,
+  inferStandardVoltageRangeV,
+  normalizeDecimalToken,
+  parseLocalizedNumber,
+  parseXmlAttributes,
+} from '../shared';
 
 export const CYCLER_TABULAR_PARSER_PROFILE_ID = 'cycler-tabular-v1' as const;
 export const CYCLER_TABULAR_PARSER_VERSION = '1.0.0-provisional' as const;
@@ -69,8 +76,6 @@ const TIME_RESOLUTION_CANDIDATES: readonly bigint[] = [
   1n,
 ];
 
-const CURRENT_RANGE_DECADES_MA = [0.01, 0.1, 1, 10, 100, 1_000, 10_000, 100_000] as const;
-
 export function isZipBytes(bytes: Uint8Array): boolean {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 }
@@ -93,50 +98,15 @@ function decodeTextBuffer(bytes: Uint8Array): string {
   }
 }
 
-function normalizeDecimalToken(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.includes(',') && !trimmed.includes('.')) {
-    return trimmed.replace(',', '.');
-  }
-  return trimmed;
-}
-
 function parseNumber(raw: string | undefined): number {
-  if (raw === undefined) return Number.NaN;
-  const normalized = normalizeDecimalToken(raw);
-  if (!normalized) return Number.NaN;
-  const n = Number(normalized);
-  return Number.isFinite(n) ? n : Number.NaN;
-}
-
-function unitScaleNs(unit: DecimalTimeUnit): bigint {
-  switch (unit) {
-    case 'ns': return 1n;
-    case 'us': return 1_000n;
-    case 'ms': return 1_000_000n;
-    case 's': return 1_000_000_000n;
-    case 'min': return 60_000_000_000n;
-    case 'h': return 3_600_000_000_000n;
-  }
+  return parseLocalizedNumber(raw);
 }
 
 function decimalToNanoseconds(rawValue: string, unit: DecimalTimeUnit): bigint | null {
   const normalized = normalizeDecimalToken(rawValue);
   if (!normalized) return null;
   try {
-    const { coefficient, decimalExponent } = parseDecimalParts(normalized);
-    const unitNs = unitScaleNs(unit);
-    if (decimalExponent >= 0) {
-      return coefficient * unitNs * (10n ** BigInt(decimalExponent));
-    }
-    const divisor = 10n ** BigInt(-decimalExponent);
-    const numerator = coefficient * unitNs;
-    const quotient = numerator / divisor;
-    const remainder = numerator % divisor;
-    if (remainder * 2n >= divisor) return quotient + 1n;
-    if (-remainder * 2n >= divisor) return quotient - 1n;
-    return quotient;
+    return parseRoundedDecimalToNanoseconds(normalized, unit);
   } catch {
     return null;
   }
@@ -604,13 +574,7 @@ function unescapeXml(value: string): string {
 }
 
 function xmlAttributes(tagBody: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  const pattern = /([\w:-]+)="([^"]*)"/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(tagBody)) !== null) {
-    attrs[match[1]] = unescapeXml(match[2]);
-  }
-  return attrs;
+  return parseXmlAttributes(tagBody, unescapeXml);
 }
 
 function colRefToIndex(ref: string): number {
@@ -847,25 +811,11 @@ async function parseXlsxTable(bytes: Uint8Array): Promise<{
 }
 
 function inferCurrentRangeMa(records: readonly CyclerTabularRawRecord[]): number | null {
-  let maxAbsMa = 0;
-  for (const record of records) {
-    const absMa = Math.abs(record.currentA) * 1000;
-    if (absMa > maxAbsMa) maxAbsMa = absMa;
-  }
-  if (maxAbsMa <= 0) return null;
-  return CURRENT_RANGE_DECADES_MA.find((decade) => decade >= maxAbsMa) ?? 10 ** Math.ceil(Math.log10(maxAbsMa));
+  return inferDecadeCurrentRangeMa(records);
 }
 
 function inferVoltageRangeV(records: readonly CyclerTabularRawRecord[]): number | null {
-  let maxAbsV = 0;
-  for (const record of records) {
-    const absV = Math.abs(record.voltageV);
-    if (absV > maxAbsV) maxAbsV = absV;
-  }
-  if (maxAbsV <= 0) return null;
-  if (maxAbsV <= 5) return 5;
-  if (maxAbsV <= 10) return 10;
-  return Math.ceil(maxAbsV);
+  return inferStandardVoltageRangeV(records);
 }
 
 export async function parseCyclerTabular(

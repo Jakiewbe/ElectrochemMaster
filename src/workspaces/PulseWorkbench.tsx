@@ -82,6 +82,16 @@ import {
 import { type WorkbenchDatasetV1 } from '../app/project';
 import { assignDatasetColors, nextDatasetColor, removeDatasetsFromProject } from '../app/datasetManagement';
 import { FileRemovalDialog } from '../components/workbench/FileRemovalDialog';
+import {
+  formatBytes,
+  formatLocalizedNumber as formatNumber,
+  formatOverpotentialMv as formatPotential,
+  formatPercentRatio as formatPercent,
+  formatResistanceOhm as formatResistance,
+  formatScientificLocalized as formatScientific,
+  formatShortFileName as shortFileName,
+  formatShortHash as shortHash,
+} from '../components/formatters';
 import { runProjectWorker } from '../app/projectWorker';
 import type {
   NormalizeWorkerRequest,
@@ -263,55 +273,6 @@ const PAGE_COPY: Record<WorkspacePage, { label: string }> = {
   gitt: { label: 'GITT 扩散' },
   report: { label: '报告与导出' },
 };
-
-function shortHash(hash: string) {
-  return `${hash.slice(0, 10)}…${hash.slice(-8)}`;
-}
-
-function shortFileName(fileName: string, maximum = 28) {
-  if (fileName.length <= maximum) return fileName;
-  const extensionIndex = fileName.lastIndexOf('.');
-  const extension = extensionIndex >= 0 ? fileName.slice(extensionIndex) : '';
-  return `${fileName.slice(0, Math.max(6, maximum - extension.length - 1))}…${extension}`;
-}
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-}
-
-function formatNumber(value: number | null | undefined, digits = 4) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  return new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: digits }).format(value);
-}
-
-function formatScientific(value: number | null | undefined, digits = 4) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  const absolute = Math.abs(value);
-  if (absolute !== 0 && (absolute < 0.001 || absolute >= 10_000)) {
-    return value.toExponential(Math.max(0, digits - 1));
-  }
-  return formatNumber(value, digits);
-}
-
-function formatPotential(value: number | null | undefined) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  return `${formatNumber(value * 1000, 4)} mV`;
-}
-
-function formatPercent(value: number | null | undefined, digits = 3) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  return `${formatNumber(value * 100, digits)}%`;
-}
-
-function formatResistance(value: number | null | undefined) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  const absolute = Math.abs(value);
-  if (absolute > 0 && absolute < 1) return `${formatNumber(value * 1000, 4)} mΩ`;
-  if (absolute >= 1000) return `${formatNumber(value / 1000, 4)} kΩ`;
-  return `${formatNumber(value, 4)} Ω`;
-}
 
 function formatSeconds(value: number | null | undefined) {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';

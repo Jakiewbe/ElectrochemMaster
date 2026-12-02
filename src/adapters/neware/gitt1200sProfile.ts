@@ -90,7 +90,7 @@ export type NewareGitt1200sProfileResultV1 = {
   };
 };
 
-type StepGroup = {
+export type StepGroup = {
   analysisStepId: string;
   rows: CanonicalRowV1[];
 };
@@ -124,7 +124,7 @@ function lastVoltage(rows: readonly CanonicalRowV1[]): number | null {
   return Number.isFinite(last.voltageV) ? last.voltageV : null;
 }
 
-function groupContiguousSteps(rows: readonly CanonicalRowV1[]): StepGroup[] {
+export function groupContiguousSteps(rows: readonly CanonicalRowV1[]): StepGroup[] {
   const groups: StepGroup[] = [];
   let current: StepGroup | null = null;
   for (const row of rows) {
@@ -144,7 +144,7 @@ function numericVendorStepId(group: StepGroup | undefined): number | null {
   return Number.isInteger(parsed) ? parsed : null;
 }
 
-function findProgramStep(
+export function findProgramStep(
   group: StepGroup | undefined,
   programSteps: readonly NewareProgramStep[],
 ): NewareProgramStep | null {
@@ -152,7 +152,7 @@ function findProgramStep(
   return stepId === null ? null : programSteps.find((step) => step.stepId === stepId) ?? null;
 }
 
-function pulseStepIdFromResult(sourceFileHash: string, result: GittResultV1): string | null {
+export function pulseStepIdFromResult(sourceFileHash: string, result: GittResultV1): string | null {
   const prefix = `${sourceFileHash}:gitt:`;
   return result.pulseId.startsWith(prefix) ? result.pulseId.slice(prefix.length) : null;
 }

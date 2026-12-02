@@ -6,7 +6,11 @@ import type {
   SocPointV1,
 } from './contracts';
 import { qcFinding, resultStateFromFindings } from './qc';
-import { compareCanonicalTimes, ticksToNanoseconds } from './time';
+import {
+  compareCanonicalTimes,
+  nanosecondsToSeconds as rawNanosecondsToSeconds,
+  ticksToNanoseconds,
+} from './time';
 
 export type CapacityIntegrationPointV1 = {
   rowId: string;
@@ -82,7 +86,7 @@ function stepElapsedNanoseconds(row: CanonicalRowV1): bigint | null {
 }
 
 function nanosecondsToSeconds(value: bigint): number {
-  const result = Number(value) / 1e9;
+  const result = rawNanosecondsToSeconds(value);
   if (!Number.isFinite(result)) throw new RangeError('Time interval is too large for capacity integration');
   return result;
 }

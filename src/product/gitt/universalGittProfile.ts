@@ -20,7 +20,13 @@ import type {
   CfxLiteratureDisplayComparisonEligibilityV1,
   CfxLiterature1200sGittProfileResultV1,
 } from '../cfx/literature1200sGittProfile';
-import type { NewareGitt1200sProfileResultV1 } from '../../adapters/neware/gitt1200sProfile';
+import {
+  findProgramStep,
+  groupContiguousSteps,
+  pulseStepIdFromResult,
+  type NewareGitt1200sProfileResultV1,
+  type StepGroup,
+} from '../../adapters/neware/gitt1200sProfile';
 
 export type UniversalGittCellConfigurationV1 = 'half_cell' | 'three_electrode' | 'full_cell';
 
@@ -163,11 +169,6 @@ export type BuildUniversalGittSequenceProfileInputV1 = {
   particleRadiusUm?: number | null;
 };
 
-type StepGroup = {
-  analysisStepId: string;
-  rows: CanonicalRowV1[];
-};
-
 function finite(value: number | null | undefined): value is number {
   return value !== null && value !== undefined && Number.isFinite(value);
 }
@@ -181,24 +182,6 @@ function median(values: readonly number[]): number | null {
   const sorted = [...values].sort((left, right) => left - right);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-}
-
-function groupContiguousSteps(rows: readonly CanonicalRowV1[]): StepGroup[] {
-  const groups: StepGroup[] = [];
-  let current: StepGroup | null = null;
-  for (const row of rows) {
-    if (current === null || current.analysisStepId !== row.analysisStepId) {
-      current = { analysisStepId: row.analysisStepId, rows: [] };
-      groups.push(current);
-    }
-    current.rows.push(row);
-  }
-  return groups;
-}
-
-function pulseStepIdFromResult(sourceFileHash: string, result: GittResultV1): string | null {
-  const prefix = `${sourceFileHash}:gitt:`;
-  return result.pulseId.startsWith(prefix) ? result.pulseId.slice(prefix.length) : null;
 }
 
 function stepDurationSeconds(rows: readonly CanonicalRowV1[]): number | null {
@@ -263,16 +246,6 @@ function calculateCoulombMidpointVoltageV(rows: readonly CanonicalRowV1[]): numb
     }
   }
   return null;
-}
-
-function findProgramStep(
-  group: StepGroup | undefined,
-  programSteps: readonly NewareProgramStep[],
-): NewareProgramStep | null {
-  const raw = group?.rows[0]?.vendorStepId;
-  if (raw === null || raw === undefined || raw.trim() === '') return null;
-  const stepId = Number(raw);
-  return Number.isInteger(stepId) ? programSteps.find((s) => s.stepId === stepId) ?? null : null;
 }
 
 function inferPolarity(

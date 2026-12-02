@@ -1,6 +1,7 @@
 import type { CanonicalRowV1 } from '../science/contracts';
 import type { DcrBatchEventV1, DcrBatchPointKeyV1 } from '../product/dcr';
 import type { ReportRowV1 } from './reportExport';
+import { uniqueSamplePrefix, wideRows, type WidePairV1 } from './plotExportShared';
 
 /** The four comparison times requested for the DCR figure. */
 export const DCR_PLOT_TIME_MINUTES_V1 = [50, 150, 250, 350] as const;
@@ -76,39 +77,6 @@ export type DcrOverviewPointV1 = {
   timeMinutes: number;
   voltageV: number;
 };
-
-type WidePairV1 = {
-  xHeader: string;
-  yHeader: string;
-  xValues: Array<number | null>;
-  yValues: Array<number | null>;
-};
-
-function uniqueSamplePrefix(
-  fileName: string,
-  sourceId: string,
-  seen: Map<string, number>,
-): string {
-  const base = fileName.trim() || sourceId.trim() || 'sample';
-  const count = (seen.get(base) ?? 0) + 1;
-  seen.set(base, count);
-  return count === 1 ? base : `${base} [${count}]`;
-}
-
-function wideRows(pairs: readonly WidePairV1[]): ReportRowV1[] {
-  const rowCount = pairs.reduce(
-    (maximum, pair) => Math.max(maximum, pair.xValues.length, pair.yValues.length),
-    0,
-  );
-  return Array.from({ length: rowCount }, (_, rowIndex) => {
-    const row: ReportRowV1 = {};
-    for (const pair of pairs) {
-      row[pair.xHeader] = pair.xValues[rowIndex] ?? null;
-      row[pair.yHeader] = pair.yValues[rowIndex] ?? null;
-    }
-    return row;
-  });
-}
 
 function orderedVoltageRows(rows: readonly CanonicalRowV1[]): CanonicalRowV1[] {
   return rows

@@ -6,14 +6,20 @@ import {
   sha256Hex,
 } from '../../science/hash';
 import {
-  parseDecimalParts,
   parseDecimalTimeToTicks,
+  parseRoundedDecimalToNanoseconds,
   ticksToSeconds,
   type DecimalTimeUnit,
 } from '../../science/time';
 import type { NewareNdaxMetadata } from '../neware/ndax';
 import type { NewareCanonicalDataset } from '../contracts';
 import { deriveAdapterMeasurementResolution } from '../resolution';
+import {
+  inferDecadeCurrentRangeMa,
+  inferStandardVoltageRangeV,
+  normalizeDecimalToken,
+  parseLocalizedNumber,
+} from '../shared';
 
 export const BIOLOGIC_MPT_PARSER_PROFILE_ID = 'biologic-mpt-ascii-v1' as const;
 export const BIOLOGIC_MPT_PARSER_VERSION = '1.0.0-provisional' as const;
@@ -49,8 +55,6 @@ const TIME_RESOLUTION_CANDIDATES: readonly bigint[] = [
   1n,
 ];
 
-const BIOLOGIC_CURRENT_RANGE_DECADES_MA = [0.01, 0.1, 1, 10, 100, 1_000, 10_000, 100_000] as const;
-
 function stripBom(bytes: Uint8Array): Uint8Array {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return bytes.subarray(3);
@@ -79,23 +83,6 @@ function decodeMptText(bytes: Uint8Array): string {
 export function isBiologicMptBytes(bytes: Uint8Array): boolean {
   const head = decodeMptText(bytes.subarray(0, Math.min(bytes.length, 512))).trimStart();
   return head.startsWith('EC-Lab ASCII FILE');
-}
-
-function normalizeDecimalToken(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.includes(',') && !trimmed.includes('.')) {
-    return trimmed.replace(',', '.');
-  }
-  return trimmed;
-}
-
-function parseLocalizedNumber(raw: string | undefined): number {
-  if (raw === undefined) return Number.NaN;
-  const normalized = normalizeDecimalToken(raw);
-  if (!normalized) return Number.NaN;
-  const value = Number(normalized);
-  return Number.isFinite(value) ? value : Number.NaN;
 }
 
 function splitMptRow(line: string, preferTab: boolean): string[] {
@@ -177,52 +164,15 @@ function parseHeaderRemark(lines: string[]): { remark: string | null; device: st
 }
 
 function inferCurrentRangeMa(declaredRangeMa: number | null, records: BiologicMptRawRecord[]): number | null {
-  if (declaredRangeMa !== null && declaredRangeMa > 0) return declaredRangeMa;
-  let maxAbsMa = 0;
-  for (const record of records) {
-    const absMa = Math.abs(record.currentA) * 1000;
-    if (absMa > maxAbsMa) maxAbsMa = absMa;
-  }
-  if (maxAbsMa <= 0) return null;
-  return BIOLOGIC_CURRENT_RANGE_DECADES_MA.find((decade) => decade >= maxAbsMa) ?? 10 ** Math.ceil(Math.log10(maxAbsMa));
+  return inferDecadeCurrentRangeMa(records, declaredRangeMa);
 }
 
 function inferVoltageRangeV(records: BiologicMptRawRecord[]): number | null {
-  let maxAbsV = 0;
-  for (const record of records) {
-    const absV = Math.abs(record.voltageV);
-    if (absV > maxAbsV) maxAbsV = absV;
-  }
-  if (maxAbsV <= 0) return null;
-  if (maxAbsV <= 5) return 5;
-  if (maxAbsV <= 10) return 10;
-  return Math.ceil(maxAbsV);
-}
-
-function unitScaleNs(unit: DecimalTimeUnit): bigint {
-  switch (unit) {
-    case 'ns': return 1n;
-    case 'us': return 1_000n;
-    case 'ms': return 1_000_000n;
-    case 's': return 1_000_000_000n;
-    case 'min': return 60_000_000_000n;
-    case 'h': return 3_600_000_000_000n;
-  }
+  return inferStandardVoltageRangeV(records);
 }
 
 function parseRoundedNanoseconds(rawValue: string, unit: DecimalTimeUnit): bigint {
-  const { coefficient, decimalExponent } = parseDecimalParts(rawValue);
-  const unitNs = unitScaleNs(unit);
-  if (decimalExponent >= 0) {
-    return coefficient * unitNs * (10n ** BigInt(decimalExponent));
-  }
-  const divisor = 10n ** BigInt(-decimalExponent);
-  const numerator = coefficient * unitNs;
-  const quotient = numerator / divisor;
-  const remainder = numerator % divisor;
-  if (remainder * 2n >= divisor) return quotient + 1n;
-  if (-remainder * 2n >= divisor) return quotient - 1n;
-  return quotient;
+  return parseRoundedDecimalToNanoseconds(rawValue, unit);
 }
 
 function inferTimeTicks(records: BiologicMptRawRecord[]): {

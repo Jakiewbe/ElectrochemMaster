@@ -15,6 +15,7 @@ import type {
   GittPlotYMetricModeV1,
 } from './gittPlotExport';
 import type { OriginStylePreset } from '../platform/originBridge';
+import { compareNullableNumber } from './plotExportShared';
 import type { DcrBatchPointKeyV1 } from '../product/dcr';
 import type { UniversalGittPulseProfileV1 } from '../product/gitt/universalGittProfile';
 import { formatDiffusivitySymbol, resolveMobileIon } from '../science/materialPresets';
@@ -86,13 +87,6 @@ export type PulseOriginExportPayloadV1 = {
   gitt_samples: GittOriginSamplePayloadV1[];
   dcr_samples: DcrOriginSamplePayloadV1[];
 };
-
-function compareNullableNumber(left: number | null, right: number | null): number {
-  if (left === null && right === null) return 0;
-  if (left === null) return 1;
-  if (right === null) return -1;
-  return left - right;
-}
 
 function formatWindowBoundS(seconds: number): string {
   if (seconds >= 5 && Math.abs(seconds - Math.round(seconds)) <= 0.15) {
