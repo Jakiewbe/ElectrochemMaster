@@ -1,6 +1,9 @@
 import { defineConfig } from 'vitest/config';
+import { realpathSync } from 'node:fs';
+import { cwd } from 'node:process';
 
 export default defineConfig({
+  root: realpathSync(cwd()),
   test: {
     environment: 'node',
     globals: true,
@@ -12,7 +15,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'json-summary', 'html'],
       include: ['src/science/**/*.ts'],
-      exclude: ['src/science/**/*.test.ts', 'src/science/index.ts'],
+      exclude: ['src/science/**/*.test.ts'],
     },
   },
 });

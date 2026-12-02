@@ -1,0 +1,24 @@
+# Architecture Governance Progress & Task Pool
+
+- **Baseline Commit (`main`)**: `6cce573`
+- **Isolated Worktree Branch**: `oc/arch-governance-20261202-165800-f63f`
+- **Baseline Verification**:
+  - Frontend `npm run check`: 57 test files, 455 passed / 5 skipped, `tsc` 0 errors, `vite build` clean.
+  - Rust `cargo test --workspace`: 106 passed (99 `eismaster-core` + 3 `real_data_parity` + 4 `src-tauri`).
+  - Python `py_compile`: 3/3 `origin_bridge/*.py` clean.
+
+## Batch Execution Log
+
+| Batch | Scope | Status | Commit | Notes |
+|---|---|---|---|---|
+| B0 | Governance docs (`AGENTS.md`, `docs/ARCHITECTURE.md`, ADRs, progress, pending decisions) + delete dead `src/utils/{dcrSolver,gittSolver}.js` & orphan `src/science/index.ts` + harden `tsconfig.json` (`allowJs: false`) + fix `vitest.config.ts` Windows root casing | Done | B0 commit | 57/57 Vitest files pass (incl. lowercase drive cwd); `tsc --noEmit` & `vite build` clean |
+| B1 | Eliminate all 4 circular dependencies (`workspaces ↔ App`, `workers ↔ app`, `adapters/land ↔ adapters/neware`, `product/recipe ↔ app/recipe`) | Pending | — | — |
+| B2 | Add automated architecture guard suite (`tests/architecture/architecture.guard.test.ts`), shared file-classification golden (`tests/fixtures/file-classification-golden.json`), IPC manifest parity, version sync, and line-budget ratchet | Pending | — | — |
+| B3 | Create canonical `src/platform/` layer (Tauri runtime, native file IO/save, preferences storage, file classifier, Origin types/IPC), split `src/eis/bridge.ts` (`fallbackParsers.ts`), break `app ↔ eis` coupling | Pending | — | — |
+| B4 | Deduplicate canonical helpers across `science/`, `adapters/`, `product/gitt/`, `app/*PlotExport.ts`, and shared UI formatters | Pending | — | — |
+| B5 | Modularize Rust `src-tauri/src/commands.rs` (`commands/*.rs` + unified `resources.rs`) and `crates/eismaster-core/src/fitting.rs` (`fitting/{mod,optimizer,models,batch,export,tests}.rs`) | Pending | — | — |
+| B6 | Decompose `src/components/eis/EisPlots.tsx` (5 charts + shared axis module) and `src/App.tsx` (session/project/drop hooks & shell components) | Pending | — | — |
+| B7 | Decompose `src/workspaces/EisWorkbench.tsx` into cohesive hooks & subviews (`single`, `batch`, `drt`, queue, modals) | Pending | — | — |
+| B8 | Decompose `src/workspaces/PulseWorkbench.tsx` into cohesive helpers, hooks, and page modules (`data`, `dcr`, `gitt`, `report`, recipe setup) | Pending | — | — |
+| B9 | Decompose `src/workspaces/CrossModalWorkbench.tsx` + modularize `origin_bridge/export_pulse_origin.py` + consolidate `--product-*` CSS token aliases without visual change | Pending | — | — |
+| B10 | Tighten line-budget ratchet, full regression suite (`npm run check`, `cargo test --workspace`, `py_compile`), live browser render check, and independent `agy-worker` commit review | Pending | — | — |
