@@ -60,9 +60,6 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
                     collect_targets(tgt, target_set)
             elif isinstance(ch, ast.AnnAssign):
                 collect_targets(ch.target, target_set)
-            elif isinstance(ch, (ast.Global, ast.Nonlocal)):
-                for name in ch.names:
-                    target_set.add(name)
             elif isinstance(ch, (ast.For, ast.AsyncFor)):
                 collect_targets(ch.target, target_set)
                 collect_defs(ch, target_set)
@@ -85,11 +82,30 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
             else:
                 collect_defs(ch, target_set)
 
+    module_scope = set(_BUILTIN_NAMES)
+    collect_defs(tree, module_scope)
+
+    def collect_declared_globals_nonlocals(parent: ast.AST) -> tuple[set[str], set[str]]:
+        globals_set: set[str] = set()
+        nonlocals_set: set[str] = set()
+        for ch in ast.iter_child_nodes(parent):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            if isinstance(ch, ast.Global):
+                globals_set.update(ch.names)
+            elif isinstance(ch, ast.Nonlocal):
+                nonlocals_set.update(ch.names)
+            else:
+                g, nl = collect_declared_globals_nonlocals(ch)
+                globals_set.update(g)
+                nonlocals_set.update(nl)
+        return globals_set, nonlocals_set
+
     def check_node(
         node: ast.AST,
         cur: set[str],
         method_outer: set[str] | None = None,
-        local_bindings: set[str] | None = None,
+        defined_for_aug: set[str] | None = None,
     ) -> None:
         enclosing_for_methods = cur if method_outer is None else method_outer
 
@@ -100,30 +116,30 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
 
         if isinstance(node, ast.AugAssign):
             if isinstance(node.target, ast.Name):
-                allowed = local_bindings if local_bindings is not None else cur
+                allowed = defined_for_aug if defined_for_aug is not None else cur
                 if node.target.id not in allowed:
                     missing.append((node.target.lineno, node.target.id))
             else:
-                check_node(node.target, cur, local_bindings=local_bindings)
-            check_node(node.value, cur, local_bindings=local_bindings)
+                check_node(node.target, cur, defined_for_aug=defined_for_aug)
+            check_node(node.value, cur, defined_for_aug=defined_for_aug)
             return
 
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in node.decorator_list:
-                check_node(dec, cur, local_bindings=local_bindings)
+                check_node(dec, cur, defined_for_aug=defined_for_aug)
             for default in node.args.defaults + node.args.kw_defaults:
                 if default is not None:
-                    check_node(default, cur, local_bindings=local_bindings)
+                    check_node(default, cur, defined_for_aug=defined_for_aug)
             visit_function_scope(node, enclosing_for_methods)
             return
 
         if isinstance(node, ast.ClassDef):
             for dec in node.decorator_list:
-                check_node(dec, cur, local_bindings=local_bindings)
+                check_node(dec, cur, defined_for_aug=defined_for_aug)
             for base in node.bases:
-                check_node(base, cur, local_bindings=local_bindings)
+                check_node(base, cur, defined_for_aug=defined_for_aug)
             for kw in node.keywords:
-                check_node(kw.value, cur, local_bindings=local_bindings)
+                check_node(kw.value, cur, defined_for_aug=defined_for_aug)
             # Python class body is NOT a lexical closure for methods (PEP 227):
             # class-body statements see class locals, but methods inside resolve against `cur`.
             class_scope = set(cur)
@@ -135,7 +151,7 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
         if isinstance(node, ast.Lambda):
             for default in node.args.defaults + node.args.kw_defaults:
                 if default is not None:
-                    check_node(default, cur, local_bindings=local_bindings)
+                    check_node(default, cur, defined_for_aug=defined_for_aug)
             visit_function_scope(node, cur)
             return
 
@@ -156,35 +172,87 @@ def find_undefined_symbols_in_source(source: str, filename: str = "<memory>") ->
         if isinstance(node, ast.AnnAssign):
             # Skip stringified / postponed type annotations (`from __future__ import annotations`).
             if not isinstance(node.target, ast.Name):
-                check_node(node.target, cur, local_bindings=local_bindings)
+                check_node(node.target, cur, defined_for_aug=defined_for_aug)
             if node.value is not None:
-                check_node(node.value, cur, local_bindings=local_bindings)
+                check_node(node.value, cur, defined_for_aug=defined_for_aug)
+            if defined_for_aug is not None and node.value is not None:
+                collect_targets(node.target, defined_for_aug)
+            return
+
+        if isinstance(node, ast.Assign):
+            check_node(node.value, cur, defined_for_aug=defined_for_aug)
+            for tgt in node.targets:
+                if not isinstance(tgt, ast.Name):
+                    check_node(tgt, cur, defined_for_aug=defined_for_aug)
+                if defined_for_aug is not None:
+                    collect_targets(tgt, defined_for_aug)
+            return
+
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            check_node(node.iter, cur, defined_for_aug=defined_for_aug)
+            if defined_for_aug is not None:
+                collect_targets(node.target, defined_for_aug)
+            for stmt in node.body:
+                check_node(stmt, cur, defined_for_aug=defined_for_aug)
+            for stmt in node.orelse:
+                check_node(stmt, cur, defined_for_aug=defined_for_aug)
+            return
+
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                check_node(item.context_expr, cur, defined_for_aug=defined_for_aug)
+                if item.optional_vars is not None and defined_for_aug is not None:
+                    collect_targets(item.optional_vars, defined_for_aug)
+            for stmt in node.body:
+                check_node(stmt, cur, defined_for_aug=defined_for_aug)
+            return
+
+        if isinstance(node, ast.ExceptHandler):
+            if node.type is not None:
+                check_node(node.type, cur, defined_for_aug=defined_for_aug)
+            if node.name and defined_for_aug is not None:
+                defined_for_aug.add(node.name)
+            for stmt in node.body:
+                check_node(stmt, cur, defined_for_aug=defined_for_aug)
             return
 
         for ch in ast.iter_child_nodes(node):
-            check_node(ch, cur, local_bindings=local_bindings)
+            check_node(ch, cur, defined_for_aug=defined_for_aug)
 
     def visit_function_scope(
         node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
         outer: set[str],
     ) -> None:
-        own_locals: set[str] = set()
+        own_params: set[str] = set()
         for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
-            own_locals.add(arg.arg)
+            own_params.add(arg.arg)
         if node.args.vararg:
-            own_locals.add(node.args.vararg.arg)
+            own_params.add(node.args.vararg.arg)
         if node.args.kwarg:
-            own_locals.add(node.args.kwarg.arg)
+            own_params.add(node.args.kwarg.arg)
         if isinstance(node, ast.Lambda):
-            check_node(node.body, outer | own_locals, local_bindings=own_locals)
+            check_node(node.body, outer | own_params, defined_for_aug=set(own_params))
         else:
-            collect_defs(node, own_locals)
-            local = outer | own_locals
+            all_own_locals = set(own_params)
+            collect_defs(node, all_own_locals)
+            declared_globals, declared_nonlocals = collect_declared_globals_nonlocals(node)
+            valid_globals = declared_globals & module_scope
+            valid_nonlocals = declared_nonlocals & outer
+            # Seed sequential aug-assign tracker with params + validated globals/nonlocals + nested defs.
+            defined_so_far = set(own_params) | valid_globals | valid_nonlocals
             for stmt in node.body:
-                check_node(stmt, local, local_bindings=own_locals)
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    defined_so_far.add(stmt.name)
+                elif isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
+                        defined_so_far.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(stmt, ast.ImportFrom):
+                    for alias in stmt.names:
+                        defined_so_far.add(alias.asname or alias.name)
+            local = outer | all_own_locals
+            for stmt in node.body:
+                check_node(stmt, local, defined_for_aug=defined_so_far)
 
-    module_scope = set(_BUILTIN_NAMES)
-    collect_defs(tree, module_scope)
     for stmt in tree.body:
         check_node(stmt, module_scope)
 
@@ -274,9 +342,27 @@ class PulseDataTests(unittest.TestCase):
         self.assertEqual([name for _, name in class_method_missing], ["attr"])
 
         aug_assign_unbound = find_undefined_symbols_in_source(
-            "count = 0\ndef bump():\n    count += 1\n    other += 1\n    return count\n"
+            "count = 0\n"
+            "def bump():\n"
+            "    count += 1\n"
+            "    other += 1\n"
+            "    late += 1\n"
+            "    late = 0\n"
+            "    global ghost\n"
+            "    ghost += 1\n"
+            "    return count + late\n"
         )
-        self.assertEqual([name for _, name in aug_assign_unbound], ["count", "other"])
+        self.assertEqual([name for _, name in aug_assign_unbound], ["count", "other", "late", "ghost"])
+
+    def test_staged_opju_path_stays_short_even_for_long_target_filenames(self) -> None:
+        import origin_styles
+
+        long_target = Path("C:/tmp") / ("x" * 220 + ".opju")
+        staged = origin_styles.staged_opju_path(long_target)
+        self.assertLess(len(staged.name), 50)
+        nested = origin_styles.staged_opju_path(staged)
+        self.assertLess(len(nested.name), 50)
+        self.assertTrue(nested.name.endswith("_py.opju"))
 
     def test_all_origin_bridge_modules_import_and_have_no_undefined_symbols(self) -> None:
         bridge_root = Path(BRIDGE_DIR)
@@ -316,7 +402,7 @@ class PulseDataTests(unittest.TestCase):
 
             self.assertEqual(pulse_target.read_bytes(), b"ORIGINAL_PULSE_OPJU")
             self.assertEqual(eis_target.read_bytes(), b"ORIGINAL_EIS_OPJU")
-            self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
+            self.assertEqual(list(tmp_root.glob("*__ecmtmp_*")), [])
 
             # 2) save() creating partial file and returning False must fail and preserve original.
             def fake_save_false(dest: str) -> bool:
@@ -342,7 +428,7 @@ class PulseDataTests(unittest.TestCase):
 
             self.assertEqual(pulse_target.read_bytes(), b"ORIGINAL_PULSE_OPJU")
             self.assertEqual(eis_target.read_bytes(), b"ORIGINAL_EIS_OPJU")
-            self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
+            self.assertEqual(list(tmp_root.glob("*__ecmtmp_*")), [])
 
             # 3) Exception in op.exit() AFTER save() succeeded must preserve target and clean temp file.
             def fake_save_true(dest: str) -> bool:
@@ -368,7 +454,7 @@ class PulseDataTests(unittest.TestCase):
 
             self.assertEqual(pulse_target.read_bytes(), b"ORIGINAL_PULSE_OPJU")
             self.assertEqual(eis_target.read_bytes(), b"ORIGINAL_EIS_OPJU")
-            self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
+            self.assertEqual(list(tmp_root.glob("*__ecmtmp_*")), [])
 
             # 4) Successful COM session saves to staging path and atomically replaces target.
             saved_paths: list[str] = []
@@ -394,10 +480,10 @@ class PulseDataTests(unittest.TestCase):
                 export_eis_origin.build_eis_origin_project(eis_payload, eis_target)
 
             self.assertEqual(len(saved_paths), 2)
-            self.assertTrue(all(".__ecmtmp_" in p for p in saved_paths))
+            self.assertTrue(all("__ecmtmp_" in Path(p).name for p in saved_paths))
             self.assertEqual(pulse_target.read_bytes(), b"NEW_OPJU_CONTENT")
             self.assertEqual(eis_target.read_bytes(), b"NEW_OPJU_CONTENT")
-            self.assertEqual(list(tmp_root.glob("*.__ecmtmp_*")), [])
+            self.assertEqual(list(tmp_root.glob("*__ecmtmp_*")), [])
 
 
 if __name__ == "__main__":

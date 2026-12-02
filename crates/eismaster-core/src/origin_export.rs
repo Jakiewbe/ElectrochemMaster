@@ -683,43 +683,43 @@ fn strip_win_extended_prefix(p: &Path) -> String {
     }
 }
 
-fn cleanup_staged_origin_files(parent: &Path, stage_prefix: &str) {
+fn cleanup_staged_origin_files(paths: &[&Path]) {
     for attempt in 0..5 {
-        let mut had_error = false;
-        if let Ok(rd) = std::fs::read_dir(parent) {
-            for entry in rd.flatten() {
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if name_str.starts_with(stage_prefix) {
-                    if let Err(_) = std::fs::remove_file(entry.path()) {
-                        had_error = true;
-                    }
+        let mut last_failure: Option<(PathBuf, std::io::Error)> = None;
+        for path in paths {
+            if !path.exists() {
+                continue;
+            }
+            if let Err(err) = std::fs::remove_file(path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    last_failure = Some(((*path).to_path_buf(), err));
                 }
             }
         }
-        if !had_error {
+        if last_failure.is_none() {
             return;
         }
         if attempt < 4 {
             std::thread::sleep(Duration::from_millis(60));
+        } else if let Some((failed_path, err)) = last_failure {
+            eprintln!(
+                "[origin_export] warning: failed to remove staged file {}: {err}",
+                failed_path.display()
+            );
         }
     }
 }
 
-fn build_staged_opju_path(output_opju: &Path, stamp: u128) -> (PathBuf, String) {
-    let stem = output_opju
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("export");
+fn build_staged_opju_paths(output_opju: &Path, stamp: u128) -> (PathBuf, PathBuf) {
     let ext = output_opju
         .extension()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("opju");
-    let stage_prefix = format!("{stem}.__ecmtmp_{}_{}", std::process::id(), stamp);
-    let staged_opju = output_opju.with_file_name(format!("{stage_prefix}.{ext}"));
-    (staged_opju, stage_prefix)
+    let stage_base = format!("__ecmtmp_{}_{}", std::process::id(), stamp);
+    let staged_opju = output_opju.with_file_name(format!("{stage_base}.{ext}"));
+    let staged_py_opju = output_opju.with_file_name(format!("{stage_base}_py.{ext}"));
+    (staged_opju, staged_py_opju)
 }
 
 fn run_origin_python_script(
@@ -762,11 +762,8 @@ fn run_origin_python_script(
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let (staged_opju, stage_prefix) = build_staged_opju_path(output_opju, stamp);
-    let stage_parent = output_opju
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let (staged_opju, staged_py_opju) = build_staged_opju_paths(output_opju, stamp);
+    let staged_cleanup = [staged_opju.as_path(), staged_py_opju.as_path()];
 
     let script_arg = strip_win_extended_prefix(script_path);
     let tmp_json_arg = strip_win_extended_prefix(&tmp_json);
@@ -788,36 +785,36 @@ fn run_origin_python_script(
     let out = match outcome {
         Ok(TimedCommandOutcome::Completed(o)) => o,
         Ok(TimedCommandOutcome::TimedOut) => {
-            cleanup_staged_origin_files(stage_parent, &stage_prefix);
+            cleanup_staged_origin_files(&staged_cleanup);
             return Err(
                 "连接本机 OriginPro 超时（超过 120 秒未响应）。若本机刚安装完 OriginPro 还未打开过，或后台弹出了首次用户目录/许可确认窗口，请先手动打开一次 OriginPro、关闭弹窗后再试。"
                     .to_string(),
             );
         }
         Err(e) => {
-            cleanup_staged_origin_files(stage_parent, &stage_prefix);
+            cleanup_staged_origin_files(&staged_cleanup);
             return Err(format!("启动内置 Origin 桥接进程失败: {e}"));
         }
     };
 
     if !out.status.success() {
-        cleanup_staged_origin_files(stage_parent, &stage_prefix);
+        cleanup_staged_origin_files(&staged_cleanup);
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
         return Err(classify_origin_export_error(&stderr, &stdout));
     }
     if !staged_opju.is_file() {
-        cleanup_staged_origin_files(stage_parent, &stage_prefix);
+        cleanup_staged_origin_files(&staged_cleanup);
         return Err(
             "OriginPro 已退出但未生成目标 .opju 文件。请确认本机 OriginPro（2021 及以上版本）已正常激活，且首次启动设置已完成。"
                 .to_string(),
         );
     }
     if let Err(err) = std::fs::rename(&staged_opju, output_opju) {
-        cleanup_staged_origin_files(stage_parent, &stage_prefix);
+        cleanup_staged_origin_files(&staged_cleanup);
         return Err(classify_origin_export_error(&err.to_string(), ""));
     }
-    cleanup_staged_origin_files(stage_parent, &stage_prefix);
+    cleanup_staged_origin_files(&staged_cleanup);
     Ok(output_opju.to_path_buf())
 }
 
@@ -1241,18 +1238,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
 
+        let long_stem = "a".repeat(220);
+        let long_target = tmp_dir.join(format!("{long_stem}.opju"));
+        let (long_staged, long_staged_py) = build_staged_opju_paths(&long_target, 123456);
+        assert!(
+            long_staged.file_name().unwrap().len() < 64
+                && long_staged_py.file_name().unwrap().len() < 64,
+            "staged filenames must stay short regardless of target filename length"
+        );
+
         let target = tmp_dir.join("sample.opju");
         std::fs::write(&target, b"ORIGINAL").unwrap();
-        let (staged, prefix) = build_staged_opju_path(&target, 123456);
-        let nested = tmp_dir.join(format!("{prefix}.__ecmtmp_99_deadbeef.opju"));
+        let (staged, staged_py) = build_staged_opju_paths(&target, 123456);
+        let unrelated = tmp_dir.join(format!(
+            "{}.notes.txt",
+            staged.file_stem().unwrap().to_string_lossy()
+        ));
         std::fs::write(&staged, b"STAGED").unwrap();
-        std::fs::write(&nested, b"NESTED").unwrap();
+        std::fs::write(&staged_py, b"NESTED").unwrap();
+        std::fs::write(&unrelated, b"KEEP_ME").unwrap();
 
-        cleanup_staged_origin_files(&tmp_dir, &prefix);
+        cleanup_staged_origin_files(&[staged.as_path(), staged_py.as_path()]);
 
         assert!(!staged.exists());
-        assert!(!nested.exists());
+        assert!(!staged_py.exists());
         assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL");
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"KEEP_ME");
 
         // Verify atomic rename overwrites an existing target cleanly on Windows/POSIX.
         std::fs::write(&staged, b"REPLACED").unwrap();

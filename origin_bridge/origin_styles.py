@@ -629,10 +629,12 @@ def legend_entry(plot_idx: int, label: str, preset: OriginStylePreset) -> str:
 
 
 def staged_opju_path(out_p: Path) -> Path:
-    """Return a unique same-directory temporary .opju path for atomic overwrite."""
+    """Return a short, unique same-directory temporary .opju path safe under NTFS 255-char limits."""
     suffix = out_p.suffix if out_p.suffix else ".opju"
+    if out_p.stem.startswith("__ecmtmp_"):
+        return out_p.with_name(f"{out_p.stem}_py{suffix}")
     token = f"{os.getpid()}_{uuid.uuid4().hex[:8]}"
-    return out_p.with_name(f"{out_p.stem}.__ecmtmp_{token}{suffix}")
+    return out_p.with_name(f"__ecmtmp_{token}{suffix}")
 
 
 def finalize_staged_opju(tmp_p: Path, out_p: Path) -> str:

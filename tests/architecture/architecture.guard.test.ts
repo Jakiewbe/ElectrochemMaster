@@ -104,7 +104,7 @@ function extractImportsFromAst(sf: ts.SourceFile): ExternalImport[] {
     } else if (
       ts.isImportTypeNode(node) &&
       ts.isLiteralTypeNode(node.argument) &&
-      ts.isStringLiteral(node.argument.literal)
+      ts.isStringLiteralLike(node.argument.literal)
     ) {
       specs.push({ specifier: node.argument.literal.text, isTypeOnly: true });
     }
@@ -113,6 +113,18 @@ function extractImportsFromAst(sf: ts.SourceFile): ExternalImport[] {
 
   visit(sf);
   return specs;
+}
+
+function collectBindingNames(name: ts.BindingName, out: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    out.add(name.text);
+  } else {
+    for (const el of name.elements) {
+      if (ts.isBindingElement(el)) {
+        collectBindingNames(el.name, out);
+      }
+    }
+  }
 }
 
 function extractInvokedTauriCommands(sf: ts.SourceFile): string[] {
@@ -141,25 +153,114 @@ function extractInvokedTauriCommands(sf: ts.SourceFile): string[] {
     }
   }
 
+  const wrapperFns = new Set<string>();
+  const subtreeCallsAlias = (node: ts.Node, aliases: ReadonlySet<string>): boolean => {
+    let found = false;
+    const scan = (n: ts.Node): void => {
+      if (found) return;
+      if (ts.isIdentifier(n) && aliases.has(n.text)) {
+        found = true;
+        return;
+      }
+      ts.forEachChild(n, scan);
+    };
+    scan(node);
+    return found;
+  };
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body && subtreeCallsAlias(stmt.body, invokeAliases)) {
+      wrapperFns.add(stmt.name.text);
+    }
+  }
+  const invokeProviders = new Set<string>([...invokeAliases, ...wrapperFns]);
+
   const cmds: string[] = [];
 
-  const visit = (node: ts.Node): void => {
+  const visit = (
+    node: ts.Node,
+    shadowed: ReadonlySet<string>,
+    activeAliases: ReadonlySet<string>,
+  ): void => {
+    if (
+      ts.isFunctionLike(node) &&
+      'body' in node &&
+      node.body
+    ) {
+      const nextShadowed = new Set(shadowed);
+      const nextAliases = new Set(activeAliases);
+      for (const param of node.parameters) {
+        if (param.initializer) visit(param.initializer, nextShadowed, nextAliases);
+        const paramNames = new Set<string>();
+        collectBindingNames(param.name, paramNames);
+        for (const pName of paramNames) {
+          nextShadowed.add(pName);
+          nextAliases.delete(pName);
+        }
+      }
+      visit(node.body, nextShadowed, nextAliases);
+      return;
+    }
+
+    if (ts.isBlock(node)) {
+      const nextShadowed = new Set(shadowed);
+      const nextAliases = new Set(activeAliases);
+      for (const stmt of node.statements) {
+        if (ts.isVariableStatement(stmt)) {
+          for (const decl of stmt.declarationList.declarations) {
+            if (decl.initializer) visit(decl.initializer, nextShadowed, nextAliases);
+            const names = new Set<string>();
+            collectBindingNames(decl.name, names);
+            const delegatesToInvoke =
+              decl.initializer !== undefined &&
+              !ts.isFunctionLike(decl.initializer) &&
+              subtreeCallsAlias(decl.initializer, invokeProviders);
+            for (const vName of names) {
+              if (delegatesToInvoke) {
+                nextShadowed.delete(vName);
+                nextAliases.add(vName);
+              } else {
+                nextShadowed.add(vName);
+                nextAliases.delete(vName);
+              }
+            }
+          }
+        } else {
+          if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+            nextShadowed.add(stmt.name.text);
+            nextAliases.delete(stmt.name.text);
+          }
+          visit(stmt, nextShadowed, nextAliases);
+        }
+      }
+      return;
+    }
+
     if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteralLike(node.arguments[0])) {
       const expr = node.expression;
-      const isDirectInvoke = ts.isIdentifier(expr) && invokeAliases.has(expr.text);
-      const isNamespacedInvoke =
+      const isDirectInvoke =
+        ts.isIdentifier(expr) && activeAliases.has(expr.text) && !shadowed.has(expr.text);
+      const isDotInvoke =
         ts.isPropertyAccessExpression(expr) &&
         ts.isIdentifier(expr.expression) &&
         namespaceAliases.has(expr.expression.text) &&
+        !shadowed.has(expr.expression.text) &&
         (expr.name.text === 'invoke' || expr.name.text === 'tauriInvoke');
-      if (isDirectInvoke || isNamespacedInvoke) {
+      const isBracketInvoke =
+        ts.isElementAccessExpression(expr) &&
+        ts.isIdentifier(expr.expression) &&
+        namespaceAliases.has(expr.expression.text) &&
+        !shadowed.has(expr.expression.text) &&
+        ts.isStringLiteralLike(expr.argumentExpression) &&
+        (expr.argumentExpression.text === 'invoke' ||
+          expr.argumentExpression.text === 'tauriInvoke');
+      if (isDirectInvoke || isDotInvoke || isBracketInvoke) {
         cmds.push(node.arguments[0].text);
       }
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, (child) => visit(child, shadowed, activeAliases));
   };
 
-  visit(sf);
+  visit(sf, new Set(), invokeAliases);
   return cmds;
 }
 
@@ -540,8 +641,12 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
         "import { invoke as callNative } from '@tauri-apps/api/core';",
         "import * as core from '@tauri-apps/api/core';",
         "type Hidden = typeof import('../workspaces/EisWorkbench').EisWorkbench;",
-        "export async function probe(): Promise<Hidden> {",
+        "type HiddenTpl = typeof import(`../workspaces/PulseWorkbench`).PulseWorkbench;",
+        "export async function probe(): Promise<Hidden | HiddenTpl> {",
         "  await callNative<Record<string, number>>('cmd_via_alias');",
+        "  await core['invoke']<Hidden>('cmd_via_bracket');",
+        "  const shadowed = (callNative: (cmd: string) => void) => callNative('shadowed_not_ipc');",
+        "  shadowed('noop');",
         "  return core.invoke<Hidden>('cmd_via_namespace');",
         '}',
       ].join('\n'),
@@ -552,8 +657,13 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
       specifier: '../workspaces/EisWorkbench',
       isTypeOnly: true,
     });
+    expect(imports).toContainEqual({
+      specifier: '../workspaces/PulseWorkbench',
+      isTypeOnly: true,
+    });
     expect(extractInvokedTauriCommands(sample)).toEqual([
       'cmd_via_alias',
+      'cmd_via_bracket',
       'cmd_via_namespace',
     ]);
   });
