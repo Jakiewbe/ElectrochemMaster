@@ -49,6 +49,12 @@ const PULSE_WORKSPACE_FILES = [
   'workspaces/PulseWorkbench.tsx',
   'workspaces/pulse/pulseHelpers.ts',
   'workspaces/pulse/pulseExportBuilders.ts',
+  'workspaces/pulse/PulseEmptyState.tsx',
+  'workspaces/pulse/PulseAuditDrawer.tsx',
+  'workspaces/pulse/PulseDataPage.tsx',
+  'workspaces/pulse/PulseDcrPage.tsx',
+  'workspaces/pulse/PulseGittPage.tsx',
+  'workspaces/pulse/PulseReportPage.tsx',
 ] as const;
 
 describe('ElectrochemMaster UI workbench regression guards', () => {
@@ -757,14 +763,13 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
     expect(pulseWorkbench).toContain('coatedSides');
 
     // Data page order: global config bar -> focused params (left) -> compact files (right)
-    const dataPageIdx = pulseWorkbench.indexOf('const renderDataPage = () =>');
-    const dcrPageIdx = pulseWorkbench.indexOf('const renderDcrPage = () =>', dataPageIdx);
-    const dataPageSlice = pulseWorkbench.slice(dataPageIdx, dcrPageIdx);
-    const configBarIdx = dataPageSlice.indexOf('renderGlobalRecipeConfigBar()');
+    const dataPageSlice = readProjectFile('workspaces/pulse/PulseDataPage.tsx');
+    const configBarIdx = dataPageSlice.indexOf('product-data-config-bar');
     const workspaceIdx = dataPageSlice.indexOf('product-data-workspace');
     const paramsIdx = dataPageSlice.indexOf('product-data-workspace__params');
     const filesIdx = dataPageSlice.indexOf('product-data-workspace__files');
     const compactListIdx = dataPageSlice.indexOf('product-dataset-list--compact');
+    expect(pulseWorkbench).toContain('globalRecipeConfigBar={renderGlobalRecipeConfigBar()}');
     expect(configBarIdx).toBeGreaterThan(-1);
     expect(workspaceIdx).toBeGreaterThan(configBarIdx);
     expect(paramsIdx).toBeGreaterThan(workspaceIdx);

@@ -1,30 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   ChevronDown,
   Database,
   Download,
-  FileArchive,
   FilePlus2,
-  FileSearch,
   FlaskConical,
   FolderOpen,
   Gauge,
-  Hash,
   Info,
   LoaderCircle,
   Microscope,
-  RotateCcw,
   Save,
   ShieldCheck,
-  Trash2,
   X,
 } from 'lucide-react';
 import type { NotifyOptions } from '../app/workbenchTypes';
 import {
   SlidingIndicator,
-  usePresence,
   useSlidingIndicator,
 } from '../components/ui/motionPrimitives';
 import type { WorkbenchSettings } from '../app/analyze';
@@ -36,7 +29,6 @@ import {
 import {
   buildDatasetRecipePlan,
   createDefaultWorkbenchRecipe,
-  detectOutdatedMaterialSnapshots,
   resolveEffectiveDatasetGeometry,
   upgradeRecipeMaterialSnapshots,
   type WorkbenchRecipeV1,
@@ -81,20 +73,15 @@ import { type WorkbenchDatasetV1 } from '../app/project';
 import { assignDatasetColors, nextDatasetColor, removeDatasetsFromProject } from '../app/datasetManagement';
 import { FileRemovalDialog } from '../components/workbench/FileRemovalDialog';
 import {
-  formatBytes,
   formatLocalizedNumber as formatNumber,
-  formatOverpotentialMv as formatPotential,
-  formatPercentRatio as formatPercent,
   formatResistanceOhm as formatResistance,
   formatScientificLocalized as formatScientific,
   formatShortFileName as shortFileName,
-  formatShortHash as shortHash,
 } from '../components/formatters';
 import { runProjectWorker } from '../app/projectWorker';
 import { normalizePulseFilesInPool } from '../app/normalizeWorker';
 import { buildReleaseExportModel, serializeAuditRowsToCsv } from '../app/exportRows';
 import {
-  ORIGIN_STYLE_PRESET_OPTIONS,
   exportPulseOriginOpju,
   parseOriginStylePreset,
   type OriginStylePreset,
@@ -106,7 +93,6 @@ import {
   writeStorageJson,
   writeStorageString,
 } from '../platform/storage';
-import { isTauriRuntime } from '../platform/tauriRuntime';
 import { buildPulseOriginExportPayloadV1, type PulseOriginScopeV1 } from '../app/pulseOriginExport';
 import type { PulseCrossModalPayload } from './CrossModalWorkbench';
 import {
@@ -131,15 +117,10 @@ import {
   type DcrBatchPointKeyV1,
   type DcrBatchPointStateV1,
 } from '../product/dcr';
-import { BatchTrendPlot, type BatchTrendPoint } from '../components/workbench/BatchTrendPlot';
+import type { BatchTrendPoint } from '../components/workbench/BatchTrendPlot';
 import {
-  SeriesVisibilityBar,
   type SeriesVisibilityItem,
 } from '../components/workbench/SeriesVisibilityBar';
-import { GittLiteratureDiagnostics } from '../components/workbench/GittLiteratureDiagnostics';
-import { ResultsTable } from '../components/workbench/ResultsTable';
-import { StatusBadge } from '../components/workbench/StatusBadge';
-import { TimelinePlot } from '../components/workbench/TimelinePlot';
 import {
   applySeriesSelectionActionV1,
   reconcileVisibleSeriesIdsV1,
@@ -148,7 +129,6 @@ import {
 } from '../product/seriesSelection';
 import {
   buildGittOverviewVoltagePointsV1,
-  buildGittPulsePlotModelV1,
   isWhVoltageMetricPointEligible,
   rowsThroughCfxMedianVoltageFloor,
   visibleGittOverviewEntryIds,
@@ -169,35 +149,20 @@ import {
   areStringSetsEqual,
   attachDcrSocBasisToRecipe,
   cellConfigLabel,
-  cfxDisplayEligibilityLabel,
-  cfxGittEventLabel,
-  cfxGittEventTone,
   diagnosticPulseIdForUniversal,
   downloadBlob,
   downloadText,
-  electrodeRoleLabel,
-  formatExportCountBadge,
   formatRecipeFactValue,
   formatSeconds,
-  interpretationScopeLabel,
   jsonWithBigInt,
-  modelApplicabilityLabel,
-  newareRestLabel,
-  newareTerminationLabel,
   nextPaint,
   pointStateForTrend,
   pointStateLabel,
   positiveOrNull,
-  primaryComparisonLabel,
   readableError,
   resolveDatasetIdFromSeriesId,
   resolveSequenceMaterialShortLabel,
-  resultStatus,
   sanitizeRecipeForPersistence,
-  sciCalculationStateLabel,
-  sciQcStatusLabel,
-  universalProtocolLabel,
-  universalProtocolTone,
   type AuditFocus,
   type BusyAction,
   type DcrFilter,
@@ -206,28 +171,12 @@ import {
   type GittYMetricMode,
   type WorkspacePage,
 } from './pulse/pulseHelpers';
+import { PulseAuditDrawer } from './pulse/PulseAuditDrawer';
+import { PulseDataPage } from './pulse/PulseDataPage';
+import { PulseDcrPage } from './pulse/PulseDcrPage';
+import { PulseGittPage } from './pulse/PulseGittPage';
+import { PulseReportPage } from './pulse/PulseReportPage';
 import '../product-workbench.css';
-
-function EmptyState({
-  title,
-  detail,
-  action,
-}: {
-  title: string;
-  detail: string;
-  action?: React.ReactNode;
-}) {
-  return (
-    <section className="product-empty-state">
-      <div className="product-empty-state__trace" aria-hidden="true">
-        <span /><span /><span /><span />
-      </div>
-      <h2>{title}</h2>
-      <p>{detail}</p>
-      {action}
-    </section>
-  );
-}
 
 export interface PulseProjectBridge {
   hasDatasets: () => boolean;
@@ -553,7 +502,6 @@ export function PulseWorkbench({
     [page, selectedGittDraftRecipePlan?.entry.loaded.id, effectiveSelectedGeometry.inputMode],
   );
   const auditActive = auditOpen && Boolean(selectedEntry);
-  const auditPresence = usePresence(auditActive, 170);
 
   useEffect(() => {
     if (auditActive) {
@@ -3865,1490 +3813,6 @@ export function PulseWorkbench({
     }
   };
 
-  const renderDataPage = () => {
-    if (entries.length === 0) {
-      return (
-        <EmptyState
-          title="导入测试数据，开始分析"
-          detail="支持 Neware NDAX、LAND CEX（含 1–7 档电流）、BioLogic EC-Lab .mpt 及标准化 CSV / TXT / TSV / XLSX 脉冲表。"
-          action={(
-            <button className="product-button product-button--primary" onClick={() => fileInputRef.current?.click()} disabled={isBusy}>
-              <FilePlus2 aria-hidden="true" />导入脉冲数据
-            </button>
-          )}
-        />
-      );
-    }
-    const dcrCount = entries.filter((entry) => entry.classification.analysisKind === 'dcr').length;
-    const gittCount = entries.filter((entry) => entry.classification.analysisKind === 'gitt').length;
-    const gittPlanByDatasetId = new Map(
-      gittDraftRecipePlans.map(({ entry: fileEntry, plan: filePlan }) => [fileEntry.loaded.id, filePlan]),
-    );
-    const activeFocusedId = selectedGittDraftRecipePlan?.entry.loaded.id ?? selectedEntry?.loaded.id ?? null;
-
-    return (
-      <>
-        <section className="product-page-header product-page-header--compact">
-          <div>
-            <h2>实验参数与项目数据</h2>
-            <div className="product-data-inline-stats" aria-label="项目数据摘要">
-              <span><strong>{entries.length}</strong> 个文件</span>
-              <span><strong>{gittCount}</strong> GITT</span>
-              <span><strong>{dcrCount}</strong> DCR / HPPC</span>
-              <span>{projectAnalysisSummary.label} · <strong>{projectAnalysisSummary.value}</strong></span>
-            </div>
-          </div>
-          <div className="product-section-heading__actions">
-            <button type="button" className="product-button product-button--primary" onClick={() => fileInputRef.current?.click()} disabled={isBusy}>
-              <FilePlus2 aria-hidden="true" />继续导入
-            </button>
-          </div>
-        </section>
-
-        <section className="product-data-config-bar" aria-label="实验体系、构型与协议设置">
-          {renderGlobalRecipeConfigBar()}
-        </section>
-
-        <div className="product-data-workspace">
-          <div className="product-data-workspace__params">
-            {renderGittRecipeSetup({
-              hideGlobalConfigBar: true,
-              hideBatchMassGrid: true,
-              focusedLayout: true,
-            })}
-          </div>
-
-          <aside className="product-data-workspace__files" aria-label="数据文件列表">
-            <div className="product-data-files__header">
-              <div>
-                <h3>数据文件</h3>
-                <span className="product-nav-count">{entries.length}</span>
-              </div>
-              <div className="product-data-files__batch">
-                <label className="product-file-selection product-file-selection--compact">
-                  <input
-                    type="checkbox"
-                    aria-label="选择全部文件"
-                    disabled={isBusy}
-                    checked={datasets.length > 0 && checkedDatasetIds.size === datasets.length}
-                    onChange={(event) => setCheckedDatasetIds(
-                      event.target.checked ? new Set(datasets.map((dataset) => dataset.id)) : new Set(),
-                    )}
-                  />
-                  <span>全选</span>
-                </label>
-                <div className="product-data-files__batch-actions">
-                  <button
-                    type="button"
-                    className="product-button product-button--secondary product-button--xs"
-                    disabled={isBusy || checkedDatasetIds.size === 0}
-                    onClick={() => removeDatasets(checkedDatasetIds)}
-                  >
-                    移除 ({checkedDatasetIds.size})
-                  </button>
-                  <button
-                    type="button"
-                    className="product-button product-button--secondary product-button--xs"
-                    disabled={isBusy || datasets.length === 0}
-                    onClick={() => removeDatasets(new Set(datasets.map((dataset) => dataset.id)))}
-                  >
-                    清空
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="product-dataset-list product-dataset-list--compact">
-              {entries.map((entry) => {
-                const status = resultStatus(entry);
-                const isSelected = entry.loaded.id === activeFocusedId;
-                const kindLabel = entry.classification.analysisKind === 'dcr'
-                  ? (entry.classification.dcrProtocolKind === 'hppc_bidirectional'
-                      ? 'HPPC'
-                      : entry.classification.dcrProtocolKind === 'single_pulse'
-                        ? 'DCIR'
-                        : 'DCR')
-                  : entry.classification.analysisKind === 'gitt'
-                    ? 'GITT'
-                    : '未识别';
-                const filePlan = gittPlanByDatasetId.get(entry.loaded.id) ?? null;
-                const fileSelection = filePlan
-                  ? recipe.datasetSelectionsBySourceFileHash[filePlan.sourceFileHash] ?? null
-                  : null;
-                const fileMassMg = filePlan
-                  ? (fileSelection?.activeMassOverrideMg
-                    ?? (filePlan.resolved.activeMassG === null ? null : filePlan.resolved.activeMassG * 1000))
-                  : null;
-                const fileMaterialId = filePlan?.resolved.material?.profileId ?? null;
-                const fileMaterialShort = fileMaterialId
-                  ? (getMaterialProfileById(fileMaterialId)?.shortLabel ?? fileMaterialId)
-                  : null;
-                const secondaryMeta = filePlan
-                  ? `${fileMaterialShort ?? '待确认材料'} · ${fileMassMg !== null ? `${formatNumber(fileMassMg, 4)} mg` : '质量待确认'}`
-                  : `${formatBytes(entry.loaded.fileSize)} · ${status.label}`;
-
-                return (
-                  <article className={`product-dataset-row product-dataset-row--compact ${isSelected ? 'is-selected' : ''}`} key={entry.loaded.id}>
-                    <input
-                      type="checkbox"
-                      aria-label={`选择文件 ${entry.loaded.fileName}`}
-                      disabled={isBusy}
-                      checked={checkedDatasetIds.has(entry.loaded.id)}
-                      onChange={(event) => setCheckedDatasetIds((current) => {
-                        const next = new Set(current);
-                        if (event.target.checked) next.add(entry.loaded.id); else next.delete(entry.loaded.id);
-                        return next;
-                      })}
-                    />
-                    <button
-                      type="button"
-                      className="product-dataset-row__select"
-                      onClick={() => selectEntry(entry, false)}
-                      disabled={isBusy}
-                      title={`${entry.loaded.fileName}（点击在左侧微调参数）`}
-                    >
-                      <span className="product-dataset-row__dot" style={{ backgroundColor: entry.loaded.displayColor }} aria-hidden="true" />
-                      <span className="product-dataset-row__copy">
-                        <strong title={entry.loaded.fileName}>{entry.loaded.fileName}</strong>
-                        <small className={filePlan && !fileMaterialShort ? 'is-pending-material' : undefined}>
-                          {kindLabel} · {secondaryMeta}
-                        </small>
-                      </span>
-                    </button>
-                    <div className="product-dataset-row__actions">
-                      <button
-                        type="button"
-                        className="product-icon-button product-icon-button--compact"
-                        onClick={() => selectEntry(entry, true)}
-                        aria-label={`查看 ${entry.loaded.fileName} 详情与审计`}
-                        title="查看详情与审计"
-                        disabled={isBusy}
-                      >
-                        <FileSearch aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="product-icon-button product-icon-button--compact product-icon-button--danger"
-                        onClick={() => removeDatasets(new Set([entry.loaded.id]))}
-                        aria-label={`移除 ${entry.loaded.fileName}`}
-                        title="移除文件"
-                        disabled={isBusy}
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </aside>
-        </div>
-      </>
-    );
-  };
-
-  const renderDcrPage = () => {
-    const dcrEntries = entries.filter((entry) => entry.classification.analysisKind === 'dcr');
-    if (dcrEntries.length === 0) {
-      return (
-        <EmptyState
-          title="还没有识别到 DCR 文件"
-          detail="导入包含小电流放电 → 静置 → 大电流放电的 Neware NDAX 或 LAND CEX 后，这里按论文公式汇总两电流终止点 DCR。"
-          action={(
-            <button className="product-button product-button--primary" onClick={() => fileInputRef.current?.click()} disabled={isBusy}>
-              <FilePlus2 aria-hidden="true" />导入数据文件
-            </button>
-          )}
-        />
-      );
-    }
-    if (dcrInputs.length === 0) {
-      const dcrPending = dcrEntries.some((entry) => entry.pending);
-      const failedDcr = dcrEntries.filter((entry) => entry.error !== null);
-      if (!dcrPending && failedDcr.length > 0) {
-        return (
-          <section className="product-callout product-callout--danger">
-            <AlertTriangle aria-hidden="true" />
-            <div style={{ flex: 1 }}>
-              <strong>DCR 批次计算失败</strong>
-              <p>{failedDcr[0].loaded.fileName}: {failedDcr[0].error}</p>
-            </div>
-            <button
-              type="button"
-              className="product-button product-button--secondary"
-              onClick={() => retryKeys(failedDcr.map((entry) => entry.cacheKey))}
-            >
-              <RotateCcw aria-hidden="true" />
-              重试计算
-            </button>
-          </section>
-        );
-      }
-      return <section className="product-loading"><LoaderCircle className="spinner" aria-hidden="true" /><div><strong>正在分析 DCR 批次</strong><p>完成后会生成可筛选的脉冲趋势，而不是逐文件表格。</p></div></section>;
-    }
-    const visibleScopeEvents = dcrModel.events.filter((event) => (
-      dcrShowAllFiles
-        ? effectiveDcrVisibleIds.has(event.dataset.datasetId)
-        : event.dataset.datasetId === selectedDcrEntry?.loaded.id
-    ));
-    const pointCounts = visibleScopeEvents.reduce(
-      (accumulator, event) => {
-        const point = event.points.find((candidate) => candidate.key === dcrMetric);
-        if (point) accumulator[point.state] += 1;
-        return accumulator;
-      },
-      { usable: 0, review: 0, missing: 0 } as Record<DcrBatchPointStateV1, number>,
-    );
-    const dcrBadge = formatExportCountBadge(
-      exportSelectionMode,
-      dcrExportSelection.dcrSelectedCount,
-      dcrAvailableIds.length,
-    );
-    const dcrZeroExportSelected = dcrAvailableIds.length > 0 && dcrExportSelection.dcrSelectedCount === 0;
-    const visibleDcrDatasetCount = dcrShowAllFiles
-      ? effectiveDcrVisibleIds.size
-      : (selectedDcrEntry ? 1 : 0);
-    const hasHppc = dcrModel.events.some((event) => event.protocolKind === 'hppc_bidirectional');
-    return (
-      <>
-        <section className="product-page-header">
-          <div>
-            <h2>{hasHppc ? '脉冲内阻 (DCR / HPPC) 分析' : '脉冲内阻 (DCR) 分析'}</h2>
-            <p>支持两电流差分、静置–单脉冲 DCIR 与整芯双向 HPPC；按目标时间点直接计算，缺失点保持留空不插值。</p>
-          </div>
-          <div className="product-section-heading__actions">
-            <span className="product-method-pill" title="当前统计与演变对比的 DCR 脉冲采样点口径">
-              计算口径 · {selectedMetricSpec.displayLabel}
-            </span>
-            <select
-              className="ecm-select ecm-select--compact"
-              aria-label="DCR Origin 导出期刊风格"
-              value={originStylePreset}
-              onChange={(e) => setOriginStylePreset(e.target.value as OriginStylePreset)}
-              title={ORIGIN_STYLE_PRESET_OPTIONS.find((o) => o.value === originStylePreset)?.hint}
-              disabled={isBusy}
-            >
-              {ORIGIN_STYLE_PRESET_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  Origin 风格: {opt.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="product-button product-button--secondary"
-              onClick={() => void exportPulseOrigin('dcr')}
-              disabled={dcrExportSelection.dcrSelectedCount === 0 || dcrModel.counts.eventCount === 0 || isBusy || analysisPending || settingsPending || !isTauriRuntime()}
-              title={
-                dcrZeroExportSelected
-                  ? '请至少勾选 1 条要导出的曲线'
-                  : '调用本机 OriginPro 导出 DCR 工程 (.opju)：完整放电电压曲线 + 脉冲区放大电压图 + 分组柱状图 + 演变折线图'
-              }
-            >
-              {busyAction === 'export-origin-dcr' ? <LoaderCircle className="spinner" aria-hidden="true" /> : <Download aria-hidden="true" />}
-              {`导出 DCR Origin (.opju)${dcrBadge}`}
-            </button>
-          </div>
-        </section>
-
-        <section className="product-kpi-row" aria-label="DCR 批量摘要">
-          <div>
-            <strong>
-              {dcrShowAllFiles && visibleDcrDatasetCount < dcrModel.counts.datasetCount
-                ? `${visibleDcrDatasetCount} / ${dcrModel.counts.datasetCount}`
-                : dcrModel.counts.datasetCount}
-            </strong>
-            <span>{dcrShowAllFiles && visibleDcrDatasetCount < dcrModel.counts.datasetCount ? '显示 / 已分析文件' : '已分析文件'}</span>
-          </div>
-          <div><strong>{visibleScopeEvents.length}</strong><span>识别脉冲</span></div>
-          <div><strong>{pointCounts.usable}</strong><span>直接结果</span></div>
-          <div><strong>{pointCounts.review}</strong><span>结果含提示</span></div>
-          <div><strong>{pointCounts.missing}</strong><span>目标点缺失</span></div>
-        </section>
-
-        <section className="product-section product-section--trend">
-          <div className="product-section-heading product-section-heading--toolbar">
-            <div>
-              <h3>DCR 时间–电压曲线对比</h3>
-            </div>
-            <div className="product-section-heading__actions" style={{ flexWrap: 'wrap', gap: '8px' }}>
-              {!dcrShowAllFiles && analyzedDcrEntries.length > 1 && selectedDcrEntry && (
-                <label className="product-select-field">
-                  <span>当前文件</span>
-                  <select
-                    value={selectedDcrEntry.loaded.id}
-                    onChange={(ev) => setSelectedId(ev.target.value)}
-                  >
-                    {analyzedDcrEntries.map((candidate) => (
-                      <option key={candidate.loaded.id} value={candidate.loaded.id}>
-                        {candidate.loaded.fileName}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {analyzedDcrEntries.length > 1 && (
-                <div className="product-filter-group" role="group" aria-label="切换 DCR 曲线文件范围">
-                  <button
-                    type="button"
-                    className={dcrShowAllFiles ? 'is-active' : ''}
-                    onClick={() => setDcrShowAllFiles(true)}
-                    aria-pressed={dcrShowAllFiles}
-                  >
-                    全部文件叠加 ({analyzedDcrEntries.length})
-                  </button>
-                  <button
-                    type="button"
-                    className={!dcrShowAllFiles ? 'is-active' : ''}
-                    onClick={() => setDcrShowAllFiles(false)}
-                    aria-pressed={!dcrShowAllFiles}
-                  >
-                    仅当前文件
-                  </button>
-                </div>
-              )}
-              <div className="product-filter-group" role="group" aria-label="切换 DCR 时间窗口范围">
-                <button
-                  type="button"
-                  className={dcrTraceWindow === 'full' ? 'is-active' : ''}
-                  onClick={() => setDcrTraceWindow('full')}
-                  aria-pressed={dcrTraceWindow === 'full'}
-                >
-                  完整放电全程
-                </button>
-                <button
-                  type="button"
-                  className={dcrTraceWindow === 'pulse_zoom' ? 'is-active' : ''}
-                  onClick={() => setDcrTraceWindow('pulse_zoom')}
-                  aria-pressed={dcrTraceWindow === 'pulse_zoom'}
-                  title="仅聚焦前 4 次高低倍率脉冲与弛豫阶段，放大对比电压降幅度"
-                >
-                  脉冲区放大
-                </button>
-              </div>
-              <button
-                type="button"
-                className="product-button product-button--secondary"
-                onClick={() => setDcrTrimInitialRest((current) => !current)}
-                aria-pressed={dcrTrimInitialRest}
-                title="切换是否扣除首段开路静置（如 90 min / 120 min），Origin 与 XLSX 导出同步跟随此设置"
-              >
-                {dcrTrimInitialRest ? '零点：首次放电起算 (已对齐)' : '零点：含首段静置原始时间'}
-              </button>
-            </div>
-          </div>
-          {dcrShowAllFiles && analyzedDcrEntries.length >= 1 && (
-            <SeriesVisibilityBar
-              items={dcrVisibilityItems}
-              visibleIds={effectiveDcrVisibleIds}
-              onToggle={(id, options) => handleDcrSeriesToggle(id, options?.solo)}
-              onSelectAll={handleDcrSelectAll}
-              onInvert={handleDcrInvert}
-              hint="勾选状态同步用于 DCR 时间–电压图、演变图及导出"
-            />
-          )}
-          <BatchTrendPlot
-            points={dcrOverviewBundle.points}
-            ariaLabel="DCR 多样品时间电压对比曲线"
-            xLabel="Time / min"
-            yLabel="Voltage / V"
-            minimumX={0}
-            showMarkers={false}
-            markerColorMode="series"
-            hiddenSeriesIds={dcrShowAllFiles ? dcrHiddenIds : undefined}
-            onToggleSeries={dcrShowAllFiles ? (id, ev) => handleDcrSeriesToggle(id, ev.altKey) : undefined}
-            formatX={(value) => `${formatNumber(value, 5)} min`}
-            formatY={(value) => `${formatNumber(value, 4)} V`}
-            onPointClick={(point) => {
-              const sepIndex = point.id.indexOf(':');
-              if (sepIndex <= 0) return;
-              const entryId = point.id.slice(0, sepIndex);
-              const rowId = point.id.slice(sepIndex + 1);
-              const owner = analyzedDcrEntries.find((item) => item.loaded.id === entryId);
-              if (!owner) return;
-              const clickedRow = owner.loaded.canonical.rows.find((row) => row.rowId === rowId);
-              if (!clickedRow) {
-                setSelectedId(entryId);
-                return;
-              }
-              const matchedEvent = dcrModel.events.find(
-                (ev) =>
-                  ev.dataset.datasetId === entryId &&
-                  ev.eventId.endsWith(`:dcr:${clickedRow.analysisStepId}`),
-              );
-              if (matchedEvent) {
-                openDcrAudit(matchedEvent);
-              } else {
-                setSelectedId(entryId);
-              }
-            }}
-            emptyMessage={
-              dcrShowAllFiles && effectiveDcrVisibleIds.size === 0
-                ? '当前已隐藏全部 DCR 曲线，点击上方标签或下方图例可恢复显示。'
-                : '当前没有可绘制的 DCR 时间–电压曲线数据。'
-            }
-          />
-          <p className="product-insight product-insight--information">
-            {dcrTrimInitialRest
-              ? `当前以首次放电为 t = 0 min（已自动扣除首段开路静置，使不同通道脉冲时刻对齐）；导出 DCR Origin (.opju) 与 XLSX 时同步沿用此零点，且 Origin 会同时输出完整放电图与前 ${Math.round(dcrOverviewBundle.pulseZoomEndMin || 400)} min 脉冲放大图。`
-              : '当前显示含首段开路静置的原始总时间；可点击右上角切换为「首次放电起算」对齐不同设备脉冲时刻，Origin 与 XLSX 导出会同步跟随。'}
-          </p>
-        </section>
-
-        <section className="product-section product-section--trend">
-          <div className="product-section-heading product-section-heading--toolbar">
-            <div>
-              <h3>{selectedMetricSpec.displayLabel} {dcrYAxisMode === 'asr_ohm_cm2' ? 'ASR' : 'DCR'} 演变对比</h3>
-            </div>
-            <div className="product-filter-group" role="group" aria-label="筛选 DCR 结果">
-              {([
-                ['all', '全部'],
-                ['usable', '直接结果'],
-                ['review', '含提示'],
-                ['missing', '缺失'],
-              ] as const).map(([value, label]) => (
-                <button
-                  type="button"
-                  key={value}
-                  className={dcrFilter === value ? 'is-active' : ''}
-                  onClick={() => setDcrFilter(value)}
-                  aria-pressed={dcrFilter === value}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="product-axis-toolbar" aria-label="DCR 坐标与采样时间控制">
-            <div className="product-axis-toolbar__group">
-              <label className="product-select-field">
-                <span>采样口径</span>
-                <select
-                  aria-label="选择 DCR 指标时间点"
-                  value={dcrMetricSelection}
-                  onChange={(ev) => setDcrMetricSelection(ev.target.value as 'auto' | DcrBatchPointKeyV1)}
-                >
-                  <option value="auto">自动匹配 ({selectedMetricSpec.displayLabel})</option>
-                  {ALL_DCR_METRIC_SPECS.map((spec) => (
-                    <option key={spec.key} value={spec.key}>
-                      {spec.displayLabel}{availableDcrMetricKeys.includes(spec.key) ? '' : ' (无数据)'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="product-select-field">
-                <span>横轴</span>
-                <select
-                  aria-label="选择 DCR 横轴"
-                  value={dcrXAxisMode}
-                  onChange={(ev) => setDcrXAxisMode(ev.target.value as DcrPlotXAxisModeV1)}
-                >
-                  <option value="auto">自动（HPPC→SOC / 多脉冲→时间）</option>
-                  <option value="actual_time">实际时间 (min)</option>
-                  <option value="soc">SOC (%)</option>
-                  <option value="ocv">静置基线 OCV (V)</option>
-                  <option value="pulse_index">脉冲序号 (#)</option>
-                  <option value="legacy_cfx_time">CFₓ 固定时刻 (50–350 min)</option>
-                </select>
-              </label>
-            </div>
-            <div className="product-axis-toolbar__group">
-              <div className="product-filter-group" role="group" aria-label="切换 DCR 纵轴单位">
-                <button
-                  type="button"
-                  className={dcrYAxisMode === 'ohm' ? 'is-active' : ''}
-                  onClick={() => setDcrYAxisMode('ohm')}
-                  aria-pressed={dcrYAxisMode === 'ohm'}
-                >
-                  R / Ω
-                </button>
-                <button
-                  type="button"
-                  className={dcrYAxisMode === 'asr_ohm_cm2' ? 'is-active' : ''}
-                  onClick={() => setDcrYAxisMode('asr_ohm_cm2')}
-                  aria-pressed={dcrYAxisMode === 'asr_ohm_cm2'}
-                >
-                  ASR / Ω·cm²
-                </button>
-              </div>
-              {dcrYAxisMode === 'asr_ohm_cm2' && (
-                <label className="product-area-inline-input">
-                  <span>{selectedDcrEntry ? `${shortFileName(selectedDcrEntry.loaded.fileName, 16)} 面积` : '极片面积'}</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    inputMode="decimal"
-                    aria-label="DCR 极片面积 cm2"
-                    placeholder="必填"
-                    value={dcrAreaOverrideInput}
-                    onChange={(ev) => {
-                      const raw = ev.target.value;
-                      setDcrAreaOverrideInput(raw);
-                      if (!selectedDcrEntry) return;
-                      const trimmed = raw.trim();
-                      const num = trimmed === '' ? null : Number(trimmed);
-                      const validArea = num !== null && Number.isFinite(num) && num > 0 ? num : null;
-                      updateRecipeSelection(selectedDcrEntry.loaded.canonical.sourceFileHash, {
-                        dcrAreaCm2: validArea,
-                      });
-                    }}
-                  />
-                  <span>cm²</span>
-                  {analyzedDcrEntries.length > 1 && positiveOrNull(Number(dcrAreaOverrideInput)) !== null && (
-                    <button
-                      type="button"
-                      className="product-inline-link-btn"
-                      onClick={() => {
-                        const validArea = positiveOrNull(Number(dcrAreaOverrideInput));
-                        if (validArea === null) return;
-                        setRecipe((current) => {
-                          const nextSelections = { ...current.datasetSelectionsBySourceFileHash };
-                          for (const dcrItem of analyzedDcrEntries) {
-                            const hash = dcrItem.loaded.canonical.sourceFileHash;
-                            const existing = nextSelections[hash] ?? {
-                              materialConfirmation: null,
-                              selectedActiveMassSourceId: null,
-                              activeMassOverrideMg: null,
-                              soc: null,
-                            };
-                            nextSelections[hash] = { ...existing, dcrAreaCm2: validArea };
-                          }
-                          return { ...current, datasetSelectionsBySourceFileHash: nextSelections };
-                        });
-                        notifyUser(`已将面积 ${validArea} cm² 应用到全部 ${analyzedDcrEntries.length} 个 DCR 文件。`, 'ok');
-                      }}
-                    >
-                      应用到全部 DCR
-                    </button>
-                  )}
-                </label>
-              )}
-            </div>
-          </div>
-          <BatchTrendPlot
-            points={dcrTrendBundle.points}
-            ariaLabel={`${selectedMetricSpec.displayLabel} DCR 批量预览趋势`}
-            xLabel={dcrTrendBundle.xLabel}
-            yLabel={dcrTrendBundle.yLabel}
-            markerColorMode={dcrModel.counts.datasetCount > 1 || hasHppc ? 'series' : 'state'}
-            hiddenSeriesIds={dcrShowAllFiles ? dcrTrendHiddenIds : undefined}
-            onToggleSeries={dcrShowAllFiles ? (id, ev) => handleDcrSeriesToggle(id, ev.altKey) : undefined}
-            formatX={(value) => (
-              dcrTrendBundle.effectiveXMode === 'soc'
-                ? `${formatNumber(value, 4)}%`
-                : dcrTrendBundle.effectiveXMode === 'ocv'
-                  ? `${formatNumber(value, 4)} V`
-                  : dcrTrendBundle.effectiveXMode === 'pulse_index'
-                    ? `#${Math.round(value)}`
-                    : `${Math.round(value)} min`
-            )}
-            formatY={(value) => (
-              dcrYAxisMode === 'asr_ohm_cm2'
-                ? `${formatNumber(value, 4)} Ω·cm²`
-                : formatResistance(value)
-            )}
-            selectedId={auditFocus?.eventKey ? `${auditFocus.eventKey}:${auditFocus.metricKey}` : null}
-            onPointClick={(point) => {
-              const event = dcrTrendBundle.eventByPointId.get(point.id);
-              if (event) openDcrAudit(event);
-            }}
-            emptyMessage={
-              dcrYAxisMode === 'asr_ohm_cm2' && dcrTrendBundle.hasMissingAreaForAsr
-                ? '计算 ASR (Ω·cm²) 需要有效的极片几何面积，请在上方填写极片面积（cm²）。'
-                : dcrShowAllFiles && effectiveDcrVisibleIds.size === 0
-                  ? '当前已隐藏全部 DCR 曲线，点击下方图例或上方曲线栏可恢复显示。'
-                  : '此筛选或当前坐标轴下没有可显示的数值点。缺失点保留在下方表格中，未被插值或替换。'
-            }
-          />
-          {dcrYAxisMode === 'asr_ohm_cm2' && dcrTrendBundle.hasMissingAreaForAsr && (
-            <p className="product-insight product-insight--caution">尚未设置有效极片几何面积，ASR 数值将暂缺；可在右上角直接输入面积或回项目数据页确认。</p>
-          )}
-          {dcrModel.insights.map((insight) => (
-            <p className={`product-insight product-insight--${insight.tone}`} key={insight.code}>{insight.message}</p>
-          ))}
-        </section>
-
-        <section className="product-section">
-          <div className="product-section-heading">
-            <div>
-              <h3>脉冲清单</h3>
-            </div>
-            <span>点击任一行查看原始曲线与审计原因</span>
-          </div>
-          <div className="product-table-wrap" role="region" aria-label="DCR 脉冲清单" tabIndex={0}>
-            <table className="product-table">
-              <thead><tr><th>文件</th><th className="product-table__number">脉冲</th><th>方向</th><th className="product-table__number">SOC / OCV</th><th className="product-table__number">{selectedMetricSpec.displayLabel}{dcrYAxisMode === 'asr_ohm_cm2' ? ' ASR' : ''}</th><th>状态</th><th className="product-table__number">实际采样</th><th>原因</th></tr></thead>
-              <tbody>
-                {filteredDcrEvents.length === 0 ? (
-                  <tr>
-                    <td colSpan={8}>
-                      {dcrShowAllFiles && effectiveDcrVisibleIds.size === 0
-                        ? '当前已隐藏全部 DCR 曲线；请在上方勾选至少 1 条曲线查看脉冲明细。'
-                        : '当前筛选条件下没有脉冲记录。'}
-                    </td>
-                  </tr>
-                ) : filteredDcrEvents.map((event, index) => {
-                  const point = event.points.find((candidate) => candidate.key === dcrMetric)
-                    ?? event.points.find((candidate) => candidate.reportedResistanceOhm !== null)
-                    ?? event.points[0];
-                  if (!point) return null;
-                  const pulseOrder = dcrEventOrderByKey.get(event.eventKey) ?? (index + 1);
-                  const eventAreaCm2 = resolveConfirmedDcrAreaCm2(event.dataset.sourceFileHash);
-                  const displayVal = dcrYAxisMode === 'asr_ohm_cm2' && point.reportedResistanceOhm !== null && eventAreaCm2 !== null
-                    ? `${formatNumber(point.reportedResistanceOhm * eventAreaCm2, 4)} Ω·cm²`
-                    : formatResistance(point.reportedResistanceOhm);
-                  const socOcvText = event.socPrePulsePct !== null && event.socPrePulsePct !== undefined
-                    ? `${formatNumber(event.socPrePulsePct, 4)}%${event.ocvBaselineV !== null && event.ocvBaselineV !== undefined ? ` · ${event.ocvBaselineV.toFixed(3)} V` : ''}`
-                    : (event.ocvBaselineV !== null && event.ocvBaselineV !== undefined ? `${event.ocvBaselineV.toFixed(4)} V` : '—');
-                  return (
-                    <tr key={event.eventKey} onClick={() => openDcrAudit(event)} tabIndex={0} onKeyDown={(eventKey) => {
-                      if (eventKey.key === 'Enter' || eventKey.key === ' ') {
-                        eventKey.preventDefault();
-                        openDcrAudit(event);
-                      }
-                    }}>
-                      <td title={event.dataset.fileName}>{shortFileName(event.dataset.fileName)}</td>
-                      <td className="product-table__number">#{pulseOrder}</td>
-                      <td>
-                        <span className={`product-badge-pill ${event.pulsePolarity === 'charge' ? 'product-badge-pill--accent' : ''}`}>
-                          {event.pulsePolarity === 'charge' ? 'Regen Chg' : 'DChg'}
-                        </span>
-                      </td>
-                      <td className="product-table__number">{socOcvText}</td>
-                      <td className="product-table__number">{displayVal}</td>
-                      <td>
-                        <span className={`product-state product-state--${point.state}`}>{pointStateLabel(point.state)}</span>
-                        {event.earlyCutoffTerminated && (
-                          <span className="product-badge-pill product-badge-pill--caution" style={{ marginLeft: '4px' }}>触发早截断</span>
-                        )}
-                      </td>
-                      <td className="product-table__number">{formatSeconds(point.actualElapsedFromTransitionS)}</td>
-                      <td title={point.qcCodes.join(' · ')}>{point.qcCodes.length > 0 ? point.qcCodes.slice(0, 2).join(' · ') : '—'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </>
-    );
-  };
-
-  const renderGittPage = () => {
-    const gittEntries = entries.filter((entry) => entry.classification.analysisKind === 'gitt');
-    if (gittEntries.length === 0) {
-      return (
-        <EmptyState
-          title="还没有识别到 GITT 文件"
-          detail="导入 .ndax / .cex / .mpt / .csv / .txt / .tsv / .xlsx 格式的 GITT 实验数据即可分析。"
-          action={(
-            <button className="product-button product-button--primary" onClick={() => fileInputRef.current?.click()} disabled={isBusy}>
-              <FilePlus2 aria-hidden="true" />导入数据文件
-            </button>
-          )}
-        />
-      );
-    }
-    if (!selectedGittProfile) {
-      const selectedPlan = selectedGittDraftRecipePlan?.plan ?? null;
-      const gittPending = gittEntries.some((entry) => entry.pending);
-      const failedGitt = gittEntries.filter((entry) => entry.error !== null);
-      return (
-        <>
-          <section className="product-page-header">
-            <div>
-              <h2>确认 GITT 实验参数</h2>
-              <p>请确认材料体系预设、电极构型与扩散特征长度口径（平面等效单/双面涂布或球形颗粒 R_s/3）后开始计算。</p>
-            </div>
-          </section>
-          {renderGittRecipeSetup()}
-          {selectedPlan !== null && selectedPlan.readyToAnalyze && (
-            !gittPending && failedGitt.length > 0 ? (
-              <section className="product-callout product-callout--danger">
-                <AlertTriangle aria-hidden="true" />
-                <div style={{ flex: 1 }}>
-                  <strong>GITT 计算失败</strong>
-                  <p>{failedGitt[0].loaded.fileName}: {failedGitt[0].error}</p>
-                </div>
-                <button
-                  type="button"
-                  className="product-button product-button--secondary"
-                  onClick={() => retryKeys(failedGitt.map((entry) => entry.cacheKey))}
-                >
-                  <RotateCcw aria-hidden="true" />
-                  重试计算
-                </button>
-              </section>
-            ) : (
-              <section className="product-loading" aria-live="polite">
-                <LoaderCircle className="spinner" aria-hidden="true" />
-                <div><strong>正在按已确认多化学配方分析 GITT</strong><p>正在生成充放电分支、WH 表观扩散系数及两相平台标定结果。</p></div>
-              </section>
-            )
-          )}
-        </>
-      );
-    }
-    const { entry, sequenceProfile, cfxLit } = selectedGittProfile;
-    const isCfx = cfxLit !== null && sequenceProfile.isCfxComparative;
-    const activeMassProvenance = cfxLit?.activeMassProvenance
-      ?? entry.analysis?.activeMassProvenance
-      ?? null;
-    const activeMassMg = activeMassProvenance?.activeMassG === null ||
-      activeMassProvenance?.activeMassG === undefined
-      ? null
-      : activeMassProvenance.activeMassG * 1000;
-    const resolvedGittSettings = entry.resolvedSettings;
-    const singleFaceAreaCm2 = entry.analysis?.gittResults.find(
-      (result) => result.singleFaceAreaCm2 !== null,
-    )?.singleFaceAreaCm2 ?? resolvedGittSettings?.recipeElectrodeAreaCm2 ?? null;
-    const cfxProgram = cfxLit?.programExecution ?? null;
-    const cfxComparativeProfile = cfxLit?.comparativeProfile ?? null;
-    const programEventByPulseId = new Map((cfxProgram?.allEvents ?? []).map((event) => [event.sourcePulseId, event]));
-    const cfxPulseById = new Map((cfxComparativeProfile?.pulses ?? []).map((pulse) => [pulse.sourcePulseId, pulse]));
-    const resultByPulseId = new Map(
-      (entry.analysis?.gittResults ?? []).map((result) => [result.pulseId, result]),
-    );
-    const primaryProgram = cfxProgram?.allEvents[0]?.program ?? null;
-    const diagnosticPulseId = diagnosticPulseIdForUniversal(sequenceProfile, cfxLit, selectedGittPulseId);
-    const diagnosticUniversalPulse = sequenceProfile.pulses.find((p) => p.pulseId === diagnosticPulseId)
-      ?? sequenceProfile.pulses[0]
-      ?? null;
-    const diagnosticResult = diagnosticUniversalPulse === null
-      ? null
-      : resultByPulseId.get(diagnosticUniversalPulse.pulseId) ?? null;
-    const diagnosticPlotModel = diagnosticResult === null
-      ? null
-      : buildGittPulsePlotModelV1(entry.loaded.canonical.rows, diagnosticResult);
-    const visiblePulses = sequenceProfile.pulses.filter((pulse) => {
-      if (gittEventFilter === 'main') {
-        const base = hideTwoPhasePlateaus ? pulse.displayEligibleExcludingTwoPhase : pulse.displayEligible;
-        return hideSphericalFoExceeded ? base && pulse.sphericalFoBoundaryExceeded !== true : base;
-      }
-      if (gittEventFilter === 'two_phase') return pulse.twoPhasePlateauSuspected;
-      if (gittEventFilter === 'cutoff') return pulse.termination === 'stop_voltage_terminated';
-      if (gittEventFilter === 'rest') return pulse.postRestState !== 'completed_standard_rest' && pulse.postRestState !== 'completed_rest';
-      return true;
-    });
-    const outdatedSnapshots = detectOutdatedMaterialSnapshots(recipe);
-    const gittBadge = formatExportCountBadge(
-      exportSelectionMode,
-      gittExportSelection.gittSelectedCount,
-      gittAvailableIds.length,
-    );
-    const gittZeroExportSelected = gittAvailableIds.length > 0 && gittExportSelection.gittSelectedCount === 0;
-    const protocolVerdictReady = isCfx ? Boolean(cfxProgram?.programRecognized) : sequenceProfile.pulses.length > 0;
-    return (
-      <>
-        <section className="product-page-header">
-          <div>
-            <h2>GITT 脉冲扩散动力学分析</h2>
-            <p>
-              {isCfx
-                ? 'CFₓ 体系按端点公式 D = 4/(πτ) × (mVₘ/(MS))² × (ΔEs/ΔEₜ)² 计算；主图按中值电压 ≥ 1.5 V 筛选可比点，其余结果保留于下表及导出。'
-                : `${sequenceProfile.materialDisplayName}（${cellConfigLabel(sequenceProfile.cellConfiguration)} · ${electrodeRoleLabel(sequenceProfile.electrodeRole)}）按 ${sequenceProfile.diffusionGeometryMode === 'spherical_particle' ? '球形颗粒 L = R_s/3' : `平面等效 (${sequenceProfile.coatedSides} 面涂布)`} 计算 ${sequenceProfile.diffusivitySymbolUi}，并自动标定疑似两相平台与扩散极化 η_diff。`}
-            </p>
-          </div>
-          <div className="product-section-heading__actions">
-            <label className="product-select-field">
-              <span>当前文件</span>
-              <select value={entry.loaded.id} onChange={(event) => {
-                setSelectedId(event.target.value);
-                setSelectedGittPulseId(null);
-                setAuditFocus(null);
-                setAuditOpen(false);
-              }}>
-                {gittEntries.map((candidate) => <option key={candidate.loaded.id} value={candidate.loaded.id}>{candidate.loaded.fileName}</option>)}
-              </select>
-            </label>
-            <label className="product-select-field">
-              <span>Origin 风格</span>
-              <select
-                value={originStylePreset}
-                onChange={(event) => setOriginStylePreset(event.target.value as OriginStylePreset)}
-                title={ORIGIN_STYLE_PRESET_OPTIONS.find((o) => o.value === originStylePreset)?.hint}
-                disabled={isBusy}
-              >
-                {ORIGIN_STYLE_PRESET_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="product-button product-button--secondary"
-              onClick={() => void exportPulseOrigin('gitt')}
-              disabled={gittExportSelection.gittSelectedCount === 0 || gittAnalyzedProfiles.length === 0 || isBusy || analysisPending || settingsPending || gittScopedExportPending || !isTauriRuntime()}
-              title={
-                gittZeroExportSelected
-                  ? '请至少勾选 1 条要导出的曲线'
-                  : '调用本机 OriginPro 导出 GITT 工程 (.opju)：全时程 E-t + 单脉冲三段解剖 + τ¹ᐟ²-V + 动力学曲线'
-              }
-            >
-              {busyAction === 'export-origin-gitt' ? <LoaderCircle className="spinner" aria-hidden="true" /> : <Download aria-hidden="true" />}
-              {`导出 GITT Origin (.opju)${gittBadge}`}
-            </button>
-          </div>
-        </section>
-
-        <section className={`product-protocol-verdict ${protocolVerdictReady ? 'product-protocol-verdict--ready' : 'product-protocol-verdict--failed'}`}>
-          <FlaskConical aria-hidden="true" />
-          <div>
-            <h3>
-              {isCfx
-                ? (cfxProgram?.programRecognized ? cfxComparativeProfile?.headline : '未能从该文件识别有效的恒流脉冲–静置 GITT 工步循环')
-                : `${sequenceProfile.materialDisplayName} (${cellConfigLabel(sequenceProfile.cellConfiguration)}) · 已识别 ${sequenceProfile.summary.totalPulseCount} 个脉冲 (${sequenceProfile.summary.branchCount} 个分支)`}
-            </h3>
-            <p>
-              {isCfx
-                ? (cfxProgram?.programRecognized
-                    ? '达到时间上限并完成静置的脉冲进入主结果；首次触及截止电压后的协议截止与后续循环单独标记，保留用于审计与导出。'
-                    : '该文件仍可查看原始曲线，但在工步语义确认前不会自动生成 GITT 结果序列。')
-                : (sequenceProfile.advisories[0] ?? '充放电双向分支已自动拆分，疑似两相平台点保留完整审计并在图中以复核态高亮提示。')}
-            </p>
-          </div>
-        </section>
-
-        <section className="product-kpi-row" aria-label="GITT 动力学摘要">
-          <div><strong>{sequenceProfile.summary.displayEligibleCount}</strong><span>主图可比点</span></div>
-          <div><strong>{sequenceProfile.summary.stopVoltageTerminatedCount}</strong><span>触及截止脉冲</span></div>
-          <div><strong>{sequenceProfile.summary.twoPhaseSuspectedCount}</strong><span>疑似两相平台</span></div>
-          <div><strong>{sequenceProfile.summary.dischargePulseCount} / {sequenceProfile.summary.chargePulseCount}</strong><span>放电 / 充电脉冲</span></div>
-          <div><strong>{formatScientific(sequenceProfile.summary.medianDAppCm2PerS)}</strong><span>中位 {sequenceProfile.diffusivitySymbolUi} / cm²·s⁻¹</span></div>
-          <div>
-            {sequenceProfile.summary.medianPolarizationOverpotentialMv !== null ? (
-              <>
-                <strong>{`${formatNumber(sequenceProfile.summary.medianPolarizationOverpotentialMv, 4)} mV`}</strong>
-                <span title="脉冲非欧姆扩散极化增量 |ΔEₜ − ΔEs|，不含瞬态 iR 压降">中位扩散极化 η_diff</span>
-              </>
-            ) : cfxComparativeProfile?.summary.medianAbsolutePulseEndPolarizationV !== null &&
-              cfxComparativeProfile?.summary.medianAbsolutePulseEndPolarizationV !== undefined ? (
-              <>
-                <strong>{formatPotential(cfxComparativeProfile.summary.medianAbsolutePulseEndPolarizationV)}</strong>
-                <span title="CFx 脉冲加载端电压变化幅值 |ΔEₜ| = |E_end − E(t0⁺)|（不含瞬态 iR 压降）">中位脉冲端压降 |ΔEₜ|</span>
-              </>
-            ) : (
-              <>
-                <strong>—</strong>
-                <span title="脉冲非欧姆扩散极化增量 |ΔEₜ − ΔEs|，不含瞬态 iR 压降">中位扩散极化 η_diff</span>
-              </>
-            )}
-          </div>
-        </section>
-
-        <section className="product-section product-section--two-column">
-          <div style={{ minWidth: 0 }}>
-            <div className="product-section-heading">
-              <div><h3>完整电压–时间曲线</h3></div>
-              <div className="product-section-heading__actions">
-                <button
-                  type="button"
-                  className="product-button product-button--secondary"
-                  onClick={() => setGittShowAllFiles((current) => !current)}
-                  aria-pressed={gittShowAllFiles}
-                  title="切换完整电压–时间曲线的文件范围"
-                >
-                  {gittShowAllFiles ? '仅显示当前文件' : '显示全部文件'}
-                </button>
-                <span>{gittShowAllFiles ? '已分析文件叠加' : '当前文件；时间从 0 min 开始'}</span>
-              </div>
-            </div>
-            {gittShowAllFiles && gittAnalyzedProfiles.length >= 1 && (
-              <SeriesVisibilityBar
-                items={gittVisibilityItems}
-                visibleIds={effectiveGittVisibleIds}
-                onToggle={(id, options) => handleGittSeriesToggle(id, options?.solo)}
-                onSelectAll={handleGittSelectAll}
-                onInvert={handleGittInvert}
-                hint="勾选状态同步用于 GITT 对比图及导出"
-              />
-            )}
-            <BatchTrendPlot
-              points={gittOverviewPoints}
-              ariaLabel="已分析 GITT 文件的完整电压时间曲线"
-              xLabel="Time / min"
-              yLabel="Voltage / V"
-              formatX={(value) => `${formatNumber(value, 5)} min`}
-              formatY={(value) => `${formatNumber(value, 5)} V`}
-              minimumX={0}
-              showMarkers={false}
-              hiddenSeriesIds={gittShowAllFiles ? gittHiddenIds : undefined}
-              onToggleSeries={gittShowAllFiles ? (id, ev) => handleGittSeriesToggle(id, ev.altKey) : undefined}
-              onPointClick={(point) => {
-                const sepIndex = point.id.indexOf(':');
-                if (sepIndex <= 0) return;
-                const entryId = point.id.slice(0, sepIndex);
-                const rowId = point.id.slice(sepIndex + 1);
-                const owner = gittAnalyzedProfiles.find((item) => item.entry.loaded.id === entryId);
-                if (!owner) return;
-                const clickedRow = owner.entry.loaded.canonical.rows.find((row) => row.rowId === rowId);
-                if (!clickedRow) return;
-                const stepInfo = gittOverviewStepInfoByEntryId.get(entryId)?.get(clickedRow.analysisStepId);
-                if (stepInfo) {
-                  selectGittDiagnostic(entryId, stepInfo.pulseId);
-                }
-              }}
-              emptyMessage={
-                gittShowAllFiles && effectiveGittVisibleIds.size === 0
-                  ? '当前已隐藏全部 GITT 曲线，点击上方标签或下方图例可恢复显示。'
-                  : '没有可绘制的完整 GITT 电压时间记录。'
-              }
-            />
-            <p className="product-insight product-insight--information">鼠标移入曲线可查看实时时间、电压、电流与所属脉冲阶段，点击脉冲段可直接切换下方单段过程图。总览图按原始文件分别从 0 min 复现电压轨迹，不把多个文件拼接。</p>
-          </div>
-          <aside className="product-assumption-panel">
-            <h3>模型口径与已确认物理参数</h3>
-            {outdatedSnapshots.length > 0 && (
-              <div className="product-callout product-callout--caution" role="status">
-                <Info aria-hidden="true" />
-                <div>
-                  <strong>旧工程历史材料预设快照复现中</strong>
-                  <p>
-                    {outdatedSnapshots.map((s) => `${s.shortLabel} (${s.changesSummary})`).join('；')}。当前仍按原档常数复现，用户手动覆写值将自动保留。
-                  </p>
-                  <button
-                    type="button"
-                    className="product-recipe__suggestion-chip"
-                    onClick={() => {
-                      setRecipe((cur) => upgradeRecipeMaterialSnapshots(cur));
-                      setAnalysisRecipe((cur) => upgradeRecipeMaterialSnapshots(cur));
-                      notifyUser('已升级至 v1.1.0 材料预设目录并触发重算（保留全部手动覆写）。', 'ok');
-                    }}
-                  >
-                    一键升级至 v1.1.0 并重算
-                  </button>
-                </div>
-              </div>
-            )}
-            <dl>
-              <div><dt>材料体系</dt><dd>{resolveSequenceMaterialShortLabel(sequenceProfile, entry.resolvedSettings?.recipeMaterialProfileId)} ({cellConfigLabel(sequenceProfile.cellConfiguration)})</dd></div>
-              <div><dt>活性质量</dt><dd>{activeMassMg === null ? (sequenceProfile.diffusionGeometryMode === 'spherical_particle' ? '球形模式可选' : '文件中未提供') : `${formatNumber(activeMassMg, 6)} mg`}</dd></div>
-              <div><dt>特征尺度模式</dt><dd>{sequenceProfile.diffusionGeometryMode === 'spherical_particle' ? `球形颗粒 L=R_s/3 (r=${sequenceProfile.particleRadiusUm ?? '—'} μm)` : `平面等效 (${sequenceProfile.coatedSides} 面涂布)`}</dd></div>
-              <div><dt>极片单面面积</dt><dd>{singleFaceAreaCm2 === null ? '不适用 / 未填' : `${formatNumber(singleFaceAreaCm2, 6)} cm²`}</dd></div>
-              <div><dt>材料密度</dt><dd>{resolvedGittSettings?.material.densityGPerCm3 === null || resolvedGittSettings?.material.densityGPerCm3 === undefined ? '未提供' : `${formatNumber(resolvedGittSettings.material.densityGPerCm3, 6)} g/cm³`}</dd></div>
-              <div><dt>有效载流子</dt><dd>{sequenceProfile.diffusivitySymbolUi} ({sequenceProfile.mobileIon})</dd></div>
-              <div><dt title="脉冲开启带符号瞬态跃变 E(t0⁺) − E_pre（充电为正、放电为负）">中位瞬态 iR 压降</dt><dd>{sequenceProfile.summary.medianIrDropMv !== null ? `${formatNumber(sequenceProfile.summary.medianIrDropMv, 4)} mV` : '—'}</dd></div>
-              <div><dt>中位极化电阻 R_app</dt><dd>{formatResistance(sequenceProfile.summary.medianApparentPulseResistanceOhm)}</dd></div>
-              {primaryProgram && (
-                <>
-                  <div><dt>脉冲上限 / 后静置</dt><dd>{formatSeconds(primaryProgram.plannedPulseDurationS)} / {formatSeconds(primaryProgram.plannedPostRestDurationS)}</dd></div>
-                  <div><dt>电压截止</dt><dd>{primaryProgram.stopVoltageV === null ? '未读取到' : `${formatNumber(primaryProgram.stopVoltageV, 4)} V`}</dd></div>
-                </>
-              )}
-            </dl>
-            <p>工步时间与电压来自导入文件；球形模式直接采用特征扩散长度 L = R_s / 3，平面模式采用 L = m / (ρ·S·N_sides)；小扰动比 Q_ref 默认基于理论比容量（LCO/NCM 等可在材料栏覆写实际可逆容量）。</p>
-          </aside>
-        </section>
-
-        <div id="gitt-pulse-diagnostics">
-          {diagnosticUniversalPulse !== null && diagnosticResult !== null && diagnosticPlotModel !== null ? (
-            <GittLiteratureDiagnostics
-              model={diagnosticPlotModel}
-              result={diagnosticResult}
-              pulseOrder={diagnosticUniversalPulse.sourceOrder}
-              sourceLabel={entry.loaded.fileName}
-              onOpenAudit={() => {
-                setSelectedId(entry.loaded.id);
-                setAuditFocus({ pulseId: diagnosticUniversalPulse.pulseId });
-                setAuditOpen(true);
-              }}
-            />
-          ) : (
-            <section className="product-callout product-callout--danger">
-              <AlertTriangle aria-hidden="true" />
-              <div>
-                <strong>当前脉冲没有可复现的过程图</strong>
-                <p>软件未能把该结果重新定位到原始 Pulse 工步，或当前文件不含可绘制的弛豫过程。</p>
-              </div>
-            </section>
-          )}
-        </div>
-
-        <section className="product-section">
-          <div className="product-section-heading product-section-heading--toolbar">
-            <div>
-              <h3>
-                {gittYMetricMode === 'd_app'
-                  ? `WH 端点法结果 (${gittComparisonChart.diffusivitySymbolUi}) 对比`
-                  : gittYMetricMode === 'overpotential'
-                    ? '扩散极化 η_diff (|ΔEₜ − ΔEs|) 演变对比'
-                    : '脉冲表观内阻 R_app 演变对比'}
-              </h3>
-            </div>
-            <div className="product-section-heading__actions">
-              <button
-                type="button"
-                className="product-button product-button--secondary"
-                onClick={() => setGittShowAllFiles((current) => !current)}
-                aria-pressed={gittShowAllFiles}
-                title="切换对比图的文件范围"
-              >
-                {gittShowAllFiles ? '仅显示当前文件' : '显示全部文件'}
-              </button>
-              {gittYMetricMode === 'd_app' && (
-                <button
-                  type="button"
-                  className="product-button product-button--secondary"
-                  onClick={() => setGittVoltageMetricReverseY((current) => !current)}
-                  aria-pressed={gittVoltageMetricReverseY}
-                  title="切换扩散系数纵轴刻度方向"
-                >
-                  {gittVoltageMetricReverseY ? '恢复常规 Y 轴' : '翻转 Y 轴'}
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="product-axis-toolbar" aria-label="GITT 坐标与两相过滤控制">
-            <div className="product-axis-toolbar__group">
-              <div className="product-filter-group" role="group" aria-label="切换 GITT 纵轴物理量">
-                <button
-                  type="button"
-                  className={gittYMetricMode === 'd_app' ? 'is-active' : ''}
-                  onClick={() => setGittYMetricMode('d_app')}
-                  aria-pressed={gittYMetricMode === 'd_app'}
-                >
-                  扩散系数 D
-                </button>
-                <button
-                  type="button"
-                  className={gittYMetricMode === 'overpotential' ? 'is-active' : ''}
-                  onClick={() => setGittYMetricMode('overpotential')}
-                  aria-pressed={gittYMetricMode === 'overpotential'}
-                  title="脉冲非欧姆极化增量 |ΔEₜ − ΔEs|，不含瞬态 iR 压降"
-                >
-                  扩散极化 η_diff
-                </button>
-                <button
-                  type="button"
-                  className={gittYMetricMode === 'apparent_r' ? 'is-active' : ''}
-                  onClick={() => setGittYMetricMode('apparent_r')}
-                  aria-pressed={gittYMetricMode === 'apparent_r'}
-                >
-                  脉冲内阻 R_app
-                </button>
-              </div>
-              <div className="product-filter-group" role="group" aria-label="切换 GITT 横轴坐标">
-                <button
-                  type="button"
-                  className={gittXAxisMode === 'voltage' ? 'is-active' : ''}
-                  onClick={() => setGittXAxisMode('voltage')}
-                  aria-pressed={gittXAxisMode === 'voltage'}
-                >
-                  中值电压 (V)
-                </button>
-                <button
-                  type="button"
-                  className={gittXAxisMode === 'specific_capacity' ? 'is-active' : ''}
-                  onClick={() => setGittXAxisMode('specific_capacity')}
-                  aria-pressed={gittXAxisMode === 'specific_capacity'}
-                >
-                  比容量 (mAh/g)
-                </button>
-                <button
-                  type="button"
-                  className={gittXAxisMode === 'soc' ? 'is-active' : ''}
-                  onClick={() => setGittXAxisMode('soc')}
-                  aria-pressed={gittXAxisMode === 'soc'}
-                >
-                  SOC (%)
-                </button>
-                <button
-                  type="button"
-                  className={gittXAxisMode === 'progress' ? 'is-active' : ''}
-                  onClick={() => setGittXAxisMode('progress')}
-                  aria-pressed={gittXAxisMode === 'progress'}
-                >
-                  半周进度 (%)
-                </button>
-              </div>
-            </div>
-            <button
-              type="button"
-              className={`product-toggle-pill ${hideTwoPhasePlateaus ? 'is-active' : ''}`}
-              onClick={() => setHideTwoPhasePlateaus((prev) => !prev)}
-              aria-pressed={hideTwoPhasePlateaus}
-            >
-              {hideTwoPhasePlateaus ? '已隐藏疑似两相平台点' : '隐藏疑似两相平台点'}
-            </button>
-            {(sequenceProfile.diffusionGeometryMode === 'spherical_particle' ||
-              gittAnalyzedProfiles.some(
-                (item) => (item.sequenceProfile.summary.sphericalFoExceededCount ?? 0) > 0,
-              )) && (
-              <button
-                type="button"
-                className={`product-toggle-pill ${hideSphericalFoExceeded ? 'is-active' : ''}`}
-                onClick={() => setHideSphericalFoExceeded((prev) => !prev)}
-                aria-pressed={hideSphericalFoExceeded}
-                title="球形颗粒自洽傅里叶数 Fo > 0.05 已超出短时半无限近似边界；中位数汇总默认剔除"
-              >
-                {hideSphericalFoExceeded ? '已隐藏球形超 Fo 点' : '隐藏球形超 Fo 点'}
-              </button>
-            )}
-          </div>
-          <BatchTrendPlot
-            points={gittComparisonChart.points}
-            ariaLabel="GITT 扩散动力学与极化对比图"
-            xLabel={gittComparisonChart.xLabel}
-            yLabel={gittComparisonChart.yLabel}
-            yScale={gittComparisonChart.yScale}
-            reverseX={gittComparisonChart.reverseX}
-            reverseY={gittYMetricMode === 'd_app' ? gittVoltageMetricReverseY : false}
-            showLines
-            markerColorMode="series"
-            hiddenSeriesIds={gittShowAllFiles ? gittComparisonHiddenIds : undefined}
-            onToggleSeries={gittShowAllFiles ? (id, ev) => handleGittSeriesToggle(id, ev.altKey) : undefined}
-            selectedId={diagnosticUniversalPulse?.pulseId ?? null}
-            formatX={(value) => (
-              gittXAxisMode === 'specific_capacity'
-                ? `${formatNumber(value, 4)} mAh/g`
-                : gittXAxisMode === 'soc' || gittXAxisMode === 'progress'
-                  ? `${formatNumber(value, 4)}%`
-                  : `${formatNumber(value, 5)} V`
-            )}
-            formatY={(value) => {
-              if (gittYMetricMode === 'overpotential') return `${formatNumber(value, 4)} mV`;
-              if (gittYMetricMode === 'apparent_r') return formatResistance(value);
-              const exp = Math.log10(value);
-              return Number.isFinite(exp) && Math.abs(exp - Math.round(exp)) < 1e-9
-                ? `1E${Math.round(exp)}`
-                : value.toExponential(2);
-            }}
-            onPointClick={(point) => {
-              const ownerId = gittComparisonChart.ownerByPulseId.get(point.id);
-              if (ownerId) selectGittDiagnostic(ownerId, point.id);
-            }}
-            emptyMessage={
-              gittShowAllFiles && effectiveGittVisibleIds.size === 0
-                ? '当前已隐藏全部 GITT 曲线，点击下方图例或上方曲线栏可恢复显示。'
-                : '当前筛选下没有可显示的 GITT 数据点（可尝试取消“隐藏疑似两相平台点”或切换横/纵轴）。'
-            }
-          />
-          <p className="product-insight product-insight--information">
-            {sequenceProfile.summary.twoPhaseSuspectedCount > 0
-              ? `当前文件检测到 ${sequenceProfile.summary.twoPhaseSuspectedCount} 个疑似两相平坦区（ΔEs/ΔEt 微弱，图中以橙色提示态显示），Fick 固相扩散表观值仅供相对参考；可切换查看“扩散极化 η_diff”追踪真实相变极化峰。`
-              : '点击数据点可切换上方单脉冲过程图。主图只显示 ΔEs 与 ΔEt 方向一致的合格点；充放电双向数据已自动拆分为独立极性曲线。'}
-          </p>
-        </section>
-
-        <section className="product-section">
-          <div className="product-section-heading product-section-heading--toolbar">
-            <div><h3>逐脉冲文件适配结果</h3></div>
-            <div className="product-filter-group" role="group" aria-label="筛选 GITT 脉冲事件">
-              {([
-                ['main', `主序列 ${sequenceProfile.pulses.filter((pulse) => {
-                  const base = hideTwoPhasePlateaus ? pulse.displayEligibleExcludingTwoPhase : pulse.displayEligible;
-                  return hideSphericalFoExceeded ? base && pulse.sphericalFoBoundaryExceeded !== true : base;
-                }).length}`],
-                ['two_phase', `疑似两相 ${sequenceProfile.summary.twoPhaseSuspectedCount}`],
-                ['cutoff', `截止早停 ${sequenceProfile.summary.stopVoltageTerminatedCount}`],
-                ['rest', `静置截断 ${sequenceProfile.summary.postRestAbsentOrTruncatedCount}`],
-                ['all', `全部 ${sequenceProfile.pulses.length}`],
-              ] as const).map(([filter, label]) => (
-                <button
-                  type="button"
-                  key={filter}
-                  className={gittEventFilter === filter ? 'is-active' : ''}
-                  onClick={() => setGittEventFilter(filter)}
-                  aria-pressed={gittEventFilter === filter}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="product-table-wrap" role="region" aria-label="GITT 脉冲适配结果" tabIndex={0}>
-            <table className="product-table">
-              <thead><tr><th className="product-table__number">脉冲</th><th>方向</th><th className="product-table__number">实际时长</th><th className="product-table__number">中值电压</th><th className="product-table__number">比容量</th><th className="product-table__number">校准 SOC</th><th className="product-table__number">半周进度</th><th>工步结束</th><th>后静置</th><th>协议 / 物相状态</th><th className="product-table__number">{sequenceProfile.diffusivitySymbolUi}</th><th className="product-table__number">过电位 η</th><th className="product-table__number">拟合 R²</th></tr></thead>
-              <tbody>
-                {visiblePulses.map((pulse) => {
-                  const programEvent = programEventByPulseId.get(pulse.pulseId) ?? null;
-                  const cfxPulse = cfxPulseById.get(pulse.pulseId) ?? null;
-                  return (
-                  <tr
-                    key={pulse.pulseId}
-                    className={diagnosticUniversalPulse?.pulseId === pulse.pulseId ? 'is-selected' : ''}
-                    aria-selected={diagnosticUniversalPulse?.pulseId === pulse.pulseId}
-                    onClick={() => selectGittDiagnostic(entry.loaded.id, pulse.pulseId)}
-                    tabIndex={0}
-                    onKeyDown={(eventKey) => {
-                    if (eventKey.key === 'Enter' || eventKey.key === ' ') {
-                      eventKey.preventDefault();
-                      selectGittDiagnostic(entry.loaded.id, pulse.pulseId);
-                    }
-                  }}>
-                    <td className="product-table__number">#{pulse.sourceOrder}</td>
-                    <td>
-                      <span className={`product-badge-pill ${pulse.polarity === 'charge' ? 'product-badge-pill--accent' : ''}`}>
-                        {pulse.polarity === 'charge' ? 'Chg' : 'DChg'}
-                      </span>
-                    </td>
-                    <td className="product-table__number">{formatSeconds(programEvent?.actualPulseDurationS ?? pulse.pulseDurationS)}</td>
-                    <td className="product-table__number">{formatPotential(pulse.medianVoltageV)}</td>
-                    <td className="product-table__number">
-                      {pulse.cumulativeSpecificCapacityMahPerG !== null
-                        ? `${formatNumber(pulse.cumulativeSpecificCapacityMahPerG, 4)} mAh/g`
-                        : '—'}
-                    </td>
-                    <td className="product-table__number">
-                      {pulse.socPct !== null ? `${formatNumber(pulse.socPct, 4)}%` : '—'}
-                    </td>
-                    <td className="product-table__number">
-                      {pulse.halfCycleProgressPct !== null ? `${formatNumber(pulse.halfCycleProgressPct, 4)}%` : '—'}
-                    </td>
-                    <td>{newareTerminationLabel(programEvent?.termination ?? pulse.termination, isCfx)}</td>
-                    <td>{newareRestLabel(programEvent?.postRestState ?? pulse.postRestState, isCfx)}</td>
-                    <td>
-                      {cfxPulse ? (
-                        <span className={`product-state product-state--${cfxGittEventTone(cfxPulse.eventClassification)}`}>{cfxGittEventLabel(cfxPulse.eventClassification)}</span>
-                      ) : (
-                        <span className={`product-state product-state--${universalProtocolTone(pulse.protocolStatus)}`}>{universalProtocolLabel(pulse.protocolStatus)}</span>
-                      )}
-                      {pulse.twoPhasePlateauSuspected && (
-                        <span className="product-badge-pill product-badge-pill--caution" style={{ marginLeft: '4px' }}>两相平台</span>
-                      )}
-                    </td>
-                    <td className="product-table__number">{formatScientific(pulse.dAppCm2PerS)}</td>
-                    <td className="product-table__number">
-                      {pulse.polarizationOverpotentialMv !== null ? `${formatNumber(pulse.polarizationOverpotentialMv, 4)} mV` : '—'}
-                    </td>
-                    <td className="product-table__number">{pulse.rSquared === null ? '—' : pulse.rSquared.toFixed(5)}</td>
-                  </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </>
-    );
-  };
-
-  const renderReportPage = () => {
-    const hasAnyResult = entries.some((entry) => entry.analysis !== null);
-    const totalExportableCurves = dcrAvailableIds.length + gittAvailableIds.length;
-    const dcrBadge = formatExportCountBadge(
-      exportSelectionMode,
-      dcrExportSelection.dcrSelectedCount,
-      dcrAvailableIds.length,
-    );
-    const gittBadge = formatExportCountBadge(
-      exportSelectionMode,
-      gittExportSelection.gittSelectedCount,
-      gittAvailableIds.length,
-    );
-    const projectBadge = formatExportCountBadge(
-      exportSelectionMode,
-      projectExportSelection.totalSelectedCount,
-      totalExportableCurves,
-    );
-    const dcrZeroExportSelected = dcrAvailableIds.length > 0 && dcrExportSelection.dcrSelectedCount === 0;
-    const gittZeroExportSelected = gittAvailableIds.length > 0 && gittExportSelection.gittSelectedCount === 0;
-    const projectZeroExportSelected = totalExportableCurves > 0 && projectExportSelection.totalSelectedCount === 0;
-    const projectNoDataForMode =
-      exportSelectionMode === 'selected_curves'
-        ? projectExportSelection.totalSelectedCount === 0
-        : !hasAnyResult;
-
-    return (
-      <>
-        <section className="product-page-header">
-          <div>
-            <h2>汇总报告与出版级导出</h2>
-            <p>支持差分 DCR、单脉冲 DCIR、整芯双向 HPPC 与多体系 GITT 分表导出；单文件审计附件可从数据页详情抽屉导出。</p>
-          </div>
-          <div className="product-section-heading__actions">
-            <button
-              type="button"
-              className="product-button product-button--secondary"
-              onClick={() => void exportScopedWorkbook('dcr')}
-              disabled={dcrExportSelection.dcrSelectedCount === 0 || dcrModel.counts.eventCount === 0 || isBusy || analysisPending || settingsPending}
-              title={dcrZeroExportSelected ? '请至少勾选 1 条要导出的曲线' : '单独导出 DCR 结果与可直接作图数据'}
-            >
-              {busyAction === 'export-dcr' ? <LoaderCircle className="spinner" aria-hidden="true" /> : <Download aria-hidden="true" />}
-              {`单独导出 DCR${dcrBadge}`}
-            </button>
-            <button
-              type="button"
-              className="product-button product-button--secondary"
-              onClick={() => void exportScopedWorkbook('gitt')}
-              disabled={gittExportSelection.gittSelectedCount === 0 || gittAnalyzedProfiles.length === 0 || isBusy || analysisPending || settingsPending || gittScopedExportPending}
-              title={gittZeroExportSelected ? '请至少勾选 1 条要导出的曲线' : '单独导出 GITT 结果与可直接作图数据'}
-            >
-              {busyAction === 'export-gitt' ? <LoaderCircle className="spinner" aria-hidden="true" /> : <Download aria-hidden="true" />}
-              {`单独导出 GITT${gittBadge}`}
-            </button>
-            <button
-              type="button"
-              className="product-button product-button--primary"
-              onClick={() => void exportProjectWorkbook()}
-              disabled={projectNoDataForMode || isBusy || analysisPending || settingsPending || projectScopedExportPending}
-              title={projectZeroExportSelected ? '请至少勾选 1 条要导出的曲线' : '导出项目汇总 XLSX'}
-            >
-              {busyAction === 'export-project' ? <LoaderCircle className="spinner" aria-hidden="true" /> : <Download aria-hidden="true" />}
-              {`导出项目 XLSX${projectBadge}`}
-            </button>
-          </div>
-        </section>
-
-        <section className="product-section">
-          <div className="product-section-heading product-section-heading--toolbar">
-            <div>
-              <h3>导出曲线范围选择</h3>
-            </div>
-            <div className="product-filter-group" role="group" aria-label="切换导出曲线范围">
-              <button
-                type="button"
-                className={exportSelectionMode === 'selected_curves' ? 'is-active' : ''}
-                onClick={() => setExportSelectionMode('selected_curves')}
-                aria-pressed={exportSelectionMode === 'selected_curves'}
-              >
-                仅导出已勾选曲线（与对比图同步）
-              </button>
-              <button
-                type="button"
-                className={exportSelectionMode === 'all_analyzed' ? 'is-active' : ''}
-                onClick={() => setExportSelectionMode('all_analyzed')}
-                aria-pressed={exportSelectionMode === 'all_analyzed'}
-              >
-                导出全部已分析文件
-              </button>
-            </div>
-          </div>
-          {exportSelectionMode === 'selected_curves' ? (
-            <>
-              {analyzedDcrEntries.length > 0 && (
-                <SeriesVisibilityBar
-                  label="DCR 导出曲线"
-                  items={dcrVisibilityItems}
-                  visibleIds={effectiveDcrVisibleIds}
-                  onToggle={(id, options) => handleDcrSeriesToggle(id, options?.solo)}
-                  onSelectAll={handleDcrSelectAll}
-                  onInvert={handleDcrInvert}
-                  hint="与 DCR 页面对比图勾选状态实时同步"
-                />
-              )}
-              {gittAnalyzedProfiles.length > 0 && (
-                <SeriesVisibilityBar
-                  label="GITT 导出曲线"
-                  items={gittVisibilityItems}
-                  visibleIds={effectiveGittVisibleIds}
-                  onToggle={(id, options) => handleGittSeriesToggle(id, options?.solo)}
-                  onSelectAll={handleGittSelectAll}
-                  onInvert={handleGittInvert}
-                  hint="与 GITT 页面对比图勾选状态实时同步；共同区间按已选曲线重算"
-                />
-              )}
-              {analyzedDcrEntries.length === 0 && gittAnalyzedProfiles.length === 0 && (
-                <p className="product-insight product-insight--information">
-                  完成 GITT 或 DCR 数据分析后，可在此直接勾选要导出的曲线（与对比图显隐状态实时同步）。
-                </p>
-              )}
-            </>
-          ) : (
-            <p className="product-insight product-insight--information">
-              {`当前将导出全部已分析文件（DCR ${dcrAvailableIds.length} 个，GITT ${gittAvailableIds.length} 个），不受对比图隐藏状态影响。`}
-            </p>
-          )}
-        </section>
-
-        <section className="product-section">
-          <div className="product-section-heading product-section-heading--toolbar">
-            <div>
-              <h3>OriginPro 出版级工程导出（内置多风格预设）</h3>
-            </div>
-            <div className="product-section-heading__actions">
-              <select
-                className="ecm-select ecm-select--compact"
-                aria-label="Origin 导出期刊风格预设"
-                value={originStylePreset}
-                onChange={(e) => setOriginStylePreset(e.target.value as OriginStylePreset)}
-                title={ORIGIN_STYLE_PRESET_OPTIONS.find((o) => o.value === originStylePreset)?.hint}
-                disabled={isBusy}
-              >
-                {ORIGIN_STYLE_PRESET_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    风格: {opt.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="product-button product-button--secondary"
-                onClick={() => void exportPulseOrigin('dcr')}
-                disabled={dcrExportSelection.dcrSelectedCount === 0 || dcrModel.counts.eventCount === 0 || isBusy || analysisPending || settingsPending || !isTauriRuntime()}
-                title={
-                  dcrZeroExportSelected
-                    ? '请至少勾选 1 条要导出的曲线'
-                    : '导出 DCR Origin 工程：完整放电电压曲线 + 脉冲区放大电压图 + 分组柱状图 + 演变折线图'
-                }
-              >
-                {busyAction === 'export-origin-dcr' ? <LoaderCircle className="spinner" aria-hidden="true" /> : <Download aria-hidden="true" />}
-                {`DCR Origin (.opju)${dcrBadge}`}
-              </button>
-              <button
-                type="button"
-                className="product-button product-button--secondary"
-                onClick={() => void exportPulseOrigin('gitt')}
-                disabled={gittExportSelection.gittSelectedCount === 0 || gittAnalyzedProfiles.length === 0 || isBusy || analysisPending || settingsPending || gittScopedExportPending || !isTauriRuntime()}
-                title={
-                  gittZeroExportSelected
-                    ? '请至少勾选 1 条要导出的曲线'
-                    : '导出 GITT Origin 工程：完整时间-电压 + 单脉冲三段解剖 + τ¹ᐟ²-电压 + 中值电压-D_Li（无公共电压重复图）'
-                }
-              >
-                {busyAction === 'export-origin-gitt' ? <LoaderCircle className="spinner" aria-hidden="true" /> : <Download aria-hidden="true" />}
-                {`GITT Origin (.opju)${gittBadge}`}
-              </button>
-              <button
-                type="button"
-                className="product-button product-button--primary"
-                onClick={() => void exportPulseOrigin('project')}
-                disabled={projectExportSelection.totalSelectedCount === 0 || !hasAnyResult || isBusy || analysisPending || settingsPending || projectScopedExportPending || !isTauriRuntime()}
-                title={
-                  projectZeroExportSelected
-                    ? '请至少勾选 1 条要导出的曲线'
-                    : '在一个 Origin 工程内同时生成 GITT 与 DCR 全部数据工作簿与出版级图谱'
-                }
-              >
-                {busyAction === 'export-origin-project' ? <LoaderCircle className="spinner" aria-hidden="true" /> : <Download aria-hidden="true" />}
-                {`全部 Origin (.opju)${projectBadge}`}
-              </button>
-            </div>
-          </div>
-          <p className="product-insight product-insight--information">
-            当前风格：{ORIGIN_STYLE_PRESET_OPTIONS.find((o) => o.value === originStylePreset)?.hint}。导出将同步当前选定的纵/横轴口径、双向充放电拆分、两相过滤与 ASR 面积设置。
-          </p>
-        </section>
-        {analysisPending && (
-          <section className="product-callout product-callout--information"><LoaderCircle className="spinner" aria-hidden="true" /><div><strong>正在等待 {pendingCount} 个文件完成分析</strong><p>为了避免把半批数据导出为完整报告，项目汇总导出暂时锁定。</p></div></section>
-        )}
-        {!analysisPending && projectScopedExportPending && (
-          <section className="product-callout product-callout--caution"><AlertTriangle aria-hidden="true" /><div><strong>所选导出范围内存在待确认的 GITT 参数</strong><p>请回到“项目数据”确认该曲线的材料体系与几何参数，或先取消勾选未就绪曲线。</p></div></section>
-        )}
-        <section className="product-report-grid">
-          <article>
-            <h3>DCR / HPPC 内阻汇总 · {dcrModel.counts.eventCount} 个脉冲事件</h3>
-            <p>支持差分 DCR、单脉冲 DCIR 与整芯双向 HPPC，同时保留 SOC、基线 OCV、极性与早截断标记。</p>
-          </article>
-          <article>
-            <h3>GITT 扩散汇总 · {gittAnalyzedProfiles.reduce((sum, item) => sum + item.sequenceProfile.summary.totalPulseCount, 0)} 个脉冲</h3>
-            <p>支持各离子体系（D_Li⁺ / D_Na⁺ / D_Zn²⁺ / D_app）双向充放电拆分及两相平台标注；同时保留 CFₓ 兼容视图。</p>
-          </article>
-          <article>
-            <h3>单文件审计附件 · 逐文件可复算</h3>
-            <p>在右侧“详情 / 审计”中导出单文件 CSV、XLSX 或 Manifest，其中包含完整哈希和版本。</p>
-          </article>
-        </section>
-        <section className="product-support-note">
-          <ShieldCheck aria-hidden="true" />
-          <p><strong>报告边界：</strong>DCR / HPPC 描述指定时间点下的脉冲表观电阻或 ASR；GITT 扩散系数严格标注几何假设与疑似两相平台范围。</p>
-        </section>
-      </>
-    );
-  };
-
   return (
     <div
       className="product-shell"
@@ -5483,172 +3947,236 @@ export function PulseWorkbench({
 
       <div className="product-main" id="product-workspace" aria-busy={isBusy || analysisPending || settingsPending}>
         <div key={page} className="ecm-view-panel">
-          {page === 'data' && renderDataPage()}
-          {page === 'dcr' && renderDcrPage()}
-          {page === 'gitt' && renderGittPage()}
-          {page === 'report' && renderReportPage()}
+          {page === 'data' && (
+            <PulseDataPage
+              entries={entries}
+              datasets={datasets}
+              recipe={recipe}
+              gittDraftRecipePlans={gittDraftRecipePlans}
+              activeFocusedId={selectedGittDraftRecipePlan?.entry.loaded.id ?? selectedEntry?.loaded.id ?? null}
+              projectAnalysisSummary={projectAnalysisSummary}
+              checkedDatasetIds={checkedDatasetIds}
+              isBusy={isBusy}
+              globalRecipeConfigBar={renderGlobalRecipeConfigBar()}
+              focusedRecipeSetupPanel={renderGittRecipeSetup({
+                hideGlobalConfigBar: true,
+                hideBatchMassGrid: true,
+                focusedLayout: true,
+              })}
+              onTriggerImport={() => fileInputRef.current?.click()}
+              onSetCheckedDatasetIds={setCheckedDatasetIds}
+              onSelectEntry={selectEntry}
+              onRemoveDatasets={removeDatasets}
+            />
+          )}
+          {page === 'dcr' && (
+            <PulseDcrPage
+              entries={entries}
+              dcrInputs={dcrInputs}
+              analyzedDcrEntries={analyzedDcrEntries}
+              selectedDcrEntry={selectedDcrEntry}
+              dcrModel={dcrModel}
+              dcrMetric={dcrMetric}
+              dcrMetricSelection={dcrMetricSelection}
+              selectedMetricSpec={selectedMetricSpec}
+              availableDcrMetricKeys={availableDcrMetricKeys}
+              dcrFilter={dcrFilter}
+              dcrShowAllFiles={dcrShowAllFiles}
+              dcrTraceWindow={dcrTraceWindow}
+              dcrTrimInitialRest={dcrTrimInitialRest}
+              dcrXAxisMode={dcrXAxisMode}
+              dcrYAxisMode={dcrYAxisMode}
+              dcrAreaOverrideInput={dcrAreaOverrideInput}
+              dcrAvailableIds={dcrAvailableIds}
+              effectiveDcrVisibleIds={effectiveDcrVisibleIds}
+              dcrHiddenIds={dcrHiddenIds}
+              dcrTrendHiddenIds={dcrTrendHiddenIds}
+              dcrVisibilityItems={dcrVisibilityItems}
+              dcrExportSelection={dcrExportSelection}
+              exportSelectionMode={exportSelectionMode}
+              dcrOverviewBundle={dcrOverviewBundle}
+              dcrTrendBundle={dcrTrendBundle}
+              filteredDcrEvents={filteredDcrEvents}
+              dcrEventOrderByKey={dcrEventOrderByKey}
+              auditFocus={auditFocus}
+              originStylePreset={originStylePreset}
+              isBusy={isBusy}
+              busyAction={busyAction}
+              analysisPending={analysisPending}
+              settingsPending={settingsPending}
+              resolveConfirmedDcrAreaCm2={resolveConfirmedDcrAreaCm2}
+              onTriggerImport={() => fileInputRef.current?.click()}
+              onRetryKeys={retryKeys}
+              onSelectDatasetId={setSelectedId}
+              onSetDcrShowAllFiles={setDcrShowAllFiles}
+              onSetDcrTraceWindow={setDcrTraceWindow}
+              onToggleDcrTrimInitialRest={() => setDcrTrimInitialRest((current) => !current)}
+              onSetDcrFilter={setDcrFilter}
+              onSetDcrMetricSelection={setDcrMetricSelection}
+              onSetDcrXAxisMode={setDcrXAxisMode}
+              onSetDcrYAxisMode={setDcrYAxisMode}
+              onChangeDcrAreaOverride={(raw) => {
+                setDcrAreaOverrideInput(raw);
+                if (!selectedDcrEntry) return;
+                const trimmed = raw.trim();
+                const num = trimmed === '' ? null : Number(trimmed);
+                const validArea = num !== null && Number.isFinite(num) && num > 0 ? num : null;
+                updateRecipeSelection(selectedDcrEntry.loaded.canonical.sourceFileHash, {
+                  dcrAreaCm2: validArea,
+                });
+              }}
+              onApplyDcrAreaToAll={(validArea) => {
+                setRecipe((current) => {
+                  const nextSelections = { ...current.datasetSelectionsBySourceFileHash };
+                  for (const dcrItem of analyzedDcrEntries) {
+                    const hash = dcrItem.loaded.canonical.sourceFileHash;
+                    const existing = nextSelections[hash] ?? {
+                      materialConfirmation: null,
+                      selectedActiveMassSourceId: null,
+                      activeMassOverrideMg: null,
+                      soc: null,
+                    };
+                    nextSelections[hash] = { ...existing, dcrAreaCm2: validArea };
+                  }
+                  return { ...current, datasetSelectionsBySourceFileHash: nextSelections };
+                });
+                notifyUser(`已将面积 ${validArea} cm² 应用到全部 ${analyzedDcrEntries.length} 个 DCR 文件。`, 'ok');
+              }}
+              onToggleDcrSeries={(id, solo) => handleDcrSeriesToggle(id, solo)}
+              onSelectAllDcr={handleDcrSelectAll}
+              onInvertDcr={handleDcrInvert}
+              onOpenDcrAudit={openDcrAudit}
+              onSetOriginStylePreset={setOriginStylePreset}
+              onExportOriginDcr={() => void exportPulseOrigin('dcr')}
+            />
+          )}
+          {page === 'gitt' && (
+            <PulseGittPage
+              entries={entries}
+              recipe={recipe}
+              selectedGittProfile={selectedGittProfile}
+              selectedGittDraftRecipePlan={selectedGittDraftRecipePlan}
+              selectedGittPulseId={selectedGittPulseId}
+              gittAnalyzedProfiles={gittAnalyzedProfiles}
+              gittAvailableIds={gittAvailableIds}
+              effectiveGittVisibleIds={effectiveGittVisibleIds}
+              gittHiddenIds={gittHiddenIds}
+              gittComparisonHiddenIds={gittComparisonHiddenIds}
+              gittVisibilityItems={gittVisibilityItems}
+              gittExportSelection={gittExportSelection}
+              exportSelectionMode={exportSelectionMode}
+              gittOverviewPoints={gittOverviewPoints}
+              gittOverviewStepInfoByEntryId={gittOverviewStepInfoByEntryId}
+              gittComparisonChart={gittComparisonChart}
+              gittShowAllFiles={gittShowAllFiles}
+              gittVoltageMetricReverseY={gittVoltageMetricReverseY}
+              gittXAxisMode={gittXAxisMode}
+              gittYMetricMode={gittYMetricMode}
+              hideTwoPhasePlateaus={hideTwoPhasePlateaus}
+              hideSphericalFoExceeded={hideSphericalFoExceeded}
+              gittEventFilter={gittEventFilter}
+              originStylePreset={originStylePreset}
+              isBusy={isBusy}
+              busyAction={busyAction}
+              analysisPending={analysisPending}
+              settingsPending={settingsPending}
+              gittScopedExportPending={gittScopedExportPending}
+              recipeSetupFallback={renderGittRecipeSetup()}
+              onTriggerImport={() => fileInputRef.current?.click()}
+              onRetryKeys={retryKeys}
+              onSelectGittDatasetId={(id) => {
+                setSelectedId(id);
+                setSelectedGittPulseId(null);
+                setAuditFocus(null);
+                setAuditOpen(false);
+              }}
+              onSelectGittDiagnostic={selectGittDiagnostic}
+              onOpenPulseAudit={(datasetId, pulseId) => {
+                setSelectedId(datasetId);
+                setAuditFocus({ pulseId });
+                setAuditOpen(true);
+              }}
+              onUpgradeMaterialSnapshots={() => {
+                setRecipe((cur) => upgradeRecipeMaterialSnapshots(cur));
+                setAnalysisRecipe((cur) => upgradeRecipeMaterialSnapshots(cur));
+                notifyUser('已升级至 v1.1.0 材料预设目录并触发重算（保留全部手动覆写）。', 'ok');
+              }}
+              onToggleGittShowAllFiles={() => setGittShowAllFiles((current) => !current)}
+              onToggleGittReverseY={() => setGittVoltageMetricReverseY((current) => !current)}
+              onSetGittXAxisMode={setGittXAxisMode}
+              onSetGittYMetricMode={setGittYMetricMode}
+              onToggleHideTwoPhase={() => setHideTwoPhasePlateaus((prev) => !prev)}
+              onToggleHideSphericalFo={() => setHideSphericalFoExceeded((prev) => !prev)}
+              onSetGittEventFilter={setGittEventFilter}
+              onToggleGittSeries={(id, solo) => handleGittSeriesToggle(id, solo)}
+              onSelectAllGitt={handleGittSelectAll}
+              onInvertGitt={handleGittInvert}
+              onSetOriginStylePreset={setOriginStylePreset}
+              onExportOriginGitt={() => void exportPulseOrigin('gitt')}
+            />
+          )}
+          {page === 'report' && (
+            <PulseReportPage
+              entries={entries}
+              analyzedDcrCount={analyzedDcrEntries.length}
+              gittAnalyzedProfiles={gittAnalyzedProfiles}
+              dcrEventCount={dcrModel.counts.eventCount}
+              dcrAvailableIds={dcrAvailableIds}
+              gittAvailableIds={gittAvailableIds}
+              dcrExportSelection={dcrExportSelection}
+              gittExportSelection={gittExportSelection}
+              projectExportSelection={projectExportSelection}
+              exportSelectionMode={exportSelectionMode}
+              dcrVisibilityItems={dcrVisibilityItems}
+              effectiveDcrVisibleIds={effectiveDcrVisibleIds}
+              gittVisibilityItems={gittVisibilityItems}
+              effectiveGittVisibleIds={effectiveGittVisibleIds}
+              originStylePreset={originStylePreset}
+              isBusy={isBusy}
+              busyAction={busyAction}
+              analysisPending={analysisPending}
+              pendingCount={pendingCount}
+              settingsPending={settingsPending}
+              gittScopedExportPending={gittScopedExportPending}
+              projectScopedExportPending={projectScopedExportPending}
+              onSetExportSelectionMode={setExportSelectionMode}
+              onToggleDcrSeries={(id, solo) => handleDcrSeriesToggle(id, solo)}
+              onSelectAllDcr={handleDcrSelectAll}
+              onInvertDcr={handleDcrInvert}
+              onToggleGittSeries={(id, solo) => handleGittSeriesToggle(id, solo)}
+              onSelectAllGitt={handleGittSelectAll}
+              onInvertGitt={handleGittInvert}
+              onSetOriginStylePreset={setOriginStylePreset}
+              onExportScopedWorkbook={(scope) => void exportScopedWorkbook(scope)}
+              onExportProjectWorkbook={() => void exportProjectWorkbook()}
+              onExportPulseOrigin={(scope) => void exportPulseOrigin(scope)}
+            />
+          )}
         </div>
       </div>
 
       {pendingRemovalIds !== null && <FileRemovalDialog count={pendingRemovalIds.size}
         onCancel={() => setPendingRemovalIds(null)} onConfirm={confirmRemoveDatasets} />}
 
-      {auditPresence.mounted && selectedEntry && (
-        <>
-          <div
-            className={`product-audit-backdrop is-${auditPresence.phase}`}
-            style={auditPresence.phase === 'exit' ? { pointerEvents: 'none' } : undefined}
-            aria-hidden="true"
-            onClick={() => {
-              setAuditOpen(false);
-              setAuditFocus(null);
-            }}
-          />
-          <aside
-            className={`product-audit-drawer is-${auditPresence.phase}`}
-            aria-label="详情与审计"
-            aria-hidden={auditPresence.phase === 'exit' || undefined}
-            ref={(el) => {
-              if (el) {
-                (el as HTMLElement & { inert: boolean }).inert = auditPresence.phase === 'exit';
-              }
-            }}
-          >
-            <div className="product-audit-drawer__header">
-              <div><h2>{shortFileName(selectedEntry.loaded.fileName, 38)}</h2></div>
-              <button
-                ref={auditCloseBtnRef}
-                type="button"
-                className="product-icon-button"
-                onClick={() => { setAuditOpen(false); setAuditFocus(null); }}
-                aria-label="关闭详情"
-              >
-                <X aria-hidden="true" />
-              </button>
-            </div>
-            {selectedEntry.pending ? (
-              <div className="product-loading product-loading--drawer"><LoaderCircle className="spinner" aria-hidden="true" /><p>正在生成该文件的科学结果…</p></div>
-            ) : selectedEntry.error ? (
-              <section className="product-callout product-callout--danger">
-                <AlertTriangle aria-hidden="true" />
-                <div style={{ flex: 1 }}>
-                  <strong>分析没有完成</strong>
-                  <p>{selectedEntry.error}</p>
-                </div>
-                <button
-                  type="button"
-                  className="product-button product-button--secondary"
-                  onClick={() => retryKeys([selectedEntry.cacheKey])}
-                >
-                  <RotateCcw aria-hidden="true" />
-                  重试计算
-                </button>
-              </section>
-            ) : selectedEntry.analysis ? (
-              <>
-                <section className="product-audit-summary">
-                  <StatusBadge kind="approval" value={selectedEntry.classification.independentQualificationState} />
-                  <StatusBadge kind="approval" value="provisional" />
-                  <p>{selectedEntry.classification.analysisKind === 'dcr' ? 'DCR / HPPC 按目标采样点直接计算；诊断信息不替代原始数值。' : 'GITT 按 WH 端点公式直接输出；模型诊断与两相平台标记不隐藏原始计算结果。'}</p>
-                </section>
-
-                {focusedDcrPoint && (
-                  <section className="product-audit-focus">
-                    <h3>
-                      {focusedDcrPoint.displayLabel} · {formatResistance(focusedDcrPoint.reportedResistanceOhm)}
-                      {focusedDcrPoint.reportedResistanceOhm === null && focusedDcrPoint.auditCandidateResistanceOhm !== null
-                        ? `（未纳入正式值，审计候选 ${formatResistance(focusedDcrPoint.auditCandidateResistanceOhm)}）`
-                        : ''}
-                    </h3>
-                    <dl>
-                      <div><dt>产品状态</dt><dd>{pointStateLabel(focusedDcrPoint.state)}</dd></div>
-                      <div><dt>科学计算状态</dt><dd>{sciCalculationStateLabel(focusedDcrPoint.calculationState)}</dd></div>
-                      <div><dt>诊断</dt><dd>{sciQcStatusLabel(focusedDcrPoint.qcStatus)}</dd></div>
-                      <div><dt>实际采样</dt><dd>{formatSeconds(focusedDcrPoint.actualElapsedFromTransitionS)}</dd></div>
-                    </dl>
-                    {focusedDcrPoint.qcCodes.length > 0 && <code>{focusedDcrPoint.qcCodes.join(' · ')}</code>}
-                  </section>
-                )}
-
-                {focusedGittResult && (
-                  <section className="product-audit-focus">
-                    <h3>脉冲 / Qref：{formatPercent(focusedGittResult.pulseCapacityFraction)}</h3>
-                    <dl>
-                      <div><dt>脉冲时长</dt><dd>{formatSeconds(focusedGittResult.pulseDurationS)}</dd></div>
-                      <div><dt>文件结束原因</dt><dd>{newareTerminationLabel(focusedGittUniversalEvent?.programEvent?.termination ?? focusedGittUniversalEvent?.pulseProfile?.termination, focusedGittUniversalEvent?.sequenceProfile.isCfxComparative ?? true)}</dd></div>
-                      <div><dt>后静置</dt><dd>{newareRestLabel(focusedGittUniversalEvent?.programEvent?.postRestState ?? focusedGittUniversalEvent?.pulseProfile?.postRestState, focusedGittUniversalEvent?.sequenceProfile.isCfxComparative ?? true)}</dd></div>
-                      <div><dt>序列归属</dt><dd>{focusedGittUniversalEvent?.cfxPulse ? cfxGittEventLabel(focusedGittUniversalEvent.cfxPulse.eventClassification) : focusedGittUniversalEvent?.pulseProfile ? universalProtocolLabel(focusedGittUniversalEvent.pulseProfile.protocolStatus) : '—'}</dd></div>
-                      <div><dt>WH 手算法结果</dt><dd>{formatScientific(focusedGittResult.metricValueCm2PerS)}</dd></div>
-                      <div><dt>两相平台标志</dt><dd>{focusedGittResult.twoPhasePlateauSuspected ? '疑似两相平坦区' : '单相或渐变区'}</dd></div>
-                      <div><dt title="脉冲开启带符号瞬态跃变 E(t0⁺) − E_pre（充电为正、放电为负）">瞬态 iR 压降</dt><dd>{focusedGittUniversalEvent?.pulseProfile?.irDropMv !== null && focusedGittUniversalEvent?.pulseProfile?.irDropMv !== undefined ? `${formatNumber(focusedGittUniversalEvent.pulseProfile.irDropMv, 4)} mV` : '—'}</dd></div>
-                      <div><dt title="非欧姆极化增量 |ΔEₜ − ΔEs|">扩散极化 η_diff</dt><dd>{focusedGittUniversalEvent?.pulseProfile?.polarizationOverpotentialMv !== null && focusedGittUniversalEvent?.pulseProfile?.polarizationOverpotentialMv !== undefined ? `${formatNumber(focusedGittUniversalEvent.pulseProfile.polarizationOverpotentialMv, 4)} mV` : '—'}</dd></div>
-                      <div><dt>表观脉冲电阻 R_app</dt><dd>{formatResistance(focusedGittUniversalEvent?.pulseProfile?.apparentPulseResistanceOhm)}</dd></div>
-                      <div><dt>Pulse t=0（loaded）</dt><dd>{formatPotential(focusedGittResult.pulseT0VoltageV)}</dd></div>
-                      <div><dt>Pulse end</dt><dd>{formatPotential(focusedGittResult.pulseEndVoltageV)}</dd></div>
-                      <div><dt>ΔEₜ</dt><dd>{formatPotential(focusedGittResult.deltaEtV)}</dd></div>
-                      <div><dt>ΔEs</dt><dd>{formatPotential(focusedGittResult.deltaEsV)}</dd></div>
-                      <div><dt>辅助拟合 R²</dt><dd>{focusedGittResult.fitDiagnostics.rSquared?.toFixed(5) ?? '—'}</dd></div>
-                      <div><dt>模型适用性</dt><dd>{modelApplicabilityLabel(focusedGittResult.modelApplicability)}</dd></div>
-                      <div><dt>解释范围</dt><dd>{interpretationScopeLabel(focusedGittResult.interpretationScope)}</dd></div>
-                      <div><dt>Endpoint QC</dt><dd>{sciQcStatusLabel(focusedGittResult.primaryEndpointQcStatus)}</dd></div>
-                      <div>
-                        <dt>
-                          {focusedGittResult.activeAuxiliarySlopeWindowId
-                            ? `早期 √t 辅助斜率 QC (${focusedGittResult.activeAuxiliarySlopeWindowId})`
-                            : 'CFx10s QC'}
-                        </dt>
-                        <dd>{sciQcStatusLabel(focusedGittResult.auxiliarySlopeQcStatus ?? focusedGittResult.cfx10SlopeQcStatus)}</dd>
-                      </div>
-                      {focusedGittResult.sphericalFoBoundaryExceeded !== undefined && (
-                        <div><dt>球形短时 Fo 筛查</dt><dd>{focusedGittResult.sphericalFoBoundaryExceeded ? '超出边界 (Fo > 0.05，中位数已剔除)' : '处于短时边界内'}</dd></div>
-                      )}
-                      <div><dt>主比较资格</dt><dd>{primaryComparisonLabel(focusedGittUniversalEvent?.pulseProfile?.primaryComparisonEligibility ?? focusedGittResult.primaryComparisonEligibility)}</dd></div>
-                      <div><dt>兼容诊断状态</dt><dd>{sciQcStatusLabel(focusedGittResult.qcStatus)}</dd></div>
-                    </dl>
-                    {focusedGittResult.qcCodes.length > 0 && <code>{focusedGittResult.qcCodes.join(' · ')}</code>}
-                    {(focusedGittResult.primaryEndpointQcReasons.length > 0 || (focusedGittResult.auxiliarySlopeQcReasons ?? focusedGittResult.cfx10SlopeQcReasons).length > 0) && (
-                      <details className="product-audit-details">
-                        <summary>查看 QC 原因、值和阈值</summary>
-                        <code>{JSON.stringify([...focusedGittResult.primaryEndpointQcReasons, ...(focusedGittResult.auxiliarySlopeQcReasons ?? focusedGittResult.cfx10SlopeQcReasons)], null, 2)}</code>
-                      </details>
-                    )}
-                  </section>
-                )}
-
-                <section className="product-audit-trace">
-                  <div className="product-section-heading"><div><h3>原始电压与电流</h3></div><span>{selectedEntry.loaded.canonical.rows.length.toLocaleString('zh-CN')} 条记录</span></div>
-                  <TimelinePlot rows={selectedEntry.loaded.canonical.rows} />
-                </section>
-
-                <details className="product-audit-details">
-                  <summary>查看全部计算结果与高级诊断</summary>
-                  {selectedEntry.classification.analysisKind === 'dcr' && <label className="product-check"><input type="checkbox" checked={showAuditCandidates} onChange={(event) => setShowAuditCandidates(event.target.checked)} />显示无法正式报告的诊断候选值</label>}
-                  <ResultsTable dcrResults={selectedEntry.analysis.dcrResults} gittResults={selectedEntry.analysis.gittResults} showAuditCandidates={showAuditCandidates} />
-                </details>
-
-                <details className="product-audit-details">
-                  <summary>来源、哈希与版本</summary>
-                  <dl className="product-provenance-list">
-                    <div><dt>Source</dt><dd title={selectedEntry.loaded.canonical.sourceFileHash}>{shortHash(selectedEntry.loaded.canonical.sourceFileHash)}</dd></div>
-                    <div><dt>Canonical</dt><dd title={selectedEntry.loaded.canonical.canonicalDatasetHash}>{shortHash(selectedEntry.loaded.canonical.canonicalDatasetHash)}</dd></div>
-                    <div><dt>Config</dt><dd title={selectedEntry.analysis.configHash}>{shortHash(selectedEntry.analysis.configHash)}</dd></div>
-                    <div><dt>Result</dt><dd title={selectedEntry.analysis.resultHash}>{shortHash(selectedEntry.analysis.resultHash)}</dd></div>
-                    <div><dt>Algorithm</dt><dd>{selectedEntry.analysis.versions.algorithmId} {selectedEntry.analysis.versions.algorithmVersion}</dd></div>
-                    <div><dt>Diagnostic policy</dt><dd>{selectedEntry.analysis.versions.qcPolicyId}</dd></div>
-                  </dl>
-                </details>
-                <div className="product-audit-actions">
-                  <button type="button" className="product-button product-button--secondary" onClick={() => void exportSelectedCsv()} disabled={isBusy}><Download aria-hidden="true" />CSV</button>
-                  <button type="button" className="product-button product-button--secondary" onClick={() => void exportSelectedXlsx()} disabled={isBusy}><Download aria-hidden="true" />XLSX</button>
-                  <button type="button" className="product-button product-button--secondary" onClick={() => void exportManifest()} disabled={isBusy}><Hash aria-hidden="true" />Manifest</button>
-                </div>
-              </>
-            ) : (
-              <section className="product-callout product-callout--information"><Info aria-hidden="true" /><div><strong>尚无科学结果</strong><p>当前文件尚未匹配到已支持的协议，或分析尚未请求。</p></div></section>
-            )}
-          </aside>
-        </>
-      )}
+      <PulseAuditDrawer
+        open={auditActive}
+        selectedEntry={selectedEntry}
+        focusedDcrPoint={focusedDcrPoint}
+        focusedGittResult={focusedGittResult}
+        focusedGittUniversalEvent={focusedGittUniversalEvent}
+        showAuditCandidates={showAuditCandidates}
+        isBusy={isBusy}
+        closeBtnRef={auditCloseBtnRef}
+        onClose={() => {
+          setAuditOpen(false);
+          setAuditFocus(null);
+        }}
+        onRetryKeys={retryKeys}
+        onToggleShowAuditCandidates={setShowAuditCandidates}
+        onExportCsv={() => void exportSelectedCsv()}
+        onExportXlsx={() => void exportSelectedXlsx()}
+        onExportManifest={() => void exportManifest()}
+      />
     </div>
   );
 }
