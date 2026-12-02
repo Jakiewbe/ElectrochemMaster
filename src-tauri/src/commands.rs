@@ -1290,4 +1290,33 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn classifier_matches_shared_golden_fixture() {
+        let raw = include_str!("../../tests/fixtures/file-classification-golden.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid golden json");
+        let cases = parsed["cases"].as_array().expect("golden cases array");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().expect("case name");
+            let expected = case["expected"].as_str().expect("case expected");
+            let bytes: Vec<u8> = if let Some(hex) = case.get("headHex").and_then(|v| v.as_str()) {
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("valid hex byte"))
+                    .collect()
+            } else {
+                case.get("headUtf8")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .as_bytes()
+                    .to_vec()
+            };
+            assert_eq!(
+                classify_name_and_header(name, &bytes),
+                expected,
+                "Rust classifier diverged from shared golden for {name}"
+            );
+        }
+    }
 }

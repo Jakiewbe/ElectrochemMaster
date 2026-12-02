@@ -1,0 +1,17 @@
+{
+  "schema": "architecture-line-budget-v1",
+  "defaultMaxSrcTsLines": 1200,
+  "files": {
+    "src/workspaces/PulseWorkbench.tsx": 6760,
+    "src/workspaces/EisWorkbench.tsx": 3520,
+    "crates/eismaster-core/src/fitting.rs": 3270,
+    "src/components/eis/EisPlots.tsx": 1990,
+    "origin_bridge/export_pulse_origin.py": 1840,
+    "src/App.tsx": 1540,
+    "src/workspaces/CrossModalWorkbench.tsx": 1440,
+    "src-tauri/src/commands.rs": 1330,
+    "src/eis/bridge.ts": 1140,
+    "src/science/materialPresets.ts": 1240,
+    "src/product/recipe/minimalExperimentRecipe.ts": 1220
+  }
+}

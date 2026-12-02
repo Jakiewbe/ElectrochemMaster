@@ -1,0 +1,80 @@
+{
+  "schema": "file-classification-golden-v1",
+  "cases": [
+    { "name": "cell_01.ndax", "headUtf8": "PK\u0003\u0004", "expected": "pulse" },
+    { "name": "cell_01.ndc", "headUtf8": "NDC", "expected": "pulse" },
+    { "name": "cell_01.cex", "headHex": "1011098801000400", "expected": "pulse" },
+    { "name": "cycler_export.xlsx", "headUtf8": "PK\u0003\u0004", "expected": "pulse" },
+    { "name": "study.ecproject", "headUtf8": "PK\u0003\u0004", "expected": "project" },
+    { "name": "archive.pulselab", "headUtf8": "PK\u0003\u0004", "expected": "project" },
+    { "name": "legacy.ecmaster", "headUtf8": "{}", "expected": "project" },
+    { "name": "legacy.gittdcr", "headUtf8": "{}", "expected": "project" },
+    { "name": "session.ecmaster.json", "headUtf8": "{}", "expected": "project" },
+    {
+      "name": "chi_eis.bin",
+      "headUtf8": "01234567IMP     A.C. Impedance                                                                      ",
+      "expected": "eis"
+    },
+    {
+      "name": "chi_cp.bin",
+      "headUtf8": "01234567CP      Chronopotentiometry                                                                 ",
+      "expected": "cc"
+    },
+    {
+      "name": "chi_istep.bin",
+      "headUtf8": "01234567ISTEP   Multi-Current Steps                                                                 ",
+      "expected": "cc"
+    },
+    {
+      "name": "unknown_raw.bin",
+      "headUtf8": "RANDOM_BINARY_HEADER_DATA_WITHOUT_ANY_KNOWN_CHI_TECHNIQUE_SIGNATURE_PADDING_TO_EXCEED_96_BYTES_00000",
+      "expected": "unknown"
+    },
+    {
+      "name": "ncm_gitt.mpt",
+      "headUtf8": "EC-Lab ASCII FILE\nNb header lines : 4\ntime/s\tEwe/V\t<I>/mA\n",
+      "expected": "pulse"
+    },
+    {
+      "name": "cell_peis.mpt",
+      "headUtf8": "EC-Lab ASCII FILE\nNb header lines : 4\nfreq/Hz\tRe(Z)/Ohm\t-Im(Z)/Ohm\n",
+      "expected": "eis"
+    },
+    {
+      "name": "cell_peis_with_time.mpt",
+      "headUtf8": "EC-Lab ASCII FILE\nNb header lines : 4\nfreq/Hz\tRe(Z)/Ohm\t-Im(Z)/Ohm\ttime/s\t<I>/mA\n",
+      "expected": "eis"
+    },
+    {
+      "name": "neware_dcir.csv",
+      "headUtf8": "Step_Index,Step Type,Total Time,Voltage(V),Current(mA)\n1,Rest,0,3.6,0\n",
+      "expected": "pulse"
+    },
+    {
+      "name": "zh_gitt.csv",
+      "headUtf8": "工步号,工步类型,总时间(s),电压(V),电流(mA)\n1,静置,0,3.6,0\n",
+      "expected": "pulse"
+    },
+    {
+      "name": "gbk_step_time.csv",
+      "headHex": "b9a4b2bdcab1bce42cb2e2cad4cab1bce42c560a302c302c332e360a",
+      "expected": "pulse"
+    },
+    {
+      "name": "eis_table.csv",
+      "headUtf8": "freq_hz,z_real,z_imag\n1000,5.2,-0.4\n",
+      "expected": "eis"
+    },
+    {
+      "name": "eis_ocv.txt",
+      "headUtf8": "Freq/Hz, Z'/ohm, Z''/ohm\n100000, 1.2, -0.3\n",
+      "expected": "eis"
+    },
+    {
+      "name": "biologic_export.tsv",
+      "headUtf8": "time/s\tEwe/V\t<I>/mA\tQ charge/mA.h\n0.0\t3.6\t0.0\t0.0\n",
+      "expected": "pulse"
+    },
+    { "name": "notes.md", "headUtf8": "# Readme", "expected": "unknown" }
+  ]
+}
