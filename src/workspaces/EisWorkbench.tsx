@@ -97,14 +97,11 @@ import type {
   NativeDrtResult,
   SpectrumData,
 } from '../eis/types';
-import {
-  BatchEisTrendChart,
-  BodeChart,
-  NativeDrtChart,
-  NyquistChart,
-  ResidualChart,
-  type TrendXAxisMode,
-} from '../components/eis/EisPlots';
+import { BatchEisTrendChart, type TrendXAxisMode } from '../components/eis/BatchEisTrendChart';
+import { BodeChart } from '../components/eis/BodeChart';
+import { NativeDrtChart } from '../components/eis/NativeDrtChart';
+import { NyquistChart } from '../components/eis/NyquistChart';
+import { ResidualChart } from '../components/eis/ResidualChart';
 import { CircuitDiagram } from '../components/eis/CircuitDiagram';
 import { fileBaseName, formatCompactNumber } from '../components/formatters';
 

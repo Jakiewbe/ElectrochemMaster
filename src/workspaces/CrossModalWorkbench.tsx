@@ -8,7 +8,7 @@ import { arrayMinMax, decimateTimeVoltagePath } from '../eis/arrayBounds';
 import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import { extractSpectrumCoords } from '../eis/metadata';
 import type { CCCurve, FitOutcome, SpectrumData } from '../eis/types';
-import { SERIES_PALETTE } from '../components/eis/EisPlots';
+import { SERIES_PALETTE } from '../components/eis/plotAxis';
 import { formatCompactNumber } from '../components/formatters';
 import type {
   ElectrodeRoleV1,

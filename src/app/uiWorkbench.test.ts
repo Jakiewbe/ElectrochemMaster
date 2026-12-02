@@ -126,7 +126,11 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
 
   it('uses var(--ecm-plot-canvas) instead of hardcoded white plot rects across EIS, CC, and CrossModal plots', () => {
     const plotFiles = [
-      'components/eis/EisPlots.tsx',
+      'components/eis/NyquistChart.tsx',
+      'components/eis/BodeChart.tsx',
+      'components/eis/ResidualChart.tsx',
+      'components/eis/BatchEisTrendChart.tsx',
+      'components/eis/NativeDrtChart.tsx',
       'components/cc/CcPlot.tsx',
       'workspaces/CrossModalWorkbench.tsx',
     ];
