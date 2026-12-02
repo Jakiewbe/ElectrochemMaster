@@ -17,11 +17,12 @@ import {
 import { arrayMinMax } from '../eis/arrayBounds';
 import {
   exportCcCurves,
-  isTauriRuntime,
   loadCcFromFiles,
   pickAndLoadCcFiles,
   pickAndLoadCcFolder,
 } from '../eis/bridge';
+import { STORAGE_KEYS, readStorageBool, writeStorageBool } from '../platform/storage';
+import { isTauriRuntime } from '../platform/tauriRuntime';
 import type { CCCurve } from '../eis/types';
 import { isUnifiedProjectFileName } from '../eis/unifiedProject';
 import { CcCurveChart, type TimeUnit } from '../components/cc/CcPlot';
@@ -83,13 +84,9 @@ export function CcWorkbench({
   const [activeTable, setActiveTable] = useState<'segments' | 'points'>('segments');
   const [busy, setBusy] = useState(false);
   const [dragOverFiles, setDragOverFiles] = useState(false);
-  const [isQueueCollapsed, setIsQueueCollapsed] = useState<boolean>(() => {
-    try {
-      return window.localStorage?.getItem('ecm.ccQueueCollapsed.v1') === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [isQueueCollapsed, setIsQueueCollapsed] = useState<boolean>(() =>
+    readStorageBool(STORAGE_KEYS.ccQueueCollapsed, false),
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const plotModeTabRef = useRef<HTMLDivElement | null>(null);
@@ -113,11 +110,7 @@ export function CcWorkbench({
   );
 
   useEffect(() => {
-    try {
-      window.localStorage?.setItem('ecm.ccQueueCollapsed.v1', isQueueCollapsed ? '1' : '0');
-    } catch {
-      // Ignore storage write error
-    }
+    writeStorageBool(STORAGE_KEYS.ccQueueCollapsed, isQueueCollapsed, 'binary');
   }, [isQueueCollapsed]);
 
   useEffect(() => {

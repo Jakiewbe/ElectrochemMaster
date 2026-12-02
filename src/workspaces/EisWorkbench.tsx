@@ -20,7 +20,6 @@ import {
   Trash2,
   Waves,
 } from 'lucide-react';
-import { listen } from '@tauri-apps/api/event';
 import type { NotifyOptions } from '../app/workbenchTypes';
 import {
   CollapsibleChevron,
@@ -30,26 +29,35 @@ import {
   useSlidingIndicator,
 } from '../components/ui/motionPrimitives';
 import {
-  ORIGIN_STYLE_PRESET_OPTIONS,
   computeNativeDrt,
   exportDrtDirectoryWorkbook,
   exportEisData,
-  exportEisOriginOpju,
   exportNativeDrt,
   fitBatchWithSpecs,
   fitSpectrum,
   getMatlabResourcePaths,
   inspectSpectrum,
-  isTauriRuntime,
   parseEisBytes,
   pickAndParseEisFiles,
   pickAndParseEisFolder,
-  pickDirectoryPath,
-  pickExecutablePath,
   runLinKk,
   runMatlabDrtBridge,
-  type OriginStylePreset,
 } from '../eis/bridge';
+import { pickDirectoryPath, pickExecutablePath } from '../platform/nativeFiles';
+import {
+  ORIGIN_STYLE_PRESET_OPTIONS,
+  exportEisOriginOpju,
+  parseOriginStylePreset,
+  type OriginStylePreset,
+} from '../platform/originBridge';
+import {
+  STORAGE_KEYS,
+  readStorageBool,
+  readStorageString,
+  writeStorageBool,
+  writeStorageString,
+} from '../platform/storage';
+import { isTauriRuntime, subscribeTauriEvent } from '../platform/tauriRuntime';
 import {
   buildBatchSpecs,
   computeActiveFitPointMask,
@@ -162,14 +170,9 @@ export function EisWorkbench({
     spectra.length > 0 ? spectrumKey(spectra[0]) : null,
   );
   const [subTab, setSubTab] = useState<EisSubTab>('single');
-  const [isQueueCollapsed, setIsQueueCollapsed] = useState<boolean>(() => {
-    try {
-      const saved = window.localStorage?.getItem('ecm.eisQueueCollapsed.v1');
-      return saved === '1' || saved === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [isQueueCollapsed, setIsQueueCollapsed] = useState<boolean>(() =>
+    readStorageBool(STORAGE_KEYS.eisQueueCollapsed, false),
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [equalAspect, setEqualAspect] = useState(true);
   const [overlayMode, setOverlayMode] = useState(false);
@@ -210,33 +213,17 @@ export function EisWorkbench({
   const [fMaxDraft, setFMaxDraft] = useState<string>('');
   const [inspectInfo, setInspectInfo] = useState<InspectDataResult | null>(null);
   const [exportFmt, setExportFmt] = useState<'xlsx' | 'csv' | 'txt'>('xlsx');
-  const [originStylePreset, setOriginStylePreset] = useState<OriginStylePreset>(() => {
-    try {
-      const saved = window.localStorage?.getItem('ecm.originStylePreset.eis.v1');
-      if (saved === 'classic_heavy' || saved === 'acs_modern' || saved === 'nature_clean') {
-        return saved;
-      }
-    } catch {
-      // Ignore storage error
-    }
-    return 'classic_heavy';
-  });
+  const [originStylePreset, setOriginStylePreset] = useState<OriginStylePreset>(() =>
+    parseOriginStylePreset(readStorageString(STORAGE_KEYS.originStylePresetEis)),
+  );
   const [busyText, setBusyText] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      window.localStorage?.setItem('ecm.originStylePreset.eis.v1', originStylePreset);
-    } catch {
-      // Ignore storage error
-    }
+    writeStorageString(STORAGE_KEYS.originStylePresetEis, originStylePreset);
   }, [originStylePreset]);
 
   useEffect(() => {
-    try {
-      window.localStorage?.setItem('ecm.eisQueueCollapsed.v1', isQueueCollapsed ? '1' : '0');
-    } catch {
-      // Ignore storage error
-    }
+    writeStorageBool(STORAGE_KEYS.eisQueueCollapsed, isQueueCollapsed, 'binary');
   }, [isQueueCollapsed]);
 
   // Batch runtime metadata & trend UI state
@@ -396,23 +383,11 @@ export function EisWorkbench({
       })
       .catch(() => undefined);
 
-    if (!isTauriRuntime()) return undefined;
-    let disposed = false;
-    let unlistenFn: (() => void) | null = null;
-    void listen<{ message: string }>('matlab-drt-progress', (ev) => {
-      if (!disposed && ev.payload?.message) {
-        setBusyText(ev.payload.message);
+    return subscribeTauriEvent<{ message: string }>('matlab-drt-progress', (payload) => {
+      if (payload?.message) {
+        setBusyText(payload.message);
       }
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlistenFn = fn;
-      })
-      .catch(() => undefined);
-    return () => {
-      disposed = true;
-      unlistenFn?.();
-    };
+    });
   }, []);
 
   const selected = selectedIdx !== null ? spectra[selectedIdx] ?? null : null;

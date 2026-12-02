@@ -1,4 +1,4 @@
-import { saveBlobWithNativeDialog } from './bridge';
+import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import type { CCCurve, SpectrumData } from './types';
 
 export interface ExtractedSpectrumCoords {

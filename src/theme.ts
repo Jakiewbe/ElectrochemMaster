@@ -1,19 +1,20 @@
+import {
+  STORAGE_KEYS,
+  readStorageBool,
+  readStorageString,
+} from './platform/storage';
+
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 export type PlotSurfaceMode = 'instrument' | 'paper';
 
-export const THEME_MODE_STORAGE_KEY = 'ecm.themeMode.v1';
-export const PLOT_SURFACE_STORAGE_KEY = 'ecm.plotSurface.v1';
-export const PLOT_SURFACE_PINNED_STORAGE_KEY = 'ecm.plotSurfacePinned.v1';
+export const THEME_MODE_STORAGE_KEY = STORAGE_KEYS.themeMode;
+export const PLOT_SURFACE_STORAGE_KEY = STORAGE_KEYS.plotSurface;
+export const PLOT_SURFACE_PINNED_STORAGE_KEY = STORAGE_KEYS.plotSurfacePinned;
 
 export function loadSavedThemeMode(): ThemeMode {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return 'system';
-    const raw = window.localStorage.getItem(THEME_MODE_STORAGE_KEY);
-    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
-  } catch {
-    // Ignore storage unavailability
-  }
+  const raw = readStorageString(THEME_MODE_STORAGE_KEY);
+  if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
   return 'system';
 }
 
@@ -35,31 +36,20 @@ export function resolveThemeMode(mode: ThemeMode, systemPrefersLight: boolean): 
 }
 
 export function loadSavedPlotSurfacePinned(): boolean {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return false;
-    return window.localStorage.getItem(PLOT_SURFACE_PINNED_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
+  return readStorageBool(PLOT_SURFACE_PINNED_STORAGE_KEY, false);
 }
 
 export function loadSavedPlotSurface(resolvedTheme?: ResolvedTheme): PlotSurfaceMode {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const pinned = window.localStorage.getItem(PLOT_SURFACE_PINNED_STORAGE_KEY) === 'true';
-      const raw = window.localStorage.getItem(PLOT_SURFACE_STORAGE_KEY);
-      if (pinned && (raw === 'paper' || raw === 'instrument')) {
-        return raw;
-      }
-      if (!pinned && resolvedTheme) {
-        return resolvedTheme === 'light' ? 'paper' : 'instrument';
-      }
-      if (raw === 'paper' || raw === 'instrument') {
-        return raw;
-      }
-    }
-  } catch {
-    // Ignore storage errors
+  const pinned = readStorageBool(PLOT_SURFACE_PINNED_STORAGE_KEY, false);
+  const raw = readStorageString(PLOT_SURFACE_STORAGE_KEY);
+  if (pinned && (raw === 'paper' || raw === 'instrument')) {
+    return raw;
+  }
+  if (!pinned && resolvedTheme) {
+    return resolvedTheme === 'light' ? 'paper' : 'instrument';
+  }
+  if (raw === 'paper' || raw === 'instrument') {
+    return raw;
   }
   return resolvedTheme === 'light' ? 'paper' : 'instrument';
 }

@@ -10,7 +10,7 @@
     "src/App.tsx": 1540,
     "src/workspaces/CrossModalWorkbench.tsx": 1440,
     "src-tauri/src/commands.rs": 1330,
-    "src/eis/bridge.ts": 1140,
+    "src/eis/bridge.ts": 450,
     "src/science/materialPresets.ts": 1240,
     "src/product/recipe/minimalExperimentRecipe.ts": 1220
   }

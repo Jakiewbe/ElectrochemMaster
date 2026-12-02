@@ -14,7 +14,7 @@ import type {
   GittPlotXAxisModeV1,
   GittPlotYMetricModeV1,
 } from './gittPlotExport';
-import type { OriginStylePreset } from '../eis/bridge';
+import type { OriginStylePreset } from '../platform/originBridge';
 import type { DcrBatchPointKeyV1 } from '../product/dcr';
 import type { UniversalGittPulseProfileV1 } from '../product/gitt/universalGittProfile';
 import { formatDiffusivitySymbol, resolveMobileIon } from '../science/materialPresets';

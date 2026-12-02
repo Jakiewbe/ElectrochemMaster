@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { classifyFileHeader, loadCcFromFiles, parseEisBytes } from './bridge';
+import { loadCcFromFiles, parseEisBytes } from './bridge';
+import { classifyFileHeader } from '../platform/fileClassification';
 
 describe('ElectrochemMaster unified smart file router & fallback parsers', () => {
   it('classifies Neware, LAND, CHI EIS, CHI CC, and project archives accurately', () => {

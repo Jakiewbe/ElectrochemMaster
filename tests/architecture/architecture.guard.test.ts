@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { classifyFileHeader } from '../../src/eis/bridge';
+import { classifyFileHeader } from '../../src/platform/fileClassification';
 import goldenFixture from '../fixtures/file-classification-golden.json';
 import lineBudget from './line-budget.json';
 
@@ -177,6 +177,9 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
         if ((fromLayer === 'science' || fromLayer === 'adapters' || fromLayer === 'product') && (ext === 'react' || ext.startsWith('react/') || ext.startsWith('@tauri-apps/'))) {
           violations.push(`${from} (pure layer) must not import ${ext}`);
         }
+        if (ext.startsWith('@tauri-apps/') && fromLayer !== 'platform' && from !== 'eis/bridge.ts') {
+          violations.push(`${from} must not import ${ext} directly; route through src/platform/`);
+        }
       }
 
       for (const to of targets) {
@@ -190,8 +193,14 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
         if (fromLayer === 'product' && !['product', 'adapters', 'science'].includes(toLayer)) {
           violations.push(`product/ boundary violation: ${from} -> ${to}`);
         }
-        if (fromLayer === 'app' && ['workspaces', 'components', 'root'].includes(toLayer)) {
+        if (fromLayer === 'app' && ['workspaces', 'components', 'root', 'eis'].includes(toLayer)) {
           violations.push(`app/ boundary violation: ${from} -> ${to}`);
+        }
+        if (fromLayer === 'platform' && !['platform', 'eis'].includes(toLayer)) {
+          violations.push(`platform/ boundary violation: ${from} -> ${to}`);
+        }
+        if (fromLayer === 'platform' && toLayer === 'eis' && to !== 'eis/types.ts') {
+          violations.push(`platform/ may only import type contracts from eis/types.ts: ${from} -> ${to}`);
         }
         if (fromLayer === 'components' && ['workspaces', 'root'].includes(toLayer)) {
           violations.push(`components/ boundary violation: ${from} -> ${to}`);
@@ -206,6 +215,23 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     }
 
     expect(violations, violations.join('\n')).toEqual([]);
+  });
+
+  it('isolates direct window.localStorage access to src/platform/storage.ts', () => {
+    const prodFiles = walkFiles(
+      SRC_ROOT,
+      (abs) => /\.(ts|tsx)$/.test(abs) && !/\.test\.(ts|tsx)$/.test(abs),
+    );
+    const offenders: string[] = [];
+    for (const abs of prodFiles) {
+      const rel = toPosixRel(SRC_ROOT, abs);
+      if (rel === 'platform/storage.ts') continue;
+      const source = fs.readFileSync(abs, 'utf8');
+      if (/\blocalStorage\b/.test(source)) {
+        offenders.push(rel);
+      }
+    }
+    expect(offenders, 'Direct localStorage access outside src/platform/storage.ts').toEqual([]);
   });
 
   it('keeps frontend Tauri invoke() commands strictly in sync with src-tauri/src/lib.rs', () => {

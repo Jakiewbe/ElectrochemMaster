@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createAnalysisCache } from './analysisCache';
 import { downsample, downsampleTimelineRows } from '../components/workbench/TimelinePlot';
-import { classifyFileHeader, exportCcCurves, exportEisData } from '../eis/bridge';
+import { exportCcCurves, exportEisData } from '../eis/bridge';
+import { classifyFileHeader } from '../platform/fileClassification';
 import {
   defaultSpectrumSettings,
   hasCanonicalSpectrumConflict,
@@ -48,14 +49,15 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
 
   it('persists rail state and plot surface mode without auto-collapsing on EIS in App.tsx', () => {
     const appTsx = readProjectFile('App.tsx');
-    const themeTs = readProjectFile('theme.ts');
+    const storageTs = readProjectFile('platform/storage.ts');
 
-    expect(appTsx).toContain('ecm.railCollapsed.v1');
+    expect(storageTs).toContain('ecm.railCollapsed.v1');
+    expect(appTsx).toContain('RAIL_COLLAPSED_STORAGE_KEY');
     expect(appTsx).not.toContain('railExpandedOverride');
     expect(appTsx).not.toMatch(/activeModule\s*!==\s*['"]eis['"]/);
     expect(appTsx).not.toMatch(/\bisRailCollapsed\s*=[^;]*\bactiveModule\b/);
 
-    expect(themeTs).toContain('ecm.plotSurface.v1');
+    expect(storageTs).toContain('ecm.plotSurface.v1');
     expect(appTsx).toContain('PLOT_SURFACE_STORAGE_KEY');
     expect(appTsx).toMatch(/dataset\.plotSurface|data-plot-surface/);
 
@@ -154,7 +156,8 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
     expect(indexCss).toContain('.ecm-hover-readout');
     expect(indexCss).toContain('.ecm-point-inspector');
     expect(mainTsx).toContain('applyInitialDocumentTheme');
-    expect(themeTs).toContain('ecm.themeMode.v1');
+    const storageTs = readProjectFile('platform/storage.ts');
+    expect(storageTs).toContain('ecm.themeMode.v1');
     expect(appTsx).toContain('THEME_MODE_STORAGE_KEY');
 
     expect(resolveThemeMode('light', false)).toBe('light');
@@ -768,7 +771,9 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
     expect(pulseWorkbench).toContain('persistUserRecipeHabits');
     expect(pulseWorkbench).toContain('isGittExportScopePending');
     expect(pulseWorkbench).toContain('sanitizeRecipeForPersistence(recipe)');
-    expect(pulseWorkbench).toContain('ecm.pulseRecipe.v2');
+    const storageTs = readProjectFile('platform/storage.ts');
+    expect(storageTs).toContain('ecm.pulseRecipe.v2');
+    expect(pulseWorkbench).toContain('STORAGE_KEYS.pulseRecipe');
     expect(crossModal).toContain('hasExplicitSampleId');
   });
 });

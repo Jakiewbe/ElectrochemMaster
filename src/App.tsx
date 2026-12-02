@@ -19,7 +19,6 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { APP_VERSION } from './app/buildInfo';
 import {
   SlidingIndicator,
@@ -27,17 +26,22 @@ import {
   useSlidingIndicator,
 } from './components/ui/motionPrimitives';
 import {
-  classifyFileHeader,
-  classifyNativePaths,
   fitBatchSpectra,
-  isTauriRuntime,
   loadCcFromFiles,
   loadCcFromPaths,
   parseEisBytes,
   parseEisFilePath,
-  readNativeFileBytes,
-  saveBlobWithNativeDialog,
 } from './eis/bridge';
+import { classifyFileHeader, classifyNativePaths } from './platform/fileClassification';
+import { readNativeFileBytes, saveBlobWithNativeDialog } from './platform/nativeFiles';
+import {
+  STORAGE_KEYS,
+  readStorageBool,
+  readStorageString,
+  writeStorageBool,
+  writeStorageString,
+} from './platform/storage';
+import { isTauriRuntime, subscribeWebviewDragDrop } from './platform/tauriRuntime';
 import { buildOperandoDemoBundle } from './eis/metadata';
 import {
   defaultBatchConfig,
@@ -89,28 +93,18 @@ const PulseWorkbench = lazy(() => import('./workspaces/PulseWorkbench'));
 const CcWorkbench = lazy(() => import('./workspaces/CcWorkbench'));
 const CrossModalWorkbench = lazy(() => import('./workspaces/CrossModalWorkbench'));
 
-const LAST_MODULE_STORAGE_KEY = 'ecm.lastModule';
-const RAIL_COLLAPSED_STORAGE_KEY = 'ecm.railCollapsed.v1';
+const LAST_MODULE_STORAGE_KEY = STORAGE_KEYS.lastModule;
+const RAIL_COLLAPSED_STORAGE_KEY = STORAGE_KEYS.railCollapsed;
 const VALID_MODULES: ReadonlySet<MainModule> = new Set(['eis', 'pulse', 'cc', 'cross']);
 
 function loadSavedLastModule(): MainModule {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return 'eis';
-    const raw = window.localStorage.getItem(LAST_MODULE_STORAGE_KEY) as MainModule | null;
-    if (raw && VALID_MODULES.has(raw)) return raw;
-  } catch {
-    // Ignore storage unavailability in headless tests
-  }
+  const raw = readStorageString(LAST_MODULE_STORAGE_KEY) as MainModule | null;
+  if (raw && VALID_MODULES.has(raw)) return raw;
   return 'eis';
 }
 
 function loadSavedRailCollapsed(): boolean {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return false;
-    return window.localStorage.getItem(RAIL_COLLAPSED_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
+  return readStorageBool(RAIL_COLLAPSED_STORAGE_KEY, false);
 }
 
 interface ToastNotice {
@@ -262,15 +256,9 @@ export default function App() {
       document.documentElement.dataset.plotSurface = plotSurface;
       document.documentElement.style.colorScheme = resolvedTheme;
     }
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(THEME_MODE_STORAGE_KEY, themeMode);
-        window.localStorage.setItem(PLOT_SURFACE_STORAGE_KEY, plotSurface);
-        window.localStorage.setItem(PLOT_SURFACE_PINNED_STORAGE_KEY, String(plotSurfacePinned));
-      }
-    } catch {
-      // Ignore storage failures
-    }
+    writeStorageString(THEME_MODE_STORAGE_KEY, themeMode);
+    writeStorageString(PLOT_SURFACE_STORAGE_KEY, plotSurface);
+    writeStorageBool(PLOT_SURFACE_PINNED_STORAGE_KEY, plotSurfacePinned);
   }, [resolvedTheme, themeMode, plotSurface, plotSurfacePinned]);
 
   useEffect(() => {
@@ -286,13 +274,7 @@ export default function App() {
   const toggleRailCollapsed = useCallback(() => {
     setIsRailCollapsed((prev) => {
       const next = !prev;
-      try {
-        if (typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem(RAIL_COLLAPSED_STORAGE_KEY, String(next));
-        }
-      } catch {
-        // Ignore storage failures
-      }
+      writeStorageBool(RAIL_COLLAPSED_STORAGE_KEY, next);
       return next;
     });
   }, []);
@@ -314,13 +296,7 @@ export default function App() {
       return copy;
     });
     setActiveModule(next);
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(LAST_MODULE_STORAGE_KEY, next);
-      }
-    } catch {
-      // Ignore storage failures
-    }
+    writeStorageString(LAST_MODULE_STORAGE_KEY, next);
   }, []);
 
   const notify = useCallback(
@@ -857,38 +833,18 @@ export default function App() {
 
   // Native Tauri OS file drag-and-drop routing by file type
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let disposed = false;
-    let unlistenFn: (() => void) | null = null;
-    void getCurrentWebview()
-      .onDragDropEvent((event) => {
-        if (disposed) return;
-        const payload = event.payload;
-        if (payload.type === 'enter' || payload.type === 'over') {
-          setIsGlobalDragging(true);
-        } else if (payload.type === 'leave') {
-          setIsGlobalDragging(false);
-        } else if (payload.type === 'drop') {
-          setIsGlobalDragging(false);
-          if (payload.paths.length > 0) {
-            void routeNativePaths(payload.paths);
-          }
+    return subscribeWebviewDragDrop((event) => {
+      if (event.type === 'enter' || event.type === 'over') {
+        setIsGlobalDragging(true);
+      } else if (event.type === 'leave') {
+        setIsGlobalDragging(false);
+      } else if (event.type === 'drop') {
+        setIsGlobalDragging(false);
+        if (event.paths.length > 0) {
+          void routeNativePaths(event.paths);
         }
-      })
-      .then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlistenFn = unlisten;
-        }
-      })
-      .catch(() => {
-        // Ignore if webview drag-drop listener is unavailable in test environment
-      });
-    return () => {
-      disposed = true;
-      unlistenFn?.();
-    };
+      }
+    });
   }, [routeNativePaths]);
 
   const routeDroppedFiles = useCallback(

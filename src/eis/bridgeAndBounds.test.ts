@@ -13,11 +13,8 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
-import {
-  exportEisOriginOpju,
-  exportPulseOriginOpju,
-  saveBlobWithNativeDialog,
-} from './bridge';
+import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
+import { exportEisOriginOpju, exportPulseOriginOpju } from '../platform/originBridge';
 
 describe('arrayBounds & large trace safety', () => {
   it('computes finite min/max on 160,000 elements without call-stack overflow', () => {

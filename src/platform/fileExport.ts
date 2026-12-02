@@ -1,3 +1,6 @@
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { isTauriRuntime } from './tauriRuntime';
+
 type ExportAnchor = {
   href: string;
   download: string;
@@ -32,10 +35,6 @@ export type FileExportResult =
   | { mode: 'tauri'; chunks: number }
   | { mode: 'browser' };
 
-function isDesktopRuntime(): boolean {
-  return typeof window !== 'undefined' && isTauri();
-}
-
 function defaultInvoke(command: string, args: Record<string, unknown>): Promise<unknown> {
   return tauriInvoke(command, args);
 }
@@ -45,7 +44,7 @@ export async function saveExportBlob(
   blob: Blob,
   dependencies: FileExportDependencies = {},
 ): Promise<FileExportResult> {
-  const runtime = dependencies.runtime ?? (isDesktopRuntime() ? 'tauri' : 'browser');
+  const runtime = dependencies.runtime ?? (isTauriRuntime() ? 'tauri' : 'browser');
   if (runtime === 'tauri') {
     const invoke = dependencies.invoke ?? defaultInvoke;
     const chunkSize = dependencies.chunkSize ?? 32 * 1024;
@@ -82,4 +81,3 @@ export async function saveExportBlob(
   }
   return { mode: 'browser' };
 }
-import { invoke as tauriInvoke, isTauri } from '@tauri-apps/api/core';

@@ -88,13 +88,21 @@ import type {
   NormalizeWorkerResponse,
 } from '../app/normalizeWorkerProtocol';
 import { buildReleaseExportModel, serializeAuditRowsToCsv } from '../app/exportRows';
+import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import {
   ORIGIN_STYLE_PRESET_OPTIONS,
   exportPulseOriginOpju,
-  isTauriRuntime,
-  saveBlobWithNativeDialog,
+  parseOriginStylePreset,
   type OriginStylePreset,
-} from '../eis/bridge';
+} from '../platform/originBridge';
+import {
+  STORAGE_KEYS,
+  readStorageJson,
+  readStorageString,
+  writeStorageJson,
+  writeStorageString,
+} from '../platform/storage';
+import { isTauriRuntime } from '../platform/tauriRuntime';
 import { buildPulseOriginExportPayloadV1, type PulseOriginScopeV1 } from '../app/pulseOriginExport';
 import type { PulseCrossModalPayload } from './CrossModalWorkbench';
 import {
@@ -740,47 +748,38 @@ export function PulseWorkbench({
   // new sessions always start with clean per-file material recognition.
   const [recipe, setRecipe] = useState<WorkbenchRecipeV1>(() => {
     const base = createDefaultWorkbenchRecipe();
-    try {
-      const saved = window.localStorage?.getItem('ecm.pulseRecipe.v2');
-      if (saved) {
-        const parsed = JSON.parse(saved) as Partial<WorkbenchRecipeV1>;
-        return {
-          ...base,
-          ...(parsed.geometryInputMode ? { geometryInputMode: parsed.geometryInputMode } : {}),
-          ...(parsed.electrodeDiameterMm !== undefined ? { electrodeDiameterMm: parsed.electrodeDiameterMm } : {}),
-          ...(parsed.electrodeAreaCm2 !== undefined ? { electrodeAreaCm2: parsed.electrodeAreaCm2 } : {}),
-          ...(parsed.coatedSides ? { coatedSides: parsed.coatedSides } : {}),
-          ...(parsed.particleRadiusUm !== undefined ? { particleRadiusUm: parsed.particleRadiusUm } : {}),
-          ...(parsed.diffusionGeometryMode ? { diffusionGeometryMode: parsed.diffusionGeometryMode } : {}),
-          ...(parsed.cellConfiguration ? { cellConfiguration: parsed.cellConfiguration } : {}),
-          ...(parsed.materialParametersByProfileId
-            ? { materialParametersByProfileId: parsed.materialParametersByProfileId }
-            : {}),
-        };
-      }
-    } catch {
-      // Ignore storage error
+    const parsed = readStorageJson<Partial<WorkbenchRecipeV1>>(STORAGE_KEYS.pulseRecipe);
+    if (parsed) {
+      return {
+        ...base,
+        ...(parsed.geometryInputMode ? { geometryInputMode: parsed.geometryInputMode } : {}),
+        ...(parsed.electrodeDiameterMm !== undefined ? { electrodeDiameterMm: parsed.electrodeDiameterMm } : {}),
+        ...(parsed.electrodeAreaCm2 !== undefined ? { electrodeAreaCm2: parsed.electrodeAreaCm2 } : {}),
+        ...(parsed.coatedSides ? { coatedSides: parsed.coatedSides } : {}),
+        ...(parsed.particleRadiusUm !== undefined ? { particleRadiusUm: parsed.particleRadiusUm } : {}),
+        ...(parsed.diffusionGeometryMode ? { diffusionGeometryMode: parsed.diffusionGeometryMode } : {}),
+        ...(parsed.cellConfiguration ? { cellConfiguration: parsed.cellConfiguration } : {}),
+        ...(parsed.materialParametersByProfileId
+          ? { materialParametersByProfileId: parsed.materialParametersByProfileId }
+          : {}),
+      };
     }
     return base;
   });
   const [analysisRecipe, setAnalysisRecipe] = useState<WorkbenchRecipeV1>(() => recipe);
 
   const persistUserRecipeHabits = (nextRecipe: WorkbenchRecipeV1) => {
-    try {
-      const habits = {
-        geometryInputMode: nextRecipe.geometryInputMode,
-        electrodeDiameterMm: nextRecipe.electrodeDiameterMm,
-        electrodeAreaCm2: nextRecipe.electrodeAreaCm2,
-        coatedSides: nextRecipe.coatedSides,
-        particleRadiusUm: nextRecipe.particleRadiusUm,
-        diffusionGeometryMode: nextRecipe.diffusionGeometryMode,
-        cellConfiguration: nextRecipe.cellConfiguration,
-        materialParametersByProfileId: nextRecipe.materialParametersByProfileId,
-      };
-      window.localStorage?.setItem('ecm.pulseRecipe.v2', JSON.stringify(habits));
-    } catch {
-      // Ignore storage error
-    }
+    const habits = {
+      geometryInputMode: nextRecipe.geometryInputMode,
+      electrodeDiameterMm: nextRecipe.electrodeDiameterMm,
+      electrodeAreaCm2: nextRecipe.electrodeAreaCm2,
+      coatedSides: nextRecipe.coatedSides,
+      particleRadiusUm: nextRecipe.particleRadiusUm,
+      diffusionGeometryMode: nextRecipe.diffusionGeometryMode,
+      cellConfiguration: nextRecipe.cellConfiguration,
+      materialParametersByProfileId: nextRecipe.materialParametersByProfileId,
+    };
+    writeStorageJson(STORAGE_KEYS.pulseRecipe, habits);
   };
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [operationStatus, setOperationStatus] = useState('');
@@ -866,24 +865,12 @@ export function PulseWorkbench({
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditFocus, setAuditFocus] = useState<AuditFocus>(null);
   const [showAuditCandidates, setShowAuditCandidates] = useState(false);
-  const [originStylePreset, setOriginStylePreset] = useState<OriginStylePreset>(() => {
-    try {
-      const saved = window.localStorage?.getItem('ecm.originStylePreset.pulse.v2');
-      if (saved === 'classic_heavy' || saved === 'acs_modern' || saved === 'nature_clean') {
-        return saved;
-      }
-    } catch {
-      // Ignore storage read error
-    }
-    return 'classic_heavy';
-  });
+  const [originStylePreset, setOriginStylePreset] = useState<OriginStylePreset>(() =>
+    parseOriginStylePreset(readStorageString(STORAGE_KEYS.originStylePresetPulse)),
+  );
 
   useEffect(() => {
-    try {
-      window.localStorage?.setItem('ecm.originStylePreset.pulse.v2', originStylePreset);
-    } catch {
-      // Ignore storage write error
-    }
+    writeStorageString(STORAGE_KEYS.originStylePresetPulse, originStylePreset);
   }, [originStylePreset]);
 
   useEffect(() => {

@@ -5,7 +5,7 @@ import { SlidingIndicator, useSlidingIndicator } from '../components/ui/motionPr
 import type { XlsxCellValue, XlsxSheet } from '../app/xlsx';
 import { fitArrheniusActivationEnergy, type ArrheniusForm } from '../eis/arrhenius';
 import { arrayMinMax, decimateTimeVoltagePath } from '../eis/arrayBounds';
-import { saveBlobWithNativeDialog } from '../eis/bridge';
+import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import { extractSpectrumCoords } from '../eis/metadata';
 import type { CCCurve, FitOutcome, SpectrumData } from '../eis/types';
 import { SERIES_PALETTE } from '../components/eis/EisPlots';
