@@ -205,8 +205,8 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
         if (fromLayer === 'components' && ['workspaces', 'root', 'shell'].includes(toLayer)) {
           violations.push(`components/ boundary violation: ${from} -> ${to}`);
         }
-        if (fromLayer === 'workspaces' && (to === 'App.tsx' || toLayer === 'shell')) {
-          violations.push(`workspaces/ must not import root App.tsx or shell/: ${from} -> ${to}`);
+        if (fromLayer === 'workspaces' && (to === 'App.tsx' || toLayer === 'shell' || toLayer === 'workers')) {
+          violations.push(`workspaces/ must not import root App.tsx, shell/, or workers/: ${from} -> ${to}`);
         }
         if (fromLayer === 'eis' && ['workspaces', 'shell', 'root'].includes(toLayer)) {
           violations.push(`eis/ boundary violation: ${from} -> ${to}`);

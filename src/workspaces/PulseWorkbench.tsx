@@ -27,7 +27,7 @@ import {
   usePresence,
   useSlidingIndicator,
 } from '../components/ui/motionPrimitives';
-import type { CfxLiterature1200sAnalysisV1, WorkbenchSettings } from '../app/analyze';
+import type { WorkbenchSettings } from '../app/analyze';
 import {
   MAXIMUM_CONCURRENT_ANALYSES,
   useBatchAnalysis,
@@ -50,7 +50,6 @@ import {
   resolveGeometryForMaterialSwitch,
 } from '../app/materialAdaptation';
 import type {
-  MinimalRecipeAutoResolvedV1,
   RecipeCellConfigurationV1,
   RecipeGeometryInputModeV1,
   RecipeGeometryInputV1,
@@ -74,7 +73,6 @@ import {
   formatDiffusivitySymbolForMaterial,
   getMaterialProfileById,
   listBuiltinMaterialProfiles,
-  resolveMaterialProfile,
   suggestMaterialProfilesFromElectrochemistry,
   suggestMaterialProfilesFromTextHints,
   type BuiltinMaterialProfileIdV1,
@@ -93,12 +91,8 @@ import {
   formatShortHash as shortHash,
 } from '../components/formatters';
 import { runProjectWorker } from '../app/projectWorker';
-import type {
-  NormalizeWorkerRequest,
-  NormalizeWorkerResponse,
-} from '../app/normalizeWorkerProtocol';
+import { normalizePulseFilesInPool } from '../app/normalizeWorker';
 import { buildReleaseExportModel, serializeAuditRowsToCsv } from '../app/exportRows';
-import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import {
   ORIGIN_STYLE_PRESET_OPTIONS,
   exportPulseOriginOpju,
@@ -117,7 +111,6 @@ import { buildPulseOriginExportPayloadV1, type PulseOriginScopeV1 } from '../app
 import type { PulseCrossModalPayload } from './CrossModalWorkbench';
 import {
   DCR_PLOT_TIME_MINUTES_V1,
-  buildDirectDcrPlotRowsV1,
   downsampleDcrOverviewPointsV1,
   prepareDcrTraceRowsV1,
   resolveBatchDcrEffectiveXModeV1,
@@ -127,14 +120,12 @@ import {
   type DcrPlotXAxisModeV1,
   type DcrPlotYAxisModeV1,
 } from '../app/dcrPlotExport';
-import { buildDirectGittPlotRowsV1, type GittPlotXAxisModeV1 } from '../app/gittPlotExport';
-import { buildReportSheets, type ReportRowV1, type ReportSheetInputV1 } from '../app/reportExport';
+import type { GittPlotXAxisModeV1 } from '../app/gittPlotExport';
+import { buildReportSheets } from '../app/reportExport';
 import { canonicalizeScientificJson } from '../science/hash';
-import { createCf1MaterialPreset } from '../science/material';
 import { summarizeProjectAnalysisStatusV1 } from '../product/projectStatus';
 import {
   DCR_BATCH_DIFFERENTIAL_POINT_SPEC_V1,
-  DCR_BATCH_EXTENDED_POINT_SPECS_V1,
   buildDcrBatchWorkbenchViewModelV1,
   type DcrBatchEventV1,
   type DcrBatchPointKeyV1,
@@ -157,464 +148,65 @@ import {
 } from '../product/seriesSelection';
 import {
   buildGittOverviewVoltagePointsV1,
-  buildGittPlotExportBundleV1,
   buildGittPulsePlotModelV1,
   isWhVoltageMetricPointEligible,
   rowsThroughCfxMedianVoltageFloor,
   visibleGittOverviewEntryIds,
-  type UniversalGittPulseProfileV1,
-  type UniversalGittSequenceProfileV1,
 } from '../product/gitt';
+import {
+  buildPulseOriginSources,
+  buildPulseReportData,
+  buildSelectedDatasetXlsxSheets,
+} from './pulse/pulseExportBuilders';
+import {
+  ALL_DCR_METRIC_SPECS,
+  ALL_MOBILE_IONS,
+  BRANCH_CHARGE_COLORS,
+  DEFAULT_SETTINGS,
+  PAGE_COPY,
+  RAW_PULSE_FILE_REGEX,
+  activeMassSourceLabel,
+  areStringSetsEqual,
+  attachDcrSocBasisToRecipe,
+  cellConfigLabel,
+  cfxDisplayEligibilityLabel,
+  cfxGittEventLabel,
+  cfxGittEventTone,
+  diagnosticPulseIdForUniversal,
+  downloadBlob,
+  downloadText,
+  electrodeRoleLabel,
+  formatExportCountBadge,
+  formatRecipeFactValue,
+  formatSeconds,
+  interpretationScopeLabel,
+  jsonWithBigInt,
+  modelApplicabilityLabel,
+  newareRestLabel,
+  newareTerminationLabel,
+  nextPaint,
+  pointStateForTrend,
+  pointStateLabel,
+  positiveOrNull,
+  primaryComparisonLabel,
+  readableError,
+  resolveDatasetIdFromSeriesId,
+  resolveSequenceMaterialShortLabel,
+  resultStatus,
+  sanitizeRecipeForPersistence,
+  sciCalculationStateLabel,
+  sciQcStatusLabel,
+  universalProtocolLabel,
+  universalProtocolTone,
+  type AuditFocus,
+  type BusyAction,
+  type DcrFilter,
+  type GittAnalyzedProfileEntry,
+  type GittEventFilter,
+  type GittYMetricMode,
+  type WorkspacePage,
+} from './pulse/pulseHelpers';
 import '../product-workbench.css';
-
-type WorkspacePage = 'data' | 'dcr' | 'gitt' | 'report';
-type BusyAction =
-  | 'import'
-  | 'open-project'
-  | 'save-project'
-  | 'export-csv'
-  | 'export-xlsx'
-  | 'export-manifest'
-  | 'export-dcr'
-  | 'export-gitt'
-  | 'export-project'
-  | 'export-origin-dcr'
-  | 'export-origin-gitt'
-  | 'export-origin-project';
-type DcrFilter = 'all' | DcrBatchPointStateV1;
-type GittEventFilter = 'all' | 'main' | 'two_phase' | 'cutoff' | 'rest';
-type GittYMetricMode = 'd_app' | 'overpotential' | 'apparent_r';
-
-const RAW_PULSE_FILE_REGEX = /\.(ndax|cex|mpt|csv|txt|tsv|xlsx)$/i;
-
-const ALL_MOBILE_IONS: ReadonlyArray<{ value: MobileIonSpeciesV1; label: string }> = [
-  { value: 'Li+', label: 'Li⁺ (锂离子)' },
-  { value: 'Na+', label: 'Na⁺ (钠离子)' },
-  { value: 'K+', label: 'K⁺ (钾离子)' },
-  { value: 'Zn2+', label: 'Zn²⁺ (锌离子)' },
-  { value: 'Mg2+', label: 'Mg²⁺ (镁离子)' },
-  { value: 'H+', label: 'H⁺ (质子/水系)' },
-  { value: 'app', label: 'D_app (其他多价/表观载流子)' },
-];
-
-const ALL_DCR_METRIC_SPECS = [
-  { ...DCR_BATCH_DIFFERENTIAL_POINT_SPEC_V1, displayLabel: '两电流差分终止点' },
-  ...DCR_BATCH_EXTENDED_POINT_SPECS_V1,
-] as const;
-
-const BRANCH_CHARGE_COLORS = ['#d5a755', '#eb7359', '#a998f2', '#ef9fce', '#c4cf64', '#f2b65c'] as const;
-
-type AuditFocus = {
-  eventKey?: string;
-  metricKey?: DcrBatchPointKeyV1;
-  pulseId?: string;
-} | null;
-
-type GittDiagnosticPulseProfile = {
-  pulses: ReadonlyArray<{
-    sourcePulseId: string;
-    sourceOrder: number;
-    eventClassification: string;
-  }>;
-};
-
-function diagnosticPulseIdForProfile(
-  profile: GittDiagnosticPulseProfile | null | undefined,
-  preferredPulseId: string | null,
-): string | null {
-  if (!profile) return null;
-  return profile.pulses.find((pulse) => pulse.sourcePulseId === preferredPulseId)?.sourcePulseId
-    ?? profile.pulses.find((pulse) => pulse.eventClassification === 'complete_1200s_standard_rest' && pulse.sourceOrder > 1)?.sourcePulseId
-    ?? profile.pulses.find((pulse) => pulse.eventClassification === 'complete_1200s_standard_rest')?.sourcePulseId
-    ?? profile.pulses[0]?.sourcePulseId
-    ?? null;
-}
-
-function diagnosticPulseIdForUniversal(
-  sequenceProfile: UniversalGittSequenceProfileV1,
-  cfxLit: CfxLiterature1200sAnalysisV1 | null,
-  preferredPulseId: string | null,
-): string | null {
-  if (preferredPulseId && sequenceProfile.pulses.some((pulse) => pulse.pulseId === preferredPulseId)) {
-    return preferredPulseId;
-  }
-  if (cfxLit !== null) {
-    return diagnosticPulseIdForProfile(cfxLit.comparativeProfile, preferredPulseId);
-  }
-  return sequenceProfile.pulses.find((pulse) => pulse.displayEligible && pulse.sourceOrder > 1)?.pulseId
-    ?? sequenceProfile.pulses.find((pulse) => pulse.displayEligible)?.pulseId
-    ?? sequenceProfile.pulses[0]?.pulseId
-    ?? null;
-}
-
-type GittAnalyzedProfileEntry = {
-  entry: BatchAnalysisEntryV1;
-  sequenceProfile: UniversalGittSequenceProfileV1;
-  cfxLit: CfxLiterature1200sAnalysisV1 | null;
-};
-
-const DEFAULT_SETTINGS: WorkbenchSettings = {
-  // Legacy base value only. The recipe gate never allows this field to reach
-  // a GITT worker until a project geometry has been explicitly confirmed.
-  electrodeDiameterCm: 1.2,
-  electrodeDiameterStandardUncertaintyCm: null,
-  activeMassStandardUncertaintyG: null,
-  currentResolutionA: null,
-  voltageResolutionV: null,
-  material: createCf1MaterialPreset(),
-  initialSocPct: null,
-  initialSocSource: 'unknown',
-  datasetStartsAtFreshCell: false,
-};
-
-const PAGE_COPY: Record<WorkspacePage, { label: string }> = {
-  data: { label: '项目数据' },
-  dcr: { label: 'DCR 内阻' },
-  gitt: { label: 'GITT 扩散' },
-  report: { label: '报告与导出' },
-};
-
-function formatSeconds(value: number | null | undefined) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  if (value >= 3600) return `${formatNumber(value / 3600, 4)} h`;
-  if (value >= 60) return `${formatNumber(value / 60, 4)} min`;
-  return `${formatNumber(value, 4)} s`;
-}
-
-function formatRecipeFactValue(fact: MinimalRecipeAutoResolvedV1) {
-  if (fact.value === null) return '—';
-  const numeric = typeof fact.value === 'number' ? formatNumber(fact.value, 5) : fact.value;
-  if (fact.id === 'cf1_density_reference_2_25_g_per_cm3' || fact.id === 'material_density_default' || fact.id === 'material_density_user_override') {
-    return `${numeric} g/cm³`;
-  }
-  if (fact.id === 'material_molar_mass_user_override') return `${numeric} g/mol`;
-  if (fact.id === 'cf1_theoretical_capacity_865_mah_per_g' || fact.id === 'material_theoretical_capacity_default' || fact.id === 'material_theoretical_capacity_user_override') {
-    return `${numeric} mAh/g`;
-  }
-  if (fact.id === 'electrode_diameter_project_value') return `${numeric} mm`;
-  if (fact.id === 'electrode_area_project_value') return `${numeric} cm²`;
-  if (fact.id === 'particle_radius_project_value') return `${numeric} μm`;
-  if (fact.id === 'coated_sides_double') return '双面涂布 (2)';
-  if (fact.id === 'neware_active_mass_metadata' || fact.id === 'active_mass_user_override') return `${numeric} mg`;
-  return numeric;
-}
-
-function pointStateLabel(state: DcrBatchPointStateV1) {
-  if (state === 'usable') return '已计算';
-  if (state === 'review') return '已计算 · 有提示';
-  return '目标点缺失';
-}
-
-function pointStateForTrend(state: DcrBatchPointStateV1): BatchTrendPoint['state'] {
-  if (state === 'usable') return 'valid';
-  if (state === 'review') return 'review';
-  return 'not_computable';
-}
-
-function cfxGittEventLabel(eventClassification: string): string {
-  if (eventClassification === 'complete_1200s_standard_rest') return '主比较序列';
-  if (eventClassification === 'post_protocol_cutoff') return '协议截止后数据';
-  if (eventClassification === 'excluded_cutoff_early') return '1.5 V 截止早停';
-  if (eventClassification === 'excluded_post_rest_truncated') return '静置未完成';
-  if (eventClassification === 'excluded_nonstandard_post_rest') return '非标准静置';
-  return '未达到完整工步';
-}
-
-function cfxGittEventTone(eventClassification: string): 'comparative' | 'review' | 'missing' {
-  if (eventClassification === 'complete_1200s_standard_rest') return 'comparative';
-  if (eventClassification === 'excluded_cutoff_early' || eventClassification === 'post_protocol_cutoff') return 'review';
-  return 'missing';
-}
-
-function cfxDisplayEligibilityLabel(eligibility: string): string {
-  if (eligibility === 'included') return '进入主图';
-  if (eligibility === 'excluded_comparison_target_median') return '低于中值电压比较目标';
-  if (eligibility === 'excluded_protocol_cutoff') return '协议截止后审计';
-  if (eligibility === 'excluded_not_computable') return '不可计算';
-  return '协议/过程不匹配';
-}
-
-function newareTerminationLabel(termination: string | null | undefined, isCfx = true): string {
-  if (termination === 'time_limit_reached') return isCfx ? '达到 1200 s 上限' : '达到工步时间上限';
-  if (termination === 'stop_voltage_terminated') return isCfx ? '触发 1.5 V 截止' : '触发截止电压提前结束';
-  if (termination === 'unknown_early_termination') return '提前结束，原因未知';
-  return '未识别程序证据';
-}
-
-function newareRestLabel(postRestState: string | null | undefined, isCfx = true): string {
-  if (postRestState === 'completed_standard_rest') return '4 h 静置完成';
-  if (postRestState === 'completed_rest') return '后静置完成';
-  if (postRestState === 'file_end_truncated') return '文件末尾静置截断';
-  if (postRestState === 'ended_before_standard_rest') return isCfx ? '静置未达到 4 h' : '静置未达设定时长';
-  return '后静置缺失';
-}
-
-function universalProtocolLabel(status: UniversalGittPulseProfileV1['protocolStatus']): string {
-  if (status === 'compatible') return '主序列';
-  if (status === 'post_protocol_cutoff') return '协议截止后数据';
-  if (status === 'excluded_cutoff_early') return '截止早停';
-  if (status === 'incomplete_pulse') return '未达到完整工步';
-  if (status === 'insufficient_rest') return '静置不足';
-  return '需复核';
-}
-
-function universalProtocolTone(status: UniversalGittPulseProfileV1['protocolStatus']): 'comparative' | 'review' | 'missing' {
-  if (status === 'compatible') return 'comparative';
-  if (status === 'review' || status === 'excluded_cutoff_early' || status === 'post_protocol_cutoff') return 'review';
-  return 'missing';
-}
-
-function cellConfigLabel(cfg: RecipeCellConfigurationV1 | null | undefined): string {
-  if (cfg === 'three_electrode') return '三电极';
-  if (cfg === 'full_cell') return '全电池';
-  return '扣式半电池';
-}
-
-function electrodeRoleLabel(role: ElectrodeRoleV1 | null | undefined): string {
-  if (role === 'cathode') return '正极';
-  if (role === 'anode') return '负极';
-  return '未指定极性';
-}
-
-function resolveDatasetIdFromSeriesId(seriesId: string, candidateIds: readonly string[]): string {
-  return candidateIds.find((candidate) => seriesId === candidate || seriesId.startsWith(`${candidate}:`)) ?? seriesId;
-}
-
-function positiveOrNull(value: number | null | undefined): number | null {
-  return value !== null && value !== undefined && Number.isFinite(value) && value > 0 ? value : null;
-}
-
-function resolveSequenceMaterialShortLabel(
-  sequenceProfile: {
-    materialProfileId?: string | null;
-    materialPresetId: string;
-    materialDisplayName: string;
-  },
-  recipeMaterialProfileId?: string | null,
-): string {
-  if (recipeMaterialProfileId === 'custom' || sequenceProfile.materialProfileId === 'custom') {
-    return sequenceProfile.materialDisplayName;
-  }
-  const byRecipe = recipeMaterialProfileId ? getMaterialProfileById(recipeMaterialProfileId) : null;
-  if (byRecipe) return byRecipe.shortLabel;
-  const byProfileOrPreset = resolveMaterialProfile(
-    sequenceProfile.materialProfileId ?? sequenceProfile.materialPresetId,
-  );
-  if (byProfileOrPreset) return byProfileOrPreset.shortLabel;
-  return sequenceProfile.materialDisplayName;
-}
-
-function sanitizeRecipeForPersistence(recipe: WorkbenchRecipeV1): WorkbenchRecipeV1 {
-  const cleanedParams: WorkbenchRecipeV1['materialParametersByProfileId'] = {};
-  for (const [key, val] of Object.entries(recipe.materialParametersByProfileId)) {
-    if (!val) continue;
-    cleanedParams[key as RecipeMaterialProfileIdV1] = {
-      densityGPerCm3: positiveOrNull(val.densityGPerCm3 ?? null),
-      molarMassGPerMol: positiveOrNull(val.molarMassGPerMol ?? null),
-      ...(val.theoreticalSpecificCapacityMahPerG !== undefined
-        ? { theoreticalSpecificCapacityMahPerG: positiveOrNull(val.theoreticalSpecificCapacityMahPerG) }
-        : {}),
-      ...(val.mobileIon !== undefined ? { mobileIon: val.mobileIon } : {}),
-      ...(val.customDisplayName !== undefined ? { customDisplayName: val.customDisplayName } : {}),
-    };
-  }
-  const cleanedSelections: WorkbenchRecipeV1['datasetSelectionsBySourceFileHash'] = {};
-  for (const [hash, sel] of Object.entries(recipe.datasetSelectionsBySourceFileHash)) {
-    if (!sel) continue;
-    cleanedSelections[hash] = {
-      ...sel,
-      activeMassOverrideMg: positiveOrNull(sel.activeMassOverrideMg ?? null),
-      ...(sel.dcrAreaCm2 !== undefined ? { dcrAreaCm2: positiveOrNull(sel.dcrAreaCm2) } : {}),
-      ...(sel.geometry !== undefined
-        ? {
-            geometry: sel.geometry === null
-              ? null
-              : {
-                  ...sel.geometry,
-                  ...(sel.geometry.electrodeDiameterMm !== undefined
-                    ? { electrodeDiameterMm: positiveOrNull(sel.geometry.electrodeDiameterMm) }
-                    : {}),
-                  ...(sel.geometry.electrodeAreaCm2 !== undefined
-                    ? { electrodeAreaCm2: positiveOrNull(sel.geometry.electrodeAreaCm2) }
-                    : {}),
-                  ...(sel.geometry.particleRadiusUm !== undefined
-                    ? { particleRadiusUm: positiveOrNull(sel.geometry.particleRadiusUm) }
-                    : {}),
-                },
-          }
-        : {}),
-    };
-  }
-  return {
-    ...recipe,
-    electrodeDiameterMm: positiveOrNull(recipe.electrodeDiameterMm),
-    electrodeAreaCm2: positiveOrNull(recipe.electrodeAreaCm2),
-    particleRadiusUm: positiveOrNull(recipe.particleRadiusUm ?? null),
-    materialParametersByProfileId: cleanedParams,
-    datasetSelectionsBySourceFileHash: cleanedSelections,
-  };
-}
-
-function attachDcrSocBasisToRecipe(
-  recipe: WorkbenchRecipeV1,
-  datasets: readonly WorkbenchDatasetV1[],
-  dcrSocBasisByDatasetId: Readonly<Record<string, { qrefAh: number; initialSocPct: number }>>,
-): WorkbenchRecipeV1 {
-  const nextSelections = { ...recipe.datasetSelectionsBySourceFileHash };
-  let changed = false;
-  for (const ds of datasets) {
-    const basis = dcrSocBasisByDatasetId[ds.id];
-    const hash = ds.canonical.sourceFileHash;
-    if (
-      basis &&
-      Number.isFinite(basis.qrefAh) &&
-      basis.qrefAh > 0 &&
-      Number.isFinite(basis.initialSocPct) &&
-      basis.initialSocPct >= 0 &&
-      basis.initialSocPct <= 100
-    ) {
-      const existing = nextSelections[hash] ?? {
-        materialConfirmation: null,
-        selectedActiveMassSourceId: null,
-        activeMassOverrideMg: null,
-        soc: null,
-      };
-      nextSelections[hash] = {
-        ...existing,
-        dcrSocBasis: { qrefAh: basis.qrefAh, initialSocPct: basis.initialSocPct },
-      };
-      changed = true;
-    } else if (nextSelections[hash]?.dcrSocBasis !== undefined) {
-      const { dcrSocBasis: _removed, ...rest } = nextSelections[hash];
-      nextSelections[hash] = rest;
-      changed = true;
-    }
-  }
-  return changed ? { ...recipe, datasetSelectionsBySourceFileHash: nextSelections } : recipe;
-}
-
-function activeMassSourceLabel(sourceId: string | null | undefined): string {
-  if (!sourceId) return '未提供';
-  if (sourceId === 'neware_active_mass_metadata') return '读取自测试文件头活性质量';
-  if (sourceId === 'active_mass_user_override') return '手动输入 / 项目确认值';
-  if (sourceId === 'recipe_active_mass_override') return '工作台配方指定值';
-  if (sourceId === 'none' || sourceId === 'missing') return '未提供';
-  return sourceId;
-}
-
-function primaryComparisonLabel(value: string | null | undefined): string {
-  if (value === 'included') return '纳入主比较';
-  if (value === 'included_with_warnings') return '纳入（有提示）';
-  if (value === 'excluded') return '不纳入主比较';
-  return value ?? '—';
-}
-
-function sciCalculationStateLabel(value: string | null | undefined): string {
-  if (value === 'computed') return '已计算';
-  if (value === 'not_computable') return '不可计算';
-  if (value === 'not_requested') return '未请求';
-  return value ?? '—';
-}
-
-function sciQcStatusLabel(value: string | null | undefined): string {
-  if (value === 'valid') return '通过';
-  if (value === 'review') return '需复核';
-  if (value === 'rejected') return '拒绝';
-  return value ?? '—';
-}
-
-function modelApplicabilityLabel(value: string | null | undefined): string {
-  if (value === 'supported') return '适用';
-  if (value === 'limited') return '模型受限';
-  if (value === 'unsupported') return '不适用';
-  return value ?? '—';
-}
-
-function interpretationScopeLabel(value: string | null | undefined): string {
-  if (value === 'solid_state_chemical_diffusivity') return '单电极固相化学扩散';
-  if (value === 'model_dependent_apparent_transport') return '模型依赖表观输运';
-  if (value === 'comparative_index_only') return '同条件比较口径（非本征扩散）';
-  if (value === 'full_cell_apparent_response') return '整芯表观动力学响应（含双极叠加）';
-  if (value === 'comparative') return '可用于同条件相对比较';
-  if (value === 'restricted' || value === 'limited') return '仅作协议诊断，不跨材料直接对比';
-  return value ?? '—';
-}
-
-function resultStatus(entry: BatchAnalysisEntryV1): { label: string; tone: string } {
-  if (entry.classification.analysisKind === 'gitt' && !entry.recipePlan.readyToAnalyze) {
-    return { label: '等待确认实验信息', tone: 'caution' };
-  }
-  if (entry.pending) return { label: '分析中', tone: 'neutral' };
-  if (entry.error) return { label: '分析失败', tone: 'negative' };
-  if (!entry.analysis) return { label: '未分析', tone: 'neutral' };
-  const { counts } = entry.analysis;
-  const computedCount = counts.valid + counts.review + counts.rejected;
-  if (computedCount > 0 && counts.notComputable > 0) return { label: '部分完成计算', tone: 'caution' };
-  if (computedCount > 0) return { label: '已完成计算', tone: 'positive' };
-  return { label: '没有可计算结果', tone: 'neutral' };
-}
-
-async function downloadText(fileName: string, text: string, type = 'application/json'): Promise<boolean> {
-  const blob = new Blob([text], { type });
-  return downloadBlob(fileName, blob);
-}
-
-async function downloadBlob(
-  fileName: string,
-  blob: Blob,
-  shouldContinue?: () => boolean,
-): Promise<boolean> {
-  const saved = await saveBlobWithNativeDialog(
-    fileName,
-    blob,
-    undefined,
-    undefined,
-    undefined,
-    shouldContinue,
-  );
-  return saved !== null;
-}
-
-function jsonWithBigInt(value: unknown) {
-  return JSON.stringify(value, (_key, entry) => (typeof entry === 'bigint' ? entry.toString() : entry), 2);
-}
-
-function readableError(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === 'string' && error.trim()) return error;
-  try {
-    const serialized = JSON.stringify(error);
-    if (serialized && serialized !== '{}') return serialized;
-  } catch {
-    // Keep the stable fallback for values that cannot be serialized.
-  }
-  return fallback;
-}
-
-function nextPaint() {
-  return new Promise<void>((resolve) => {
-    window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
-  });
-}
-
-function areStringSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const item of a) {
-    if (!b.has(item)) return false;
-  }
-  return true;
-}
-
-function formatExportCountBadge(
-  mode: ExportSelectionModeV1,
-  selectedCount: number,
-  totalCount: number,
-): string {
-  if (mode === 'selected_curves' && totalCount > 0 && selectedCount < totalCount) {
-    return ` (${selectedCount}/${totalCount})`;
-  }
-  return '';
-}
 
 function EmptyState({
   title,
@@ -3418,77 +3010,14 @@ export function PulseWorkbench({
       const existingIds = new Set(datasets.map((dataset) => dataset.id));
       const usedColors = new Set(datasets.flatMap((dataset) => dataset.displayColor ? [dataset.displayColor] : []));
 
-      type SlotResult =
-        | { status: 'unsupported'; file: File }
-        | { status: 'ok'; file: File; canonical: NonNullable<NormalizeWorkerResponse['canonical']> }
-        | { status: 'error'; file: File; message: string };
-
-      const slotResults = new Array<SlotResult>(selectedFiles.length);
-      const poolSize = Math.min(MAXIMUM_CONCURRENT_ANALYSES, selectedFiles.length);
-      const workers = Array.from({ length: poolSize }, () =>
-        new Worker(new URL('../workers/normalize.worker.ts', import.meta.url), {
-          type: 'module',
-          name: 'gitt-dcr-file-normalizer',
-        }),
-      );
-
-      let nextIdx = 0;
-      let finishedCount = 0;
-
-      const runSlot = async (worker: Worker) => {
-        while (nextIdx < selectedFiles.length) {
-          const index = nextIdx;
-          nextIdx += 1;
-          const file = selectedFiles[index];
-          if (!RAW_PULSE_FILE_REGEX.test(file.name)) {
-            slotResults[index] = { status: 'unsupported', file };
-            finishedCount += 1;
-            continue;
-          }
-          setOperationStatus(
-            `正在并行解析 (${finishedCount + 1}/${selectedFiles.length} · ${poolSize} 线程)：${file.name}`,
-          );
-          try {
-            const requestId = `${index}:${file.name}:${file.size}`;
-            const bytes = await file.arrayBuffer();
-            const canonical = await new Promise<NonNullable<NormalizeWorkerResponse['canonical']>>(
-              (resolve, reject) => {
-                const handleMessage = (event: MessageEvent<NormalizeWorkerResponse>) => {
-                  if (event.data.requestId !== requestId) return;
-                  worker.removeEventListener('message', handleMessage);
-                  worker.removeEventListener('error', handleError);
-                  if (event.data.canonical === null) reject(new Error(event.data.error));
-                  else resolve(event.data.canonical);
-                };
-                const handleError = (event: ErrorEvent) => {
-                  worker.removeEventListener('message', handleMessage);
-                  worker.removeEventListener('error', handleError);
-                  reject(new Error(event.message || 'normalization_worker_failed'));
-                };
-                worker.addEventListener('message', handleMessage);
-                worker.addEventListener('error', handleError);
-                const request: NormalizeWorkerRequest = { requestId, fileName: file.name, bytes };
-                worker.postMessage(request, [bytes]);
-              },
-            );
-            slotResults[index] = { status: 'ok', file, canonical };
-          } catch (error) {
-            slotResults[index] = {
-              status: 'error',
-              file,
-              message: error instanceof Error ? error.message : '导入失败',
-            };
-          } finally {
-            finishedCount += 1;
-          }
-        }
-      };
-
-      try {
-        await Promise.all(workers.map((w) => runSlot(w)));
-      } finally {
-        for (const w of workers) w.terminate();
-      }
+      const slotResults = await normalizePulseFilesInPool({
+        files: selectedFiles,
+        fileNameRegex: RAW_PULSE_FILE_REGEX,
+        maxConcurrency: MAXIMUM_CONCURRENT_ANALYSES,
+        onProgress: (indexOneBased, total, poolSize, fileName) => {
+          setOperationStatus(`正在并行解析 (${indexOneBased}/${total} · ${poolSize} 线程)：${fileName}`);
+        },
+      });
 
       for (const item of slotResults) {
         if (!item) continue;
@@ -4083,408 +3612,30 @@ export function PulseWorkbench({
     }
   };
 
-  const buildReportData = (
-    scope: 'dcr' | 'gitt' | 'project' = 'project',
-  ): Omit<ReportSheetInputV1, 'scope'> & { projectOverview: ReportRowV1[] } => {
-    const resolved = resolveExportDatasetIdsV1({
+  const buildReportData = (scope: 'dcr' | 'gitt' | 'project' = 'project') =>
+    buildPulseReportData({
       scope,
       exportSelectionMode,
+      entries,
+      analyzedDcrEntries,
+      gittAnalyzedProfiles,
       gittAvailableIds,
-      gittVisibleIds: effectiveGittVisibleIds,
+      effectiveGittVisibleIds,
       dcrAvailableIds,
-      dcrVisibleIds: effectiveDcrVisibleIds,
+      effectiveDcrVisibleIds,
+      dcrEvents: dcrModel.events,
+      resolveConfirmedDcrAreaCm2,
+      dcrMetric,
+      dcrTrimInitialRest,
+      dcrXAxisMode,
+      dcrYAxisMode,
+      gittXAxisMode,
+      gittYMetricMode,
+      hideTwoPhasePlateaus,
+      hideSphericalFoExceeded,
+      selectedDatasetId: selectedEntry?.loaded.id ?? null,
+      selectedGittPulseId,
     });
-    const selectedDcrEntries = analyzedDcrEntries.filter((entry) => resolved.dcrIds.has(entry.loaded.id));
-    const selectedGittProfiles = gittAnalyzedProfiles.filter(({ entry }) => resolved.gittIds.has(entry.loaded.id));
-    const exportedIdSet = new Set<string>([...resolved.dcrIds, ...resolved.gittIds]);
-    const analyzedEntries = entries.filter((entry) => entry.analysis !== null);
-    const overviewEntries =
-      exportSelectionMode === 'selected_curves'
-        ? entries.filter((entry) => exportedIdSet.has(entry.loaded.id))
-        : entries;
-    const projectOverview = overviewEntries.map((entry) => ({
-      fileName: entry.loaded.fileName,
-      analysisKind: entry.classification.analysisKind,
-      rowCount: entry.loaded.canonical.rows.length,
-      activeMassMg: entry.analysis?.activeMassProvenance?.activeMassG === null ||
-        entry.analysis?.activeMassProvenance?.activeMassG === undefined
-        ? entry.loaded.canonical.metadata.activeMassMg
-        : entry.analysis.activeMassProvenance.activeMassG * 1000,
-      activeMassSourceId: entry.analysis?.activeMassProvenance?.sourceId ?? null,
-      analysisState: entry.error
-        ? 'analysis_error'
-        : entry.analysis
-          ? 'analyzed'
-          : entry.classification.analysisKind === 'gitt' && !entry.recipePlan.readyToAnalyze
-            ? 'awaiting_recipe_confirmation'
-            : 'not_requested',
-      scientificValid: entry.analysis?.counts.valid ?? null,
-      scientificReview: entry.analysis?.counts.review ?? null,
-      scientificRejected: entry.analysis?.counts.rejected ?? null,
-      scientificNotComputable: entry.analysis?.counts.notComputable ?? null,
-      sourceFileHash: entry.loaded.canonical.sourceFileHash,
-    }));
-    const exportedAnalyzedEntries =
-      scope === 'project' && exportSelectionMode === 'all_analyzed'
-        ? analyzedEntries
-        : analyzedEntries.filter((entry) => exportedIdSet.has(entry.loaded.id));
-    const releaseByEntry = new Map(
-      exportedAnalyzedEntries.map((entry) => [entry.loaded.id, buildReleaseExportModel({
-        loaded: entry.loaded,
-        analysis: entry.analysis as NonNullable<typeof entry.analysis>,
-        resolvedSettings: entry.resolvedSettings,
-        recipePlan: entry.recipePlan,
-        exportedAtIso: new Date().toISOString(),
-      })]),
-    );
-    const dcrResults = selectedDcrEntries
-      .flatMap((entry) => (releaseByEntry.get(entry.loaded.id)?.auditRows ?? []).map((row) => ({
-        fileName: entry.loaded.fileName,
-        ...row,
-      })));
-    const dcrPlotRows = buildDirectDcrPlotRowsV1(
-      selectedDcrEntries
-        .map((entry) => ({
-          sourceId: entry.loaded.id,
-          fileName: entry.loaded.fileName,
-          canonicalRows: entry.loaded.canonical.rows,
-          events: dcrModel.events.filter((event) => event.dataset.datasetId === entry.loaded.id),
-          electrodeAreaCm2: resolveConfirmedDcrAreaCm2(entry.loaded.canonical.sourceFileHash),
-          dcrMetricKey: dcrMetric,
-        })),
-      {
-        trimInitialRest: dcrTrimInitialRest,
-        dcrXAxisMode,
-        dcrMetricKey: dcrMetric,
-        dcrYAxisMode,
-      },
-    );
-    const gittSummary = selectedGittProfiles.flatMap<ReportRowV1>(({ entry, sequenceProfile, cfxLit }) => {
-      const resultByPulseId = new Map((entry.analysis?.gittResults ?? []).map((result) => [result.pulseId, result]));
-      if (cfxLit !== null) {
-        const program = cfxLit.programExecution;
-        const profile = cfxLit.comparativeProfile;
-        const programEventByPulseId = new Map(program.allEvents.map((event) => [event.sourcePulseId, event]));
-        const universalByPulseId = new Map(sequenceProfile.pulses.map((p) => [p.pulseId, p]));
-        return profile.pulses.map((pulse) => {
-          const programEvent = programEventByPulseId.get(pulse.sourcePulseId) ?? null;
-          const result = resultByPulseId.get(pulse.sourcePulseId) ?? null;
-          const uPulse = universalByPulseId.get(pulse.sourcePulseId) ?? null;
-          const regressionWindow = (windowId: string) =>
-            (result?.regressionWindows ?? []).find((window) => window.windowId === windowId) ?? null;
-          const legacyWindow = regressionWindow('legacy_first_5');
-          const cfx10sWindow = regressionWindow('cfx_10s');
-          const cfx425Window = regressionWindow('cfx_4_25s');
-          const cfx164Window = regressionWindow('cfx_1_64s');
-          const manualWindow = regressionWindow('manual');
-          return {
-            fileName: entry.loaded.fileName,
-            materialName: sequenceProfile.materialDisplayName,
-            mobileIon: sequenceProfile.mobileIon,
-            polarity: uPulse?.polarity ?? 'discharge',
-            'Pulse / #': pulse.sourceOrder,
-            'Pulse duration / s': programEvent?.actualPulseDurationS ?? null,
-            termination: programEvent?.termination ?? null,
-            postRestState: programEvent?.postRestState ?? null,
-            'Post-rest duration / s': pulse.polarization.postRestDurationS,
-            sequenceClassification: pulse.eventClassification,
-            protocolStatus: pulse.protocolStatus,
-            comparisonUse: pulse.comparativeUse,
-            primaryComparisonEligibility: pulse.primaryComparisonEligibility,
-            displayComparisonEligibility: pulse.displayComparisonEligibility,
-            'D_app / cm²·s^-1': result?.metricValueCm2PerS ?? null,
-            'Audit D_app / cm²·s^-1': pulse.auditDAppCandidateCm2PerS,
-            'Specific current / mA·g^-1': pulse.polarization.equivalentSpecificCurrentMahPerG,
-            'Regression D_app / cm²·s^-1': result?.regressionCandidateMetricValueCm2PerS ?? null,
-            'Legacy first 5 D_app / cm²·s^-1': legacyWindow?.metricValueCm2PerS ?? null,
-            'Legacy first 5 R²': legacyWindow?.rSquared ?? null,
-            'CFx 10 s D_app / cm²·s^-1': cfx10sWindow?.metricValueCm2PerS ?? null,
-            'CFx 10 s slope / V·s^-1/2': cfx10sWindow?.slopeVPerSqrtS ?? null,
-            'CFx 10 s intercept / V': cfx10sWindow?.interceptV ?? null,
-            'CFx 10 s R²': cfx10sWindow?.rSquared ?? null,
-            'CFx 10 s RMSE / V': cfx10sWindow?.rmseV ?? null,
-            'CFx 10 s n': cfx10sWindow?.uniqueTimePointCount ?? null,
-            'CFx 10 s actual window / s': cfx10sWindow === null || cfx10sWindow.actualStartS === null || cfx10sWindow.actualEndS === null
-              ? null
-              : `${cfx10sWindow.actualStartS}–${cfx10sWindow.actualEndS}`,
-            'CFx 10 s sampling coverage': cfx10sWindow?.samplingCoverage ?? null,
-            'CFx 10 s linearity': cfx10sWindow?.linearityClass ?? null,
-            'Window stability / decade': result?.windowStabilityDecades ?? null,
-            'Endpoint–slope divergence / decade': result?.methodDivergenceDecades ?? null,
-            'Absolute Endpoint–slope divergence / decade': result?.absMethodDivergenceDecades ?? null,
-            'Endpoint start temporal resolution / s': result?.endpointStartTemporalResolutionS ?? null,
-            'Initial observed voltage drop / V': result?.initialObservedDropV ?? null,
-            'CFx 4–25 s D_app / cm²·s^-1': cfx425Window?.metricValueCm2PerS ?? null,
-            'CFx 4–25 s slope / V·s^-1/2': cfx425Window?.slopeVPerSqrtS ?? null,
-            'CFx 4–25 s R²': cfx425Window?.rSquared ?? null,
-            'CFx 4–25 s n': cfx425Window?.uniqueTimePointCount ?? null,
-            'CFx 4–25 s actual window / s': cfx425Window === null || cfx425Window.actualStartS === null || cfx425Window.actualEndS === null
-              ? null
-              : `${cfx425Window.actualStartS}–${cfx425Window.actualEndS}`,
-            'CFx 4–25 s status': cfx425Window?.status ?? null,
-            'CFx 1–64 s D_app / cm²·s^-1': cfx164Window?.metricValueCm2PerS ?? null,
-            'CFx 1–64 s slope / V·s^-1/2': cfx164Window?.slopeVPerSqrtS ?? null,
-            'CFx 1–64 s R²': cfx164Window?.rSquared ?? null,
-            'CFx 1–64 s n': cfx164Window?.uniqueTimePointCount ?? null,
-            'CFx 1–64 s actual window / s': cfx164Window === null || cfx164Window.actualStartS === null || cfx164Window.actualEndS === null
-              ? null
-              : `${cfx164Window.actualStartS}–${cfx164Window.actualEndS}`,
-            'CFx 1–64 s status': cfx164Window?.status ?? null,
-            'Manual D_app / cm²·s^-1': manualWindow?.metricValueCm2PerS ?? null,
-            'Manual slope / V·s^-1/2': manualWindow?.slopeVPerSqrtS ?? null,
-            'Manual R²': manualWindow?.rSquared ?? null,
-            'Manual n': manualWindow?.uniqueTimePointCount ?? null,
-            'Manual status': manualWindow?.status ?? null,
-            'Regression log10 D range': result?.regressionWindowSensitivity?.log10DRange ?? null,
-            'Median voltage / V': result?.medianVoltageV ?? null,
-            'Pre-rest robust end / V': result?.preRestEndPotentialV ?? null,
-            'Post-rest robust end / V': result?.postRestEndPotentialV ?? null,
-            'Pulse t=0 loaded voltage / V': result?.pulseT0VoltageV ?? null,
-            'Pulse t=0 loaded current / A': result?.pulseT0CurrentA ?? null,
-            'Endpoint start time / s': result?.endpointStartTimeS ?? null,
-            'First positive pulse time / s': result?.firstPositivePulseTimeS ?? null,
-            'First positive pulse voltage / V': result?.firstPositivePulseVoltageV ?? null,
-            'Pulse end voltage / V': result?.pulseEndVoltageV ?? null,
-            'ΔEt / V': result?.deltaEtV ?? null,
-            'ΔEs / V': result?.deltaEsV ?? null,
-            'Raw pre-rest last / V': result?.preRestLastRawVoltageV ?? null,
-            'Raw post-rest last / V': result?.postRestLastRawVoltageV ?? null,
-            'Raw ΔEs / V': result?.deltaEsRawV ?? null,
-            'Onset observed drop / V': result?.onsetObservedDropV ?? null,
-            'Early polarization drop / V': result?.earlyPolarizationDropV ?? null,
-            'Pre-rest-to-first-positive drop / V': result?.preRestToFirstPositiveDropV ?? null,
-            'Legacy first-positive ΔEt / V': result?.legacyFirstPositiveDeltaEtV ?? null,
-            'Legacy first-positive Endpoint D_app / cm²·s^-1': result?.legacyFirstPositiveEndpointMetricValueCm2PerS ?? null,
-            'Endpoint D ratio new/legacy': result?.endpointDRatioVsLegacy ?? null,
-            'Fit slope / V·s^-1/2': result?.fitDiagnostics.slopeVPerSqrtS ?? null,
-            'Fit intercept / V': result?.fitDiagnostics.interceptV ?? null,
-            'Fit R²': result?.fitDiagnostics.rSquared ?? null,
-            'Pulse-end polarization / V': pulse.polarization.absolutePulseEndPolarizationV,
-            'Rest-end shift / V': pulse.polarization.restEndPotentialShiftV,
-            'Pulse capacity fraction': pulse.polarization.pulseCapacityFraction,
-            'Equivalent specific current / mA·g^-1': pulse.polarization.equivalentSpecificCurrentMahPerG,
-            protocolCutoffState: programEvent?.isPostProtocolCutoff
-              ? 'post_protocol_cutoff'
-              : programEvent?.termination === 'stop_voltage_terminated'
-                ? 'first_protocol_cutoff_event'
-                : 'before_first_protocol_cutoff',
-            genericCalculationState: pulse.sourceGenericState.calculationState,
-            genericQcStatus: pulse.sourceGenericState.qcStatus,
-            genericQcCodes: pulse.sourceGenericState.qcCodes.join(' | '),
-            primaryEndpointQcStatus: pulse.sourceGenericState.primaryEndpointQcStatus,
-            primaryEndpointQcReasons: JSON.stringify(pulse.sourceGenericState.primaryEndpointQcReasons),
-            cfx10SlopeQcStatus: pulse.sourceGenericState.cfx10SlopeQcStatus,
-            cfx10SlopeQcReasons: JSON.stringify(pulse.sourceGenericState.cfx10SlopeQcReasons),
-            modelWarnings: pulse.modelWarnings.map((warning) => warning.code).join(' | '),
-          };
-        });
-      }
-
-      return sequenceProfile.pulses.map((pulse) => {
-        const result = resultByPulseId.get(pulse.pulseId) ?? null;
-        return {
-          fileName: entry.loaded.fileName,
-          materialName: sequenceProfile.materialDisplayName,
-          mobileIon: sequenceProfile.mobileIon,
-          cellConfiguration: sequenceProfile.cellConfiguration,
-          diffusionGeometryMode: sequenceProfile.diffusionGeometryMode,
-          polarity: pulse.polarity,
-          branchId: pulse.branchId,
-          'Pulse / #': pulse.sourceOrder,
-          'Pulse duration / s': pulse.pulseDurationS,
-          'Post-rest duration / s': pulse.postRestDurationS,
-          termination: pulse.termination,
-          postRestState: pulse.postRestState,
-          protocolStatus: pulse.protocolStatus,
-          twoPhasePlateauSuspected: pulse.twoPhasePlateauSuspected,
-          [`${sequenceProfile.diffusivitySymbolPlain} / cm²·s^-1`]: pulse.dAppCm2PerS,
-          'Median voltage / V': pulse.medianVoltageV,
-          'Cumulative specific capacity / mAh·g^-1': pulse.cumulativeSpecificCapacityMahPerG,
-          'SOC / %': pulse.socPct,
-          'Half-cycle progress / %': pulse.halfCycleProgressPct,
-          'iR drop / mV': pulse.irDropMv,
-          'Polarization overpotential η / mV': pulse.polarizationOverpotentialMv,
-          'Apparent pulse R / Ω': pulse.apparentPulseResistanceOhm,
-          'ΔEt / V': pulse.deltaEtV,
-          'ΔEs / V': pulse.deltaEsV,
-          'Fit R²': pulse.rSquared,
-          warnings: pulse.warnings.join(' | '),
-          genericQcStatus: result?.qcStatus ?? null,
-        };
-      });
-    });
-    const gittSummaryByFile = selectedGittProfiles.map<ReportRowV1>(({ entry, sequenceProfile, cfxLit }) => {
-      if (cfxLit !== null) {
-        const { programExecution: program, comparativeProfile: profile } = cfxLit;
-        return {
-          fileName: entry.loaded.fileName,
-          programProfileId: program.profile.profileId,
-          programRecognized: program.programRecognized,
-          timeLimitReachedCount: program.summary.timeLimitReachedCount,
-          stopVoltageTerminatedCount: program.summary.stopVoltageTerminatedCount,
-          retainedPulseCount: program.summary.retainedPulseCount,
-          excludedAfterFirstCutoffCount: program.summary.excludedAfterFirstCutoffCount,
-          postProtocolCutoffEventCount: program.summary.postProtocolCutoffEventCount,
-          firstCutoffSourcePulseId: program.summary.firstCutoffSourcePulseId,
-          mainComparativeSequenceCount: program.summary.mainComparativeSequenceCount,
-          fileEndTruncatedRestCount: program.summary.fileEndTruncatedRestCount,
-          medianDAppCandidateCm2PerS: profile.summary.medianDAppCandidateCm2PerS,
-          medianAbsolutePulseEndPolarizationV: profile.summary.medianAbsolutePulseEndPolarizationV,
-          genericSmallPerturbationExceededCount: profile.summary.genericSmallPerturbationExceededCount,
-          primaryComparisonIncludedCount: profile.summary.primaryComparisonIncludedCount,
-          primaryComparisonIncludedWithWarningsCount: profile.summary.primaryComparisonIncludedWithWarningsCount,
-          primaryComparisonExcludedCount: profile.summary.primaryComparisonExcludedCount,
-          displayComparisonIncludedCount: profile.summary.displayComparisonIncludedCount,
-          displayComparisonExcludedCount: profile.summary.displayComparisonExcludedCount,
-          comparisonTargetMedianExcludedCount: profile.summary.comparisonTargetMedianExcludedCount,
-          comparabilityGroupingKey: profile.comparabilityGroupingKey,
-          comparabilityBoundary: profile.comparabilityBoundary,
-        };
-      }
-      return {
-        fileName: entry.loaded.fileName,
-        materialName: sequenceProfile.materialDisplayName,
-        mobileIon: sequenceProfile.mobileIon,
-        cellConfiguration: sequenceProfile.cellConfiguration,
-        diffusionGeometryMode: sequenceProfile.diffusionGeometryMode,
-        totalPulseCount: sequenceProfile.summary.totalPulseCount,
-        displayEligibleCount: sequenceProfile.summary.displayEligibleCount,
-        twoPhaseSuspectedCount: sequenceProfile.summary.twoPhaseSuspectedCount,
-        stopVoltageTerminatedCount: sequenceProfile.summary.stopVoltageTerminatedCount,
-        postRestAbsentOrTruncatedCount: sequenceProfile.summary.postRestAbsentOrTruncatedCount,
-        medianDAppCm2PerS: sequenceProfile.summary.medianDAppCm2PerS,
-        medianPolarizationOverpotentialMv: sequenceProfile.summary.medianPolarizationOverpotentialMv,
-        medianApparentPulseResistanceOhm: sequenceProfile.summary.medianApparentPulseResistanceOhm,
-      };
-    });
-    const plotBundles = selectedGittProfiles.map(({ entry, sequenceProfile, cfxLit }) => {
-      const results = entry.analysis?.gittResults ?? [];
-      const resultById = new Map(results.map((result) => [result.pulseId, result]));
-      const diagnosticPulseId = diagnosticPulseIdForUniversal(
-        sequenceProfile,
-        cfxLit,
-        entry.loaded.id === selectedEntry?.loaded.id ? selectedGittPulseId : null,
-      );
-      const eligibleMedianPulseIds = new Set(
-        sequenceProfile.pulses.flatMap((pulse) => {
-          const result = resultById.get(pulse.pulseId);
-          const baseEligible = gittYMetricMode === 'd_app'
-            ? pulse.displayEligible
-            : pulse.overpotentialEligible;
-          const eligibleByPlateau = hideTwoPhasePlateaus
-            ? baseEligible && !pulse.twoPhasePlateauSuspected
-            : baseEligible;
-          const eligibleBySphericalFo =
-            gittYMetricMode === 'd_app' && hideSphericalFoExceeded
-              ? eligibleByPlateau && pulse.sphericalFoBoundaryExceeded !== true
-              : eligibleByPlateau;
-          if (!eligibleBySphericalFo) return [];
-          if (
-            gittYMetricMode === 'd_app' &&
-            cfxLit !== null &&
-            sequenceProfile.isCfxComparative &&
-            result !== undefined &&
-            !isWhVoltageMetricPointEligible(result)
-          ) {
-            return [];
-          }
-          return [pulse.pulseId];
-        }),
-      );
-      const retainedRows = cfxLit !== null && sequenceProfile.isCfxComparative
-        ? rowsThroughCfxMedianVoltageFloor(
-            entry.loaded.canonical.rows,
-            cfxLit.programExecution,
-            cfxLit.comparativeProfile,
-          )
-        : entry.loaded.canonical.rows;
-      const pulseOrderById = new Map<string, number>(
-        sequenceProfile.pulses.map((pulse) => [pulse.pulseId, pulse.sourceOrder]),
-      );
-      const fullBundle = buildGittPlotExportBundleV1(
-        retainedRows,
-        results,
-        pulseOrderById,
-      );
-      return {
-        sourceId: entry.loaded.id,
-        fileName: entry.loaded.fileName,
-        mobileIon: sequenceProfile.mobileIon,
-        sequenceProfile,
-        // The literature E–t and τ¹ᐟ²–V panels describe one diagnostic pulse.
-        // Keep the full trace and all D–V points, but do not concatenate every
-        // pulse into one curve that resets its x-axis repeatedly.
-        bundle: {
-          ...fullBundle,
-          pulseResponseRows: diagnosticPulseId === null
-            ? []
-            : fullBundle.pulseResponseRows.filter((row) => row.pulseId === diagnosticPulseId),
-          tauVoltageRows: diagnosticPulseId === null
-            ? []
-            : fullBundle.tauVoltageRows.filter((row) => row.pulseId === diagnosticPulseId),
-        },
-        eligibleMedianPulseIds,
-      };
-    });
-    const directGittPlotRows = buildDirectGittPlotRowsV1(plotBundles, {
-      xAxisMode: gittXAxisMode,
-      yMetricMode: gittYMetricMode,
-      includeTwoPhasePoints: !hideTwoPhasePlateaus,
-      includeSphericalFoExceededPoints: !hideSphericalFoExceeded,
-    });
-    const gittTimeVoltage = directGittPlotRows.timeVoltage;
-    const gittPulseResponse = directGittPlotRows.pulseResponse;
-    const gittTauVoltage = directGittPlotRows.tauVoltage;
-    const gittMedianDli = directGittPlotRows.medianDli;
-    const gittMedianDliCommon = directGittPlotRows.medianDliCommon;
-    const firstSelectedGittSeq = selectedGittProfiles[0]?.sequenceProfile ?? null;
-    const gittDiffusivitySheetColumns = firstSelectedGittSeq
-      ? [
-          gittXAxisMode === 'specific_capacity'
-            ? 'Specific capacity / mAh·g^-1'
-            : gittXAxisMode === 'soc'
-              ? 'SOC / %'
-              : gittXAxisMode === 'progress'
-                ? 'Half-cycle progress / %'
-                : 'Median voltage / V',
-          gittYMetricMode === 'overpotential'
-            ? 'Polarization overpotential η / mV'
-            : gittYMetricMode === 'apparent_r'
-              ? 'Apparent pulse R / Ω'
-              : `${firstSelectedGittSeq.diffusivitySymbolPlain} / cm²·s^-1`,
-        ]
-      : undefined;
-    const dcrSheetColumns = dcrYAxisMode === 'asr_ohm_cm2'
-      ? ['Time / min', 'ASR / Ω·cm²']
-      : undefined;
-    const cfxProfile = exportedAnalyzedEntries
-      .filter((entry) => entry.analysis?.cfxLiterature1200s !== null && entry.analysis?.cfxLiterature1200s !== undefined)
-      .flatMap((entry) => (releaseByEntry.get(entry.loaded.id)?.cfxProfileRows ?? []).map((row) => ({
-        fileName: entry.loaded.fileName,
-        ...row,
-      })));
-    const manifest = exportedAnalyzedEntries.flatMap((entry) => (releaseByEntry.get(entry.loaded.id)?.manifestRows ?? []).map((row) => ({
-      fileName: entry.loaded.fileName,
-      key: row.key,
-      value: row.value,
-    })));
-    return {
-      projectOverview,
-      dcrResults,
-      dcrTimeVoltage: dcrPlotRows.timeVoltage,
-      dcrTimeDcr: dcrPlotRows.timeDcr,
-      gittSummary: [...gittSummaryByFile, ...gittSummary],
-      gittTimeVoltage,
-      gittPulseResponse,
-      gittTauVoltage,
-      gittMedianDli,
-      gittMedianDliCommon,
-      cfxProfile,
-      manifest,
-      gittDiffusivitySheetColumns,
-      dcrSheetColumns,
-    };
-  };
 
   const exportSelectedXlsx = async () => {
     if (!selectedEntry?.analysis || isBusy || selectedEntry.pending) return;
@@ -4498,143 +3649,23 @@ export function PulseWorkbench({
     try {
       await nextPaint();
       exportStage = 'build_report_data';
-      const release = buildReleaseExportModel({
-        loaded: selectedEntry.loaded,
-        analysis: selectedEntry.analysis,
-        resolvedSettings: selectedEntry.resolvedSettings,
-        recipePlan: selectedEntry.recipePlan,
-        exportedAtIso: new Date().toISOString(),
+      const { sheets, isGittPlotBundle, auditRowCount } = buildSelectedDatasetXlsxSheets({
+        selectedEntry,
+        selectedGittPulseId,
+        gittXAxisMode,
+        gittYMetricMode,
+        hideTwoPhasePlateaus,
+        hideSphericalFoExceeded,
       });
-      const rows = release.auditRows;
-      if (rows.length === 0) throw new Error('no_exportable_results');
-      const selectedSeq = selectedEntry.analysis.gittSequenceProfile ?? null;
-      const selectedCfxLit = selectedEntry.analysis.cfxLiterature1200s ?? null;
-      const selectedPulseOrderById = new Map<string, number>(
-        selectedSeq
-          ? selectedSeq.pulses.map((pulse) => [pulse.pulseId, pulse.sourceOrder])
-          : (selectedCfxLit?.comparativeProfile.pulses ?? []).map(
-              (pulse) => [pulse.sourcePulseId, pulse.sourceOrder],
-            ),
-      );
-      const retainedSelectedRows = selectedCfxLit !== null && (selectedSeq?.isCfxComparative ?? true)
-        ? rowsThroughCfxMedianVoltageFloor(
-            selectedEntry.loaded.canonical.rows,
-            selectedCfxLit.programExecution,
-            selectedCfxLit.comparativeProfile,
-          )
-        : selectedEntry.loaded.canonical.rows;
-      const fullPlotBundle = selectedEntry.classification.analysisKind === 'gitt'
-        ? buildGittPlotExportBundleV1(
-          retainedSelectedRows,
-          selectedEntry.analysis.gittResults,
-          selectedPulseOrderById,
-        )
-        : null;
-      const diagnosticPulseId = selectedSeq
-        ? diagnosticPulseIdForUniversal(selectedSeq, selectedCfxLit, selectedGittPulseId)
-        : diagnosticPulseIdForProfile(selectedCfxLit?.comparativeProfile, selectedGittPulseId);
-      const plotBundle = fullPlotBundle === null
-        ? null
-        : {
-          ...fullPlotBundle,
-          pulseResponseRows: diagnosticPulseId === null
-            ? []
-            : fullPlotBundle.pulseResponseRows.filter((row) => row.pulseId === diagnosticPulseId),
-          tauVoltageRows: diagnosticPulseId === null
-            ? []
-            : fullPlotBundle.tauVoltageRows.filter((row) => row.pulseId === diagnosticPulseId),
-        };
-      const selectedResultById = new Map(selectedEntry.analysis.gittResults.map((r) => [r.pulseId, r]));
-      const selectedEligibleIds = selectedSeq
-        ? new Set(
-          selectedSeq.pulses.flatMap((pulse) => {
-            const res = selectedResultById.get(pulse.pulseId);
-            const baseEligible = gittYMetricMode === 'd_app'
-              ? pulse.displayEligible
-              : pulse.overpotentialEligible;
-            const eligibleByPlateau = hideTwoPhasePlateaus
-              ? baseEligible && !pulse.twoPhasePlateauSuspected
-              : baseEligible;
-            const eligibleBySphericalFo =
-              gittYMetricMode === 'd_app' && hideSphericalFoExceeded
-                ? eligibleByPlateau && pulse.sphericalFoBoundaryExceeded !== true
-                : eligibleByPlateau;
-            if (!eligibleBySphericalFo) return [];
-            if (
-              gittYMetricMode === 'd_app' &&
-              selectedCfxLit !== null &&
-              selectedSeq.isCfxComparative &&
-              res !== undefined &&
-              !isWhVoltageMetricPointEligible(res)
-            ) {
-              return [];
-            }
-            return [pulse.pulseId];
-          }),
-        )
-        : new Set(
-          selectedEntry.analysis.gittResults
-            .filter((result) => isWhVoltageMetricPointEligible(result))
-            .map((result) => result.pulseId),
-        );
-      const selectedGittPlotRows = plotBundle === null
-        ? null
-        : buildDirectGittPlotRowsV1(
-          [{
-            sourceId: selectedEntry.loaded.id,
-            fileName: selectedEntry.loaded.fileName,
-            bundle: plotBundle,
-            eligibleMedianPulseIds: selectedEligibleIds,
-            mobileIon: selectedSeq?.mobileIon,
-            sequenceProfile: selectedSeq,
-          }],
-          {
-            xAxisMode: gittXAxisMode,
-            yMetricMode: gittYMetricMode,
-            includeTwoPhasePoints: !hideTwoPhasePlateaus,
-            includeSphericalFoExceededPoints: !hideSphericalFoExceeded,
-          },
-        );
-      const selectedGittTimeVoltage = selectedGittPlotRows?.timeVoltage ?? [];
-      const selectedGittPulseResponse = selectedGittPlotRows?.pulseResponse ?? [];
-      const selectedGittTauVoltage = selectedGittPlotRows?.tauVoltage ?? [];
-      const selectedGittMedianDli = selectedGittPlotRows?.medianDli ?? [];
-      const selectedGittMedianDliCommon = selectedGittPlotRows?.medianDliCommon ?? [];
-      const selectedXFallback = gittXAxisMode === 'specific_capacity'
-        ? 'Specific capacity / mAh·g^-1'
-        : gittXAxisMode === 'soc'
-          ? 'SOC / %'
-          : gittXAxisMode === 'progress'
-            ? 'Half-cycle progress / %'
-            : 'Median voltage / V';
-      const selectedYFallback = gittYMetricMode === 'overpotential'
-        ? 'Polarization overpotential η / mV'
-        : gittYMetricMode === 'apparent_r'
-          ? 'Apparent pulse R / Ω'
-          : `${selectedSeq?.diffusivitySymbolPlain ?? 'D_Li'} / cm²·s^-1`;
       exportStage = 'build_xlsx';
       const { createXlsxWorkbook } = await import('../app/xlsx');
-      const blob = await createXlsxWorkbook(plotBundle === null
-        ? [
-          { name: 'Calculation results', columns: Object.keys(rows[0]), rows },
-          { name: 'Manifest', columns: ['key', 'value'], rows: release.manifestRows },
-          ...(release.cfxProfileRows.length > 0
-            ? [{ name: 'CFx1200 profile', columns: Object.keys(release.cfxProfileRows[0]), rows: release.cfxProfileRows }]
-            : []),
-        ]
-        : [
-          { name: 'GITT 时间-电压', columns: Object.keys(selectedGittTimeVoltage[0] ?? { 'Time / min': 0, 'Voltage / V': 0 }), rows: selectedGittTimeVoltage },
-          { name: 'GITT 静置-脉冲-静置', columns: Object.keys(selectedGittPulseResponse[0] ?? { 'Time / min': 0, 'Voltage / V': 0 }), rows: selectedGittPulseResponse },
-          { name: 'GITT τ-电压', columns: Object.keys(selectedGittTauVoltage[0] ?? { 'τ¹ᐟ² / s¹ᐟ²': 0, 'Voltage / V': 0 }), rows: selectedGittTauVoltage },
-          { name: 'Full_Eligible_Data', columns: Object.keys(selectedGittMedianDli[0] ?? { [selectedXFallback]: 0, [selectedYFallback]: 0 }), rows: selectedGittMedianDli },
-          { name: 'Common_Voltage_Range', columns: Object.keys(selectedGittMedianDliCommon[0] ?? { [selectedXFallback]: 0, [selectedYFallback]: 0 }), rows: selectedGittMedianDliCommon },
-        ]);
-      exportStage = 'save_file';
+      const blob = await createXlsxWorkbook(sheets);
+            exportStage = 'save_file';
       const saved = await downloadBlob(`${selectedEntry.loaded.fileName}.analysis.xlsx`, blob, canCommit);
       if (saved && canCommit()) {
         notifyUser(
-          plotBundle === null
-            ? `已导出 ${rows.length} 行计算结果和 Manifest。`
+          !isGittPlotBundle
+            ? `已导出 ${auditRowCount} 行计算结果和 Manifest。`
             : '已导出 GITT 作图数据：时间–电压、静置–脉冲–静置、τ¹ᐟ²–电压、完整合格数据和共同区间范围。',
           'ok',
         );
@@ -4785,90 +3816,19 @@ export function PulseWorkbench({
     try {
       await nextPaint();
       if (!canCommit()) return;
-      const dcrSources = analyzedDcrEntries
-        .filter((entry) => resolved.dcrIds.has(entry.loaded.id))
-        .map((entry) => ({
-          sourceId: entry.loaded.id,
-          fileName: entry.loaded.fileName,
-          canonicalRows: entry.loaded.canonical.rows,
-          events: dcrModel.events.filter((event) => event.dataset.datasetId === entry.loaded.id),
-          electrodeAreaCm2: resolveConfirmedDcrAreaCm2(entry.loaded.canonical.sourceFileHash),
-          dcrMetricKey: dcrMetric,
-        }));
-      const gittSources = gittAnalyzedProfiles
-        .filter(({ entry }) => resolved.gittIds.has(entry.loaded.id))
-        .map(({ entry, sequenceProfile, cfxLit }) => {
-        const results = entry.analysis?.gittResults ?? [];
-        const resultById = new Map(results.map((result) => [result.pulseId, result]));
-        const diagnosticPulseId = diagnosticPulseIdForUniversal(
-          sequenceProfile,
-          cfxLit,
-          entry.loaded.id === selectedEntry?.loaded.id ? selectedGittPulseId : null,
-        );
-        const eligibleMedianPulseIds = new Set(
-          sequenceProfile.pulses.flatMap((pulse) => {
-            const res = resultById.get(pulse.pulseId);
-            const baseEligible = gittYMetricMode === 'd_app'
-              ? pulse.displayEligible
-              : pulse.overpotentialEligible;
-            const eligibleByPlateau = hideTwoPhasePlateaus
-              ? baseEligible && !pulse.twoPhasePlateauSuspected
-              : baseEligible;
-            const eligibleBySphericalFo =
-              gittYMetricMode === 'd_app' && hideSphericalFoExceeded
-                ? eligibleByPlateau && pulse.sphericalFoBoundaryExceeded !== true
-                : eligibleByPlateau;
-            if (!eligibleBySphericalFo) return [];
-            if (
-              gittYMetricMode === 'd_app' &&
-              cfxLit !== null &&
-              sequenceProfile.isCfxComparative &&
-              res !== undefined &&
-              !isWhVoltageMetricPointEligible(res)
-            ) {
-              return [];
-            }
-            return [pulse.pulseId];
-          }),
-        );
-        const pulseOrderById = new Map<string, number>(
-          sequenceProfile.pulses.map((pulse) => [pulse.pulseId, pulse.sourceOrder]),
-        );
-        const retainedRows = cfxLit !== null && sequenceProfile.isCfxComparative
-          ? rowsThroughCfxMedianVoltageFloor(
-              entry.loaded.canonical.rows,
-              cfxLit.programExecution,
-              cfxLit.comparativeProfile,
-            )
-          : entry.loaded.canonical.rows;
-        const fullBundle = buildGittPlotExportBundleV1(
-          retainedRows,
-          results,
-          pulseOrderById,
-        );
-        const diagnosticResult = diagnosticPulseId === null
-          ? null
-          : results.find((result) => result.pulseId === diagnosticPulseId) ?? null;
-        const diagnosticBundle = diagnosticResult === null
-          ? null
-          : buildGittPlotExportBundleV1(
-            entry.loaded.canonical.rows,
-            [diagnosticResult],
-            pulseOrderById,
-          );
-        return {
-          sourceId: entry.loaded.id,
-          fileName: entry.loaded.fileName,
-          mobileIon: sequenceProfile.mobileIon,
-          sequenceProfile,
-          bundle: {
-            ...fullBundle,
-            pulseResponseRows: diagnosticBundle?.pulseResponseRows ?? [],
-            tauVoltageRows: diagnosticBundle?.tauVoltageRows ?? [],
-            sqrtFitRows: diagnosticBundle?.sqrtFitRows ?? [],
-          },
-          eligibleMedianPulseIds,
-        };
+      const { dcrSources, gittSources } = buildPulseOriginSources({
+        analyzedDcrEntries,
+        gittAnalyzedProfiles,
+        resolvedDcrIds: resolved.dcrIds,
+        resolvedGittIds: resolved.gittIds,
+        dcrEvents: dcrModel.events,
+        resolveConfirmedDcrAreaCm2,
+        dcrMetric,
+        selectedDatasetId: selectedEntry?.loaded.id ?? null,
+        selectedGittPulseId,
+        gittYMetricMode,
+        hideTwoPhasePlateaus,
+        hideSphericalFoExceeded,
       });
 
       const payload = buildPulseOriginExportPayloadV1({

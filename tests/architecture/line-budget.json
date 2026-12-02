@@ -2,7 +2,10 @@
   "schema": "architecture-line-budget-v1",
   "defaultMaxSrcTsLines": 1200,
   "files": {
-    "src/workspaces/PulseWorkbench.tsx": 6760,
+    "src/workspaces/PulseWorkbench.tsx": 5680,
+    "src/workspaces/pulse/pulseHelpers.ts": 560,
+    "src/workspaces/pulse/pulseExportBuilders.ts": 860,
+    "src/app/normalizeWorker.ts": 95,
     "src/workspaces/EisWorkbench.tsx": 1700,
     "src/workspaces/eis/eisShared.ts": 40,
     "src/workspaces/eis/useMatlabDrtBridge.ts": 190,

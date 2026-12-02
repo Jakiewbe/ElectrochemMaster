@@ -45,6 +45,12 @@ const EIS_WORKSPACE_FILES = [
   'workspaces/eis/EisDrtViews.tsx',
 ] as const;
 
+const PULSE_WORKSPACE_FILES = [
+  'workspaces/PulseWorkbench.tsx',
+  'workspaces/pulse/pulseHelpers.ts',
+  'workspaces/pulse/pulseExportBuilders.ts',
+] as const;
+
 describe('ElectrochemMaster UI workbench regression guards', () => {
   it('defines unified plot surface tokens, Arial plot font, and stable shell columns in index.css', () => {
     const indexCss = readProjectFile('index.css');
@@ -94,7 +100,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
   it('prevents embedded PulseWorkbench topbar overlap and nested main landmark', () => {
     const indexCss = readProjectFile('index.css');
     const productCss = readProjectFile('product-workbench.css');
-    const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
+    const pulseWorkbench = readProjectBundle(PULSE_WORKSPACE_FILES);
 
     const indexEmbeddedBlocks =
       indexCss.match(/\.product-topbar\.product-topbar--embedded\s*\{[^}]*\}/g) ?? [];
@@ -134,7 +140,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
   });
 
   it('removes product-eyebrow tags from PulseWorkbench and GittLiteratureDiagnostics', () => {
-    const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
+    const pulseWorkbench = readProjectBundle(PULSE_WORKSPACE_FILES);
     const gittDiagnostics = readProjectFile('components/workbench/GittLiteratureDiagnostics.tsx');
 
     expect(pulseWorkbench).not.toContain('product-eyebrow');
@@ -399,7 +405,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
 
   it('prevents double drop routing, cross-project races, stem DRT leakage, and undo clobbering', () => {
     const appTsx = readProjectFile('App.tsx');
-    const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
+    const pulseWorkbench = readProjectBundle(PULSE_WORKSPACE_FILES);
     const eisWorkbench = readProjectBundle(EIS_WORKSPACE_FILES);
     const ccWorkbench = readProjectFile('workspaces/CcWorkbench.tsx');
 
@@ -584,7 +590,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
   });
 
   it('wires multi-sample DCR time-voltage comparison controls and syncs dcrTrimInitialRest to XLSX and Origin exports', () => {
-    const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
+    const pulseWorkbench = readProjectBundle(PULSE_WORKSPACE_FILES);
     expect(pulseWorkbench).toContain('DCR 时间–电压曲线对比');
     expect(pulseWorkbench).toContain('脉冲区放大');
     expect(pulseWorkbench).toContain('零点：首次放电起算 (已对齐)');
@@ -593,7 +599,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
   });
 
   it('wires GITT/DCR curve visibility toggles, legend hiding, and selective XLSX/Origin exports in PulseWorkbench', () => {
-    const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
+    const pulseWorkbench = readProjectBundle(PULSE_WORKSPACE_FILES);
 
     // SeriesVisibilityBar is wired on DCR page, GITT page, and Report page (DCR & GITT export curves)
     const barMatches = pulseWorkbench.match(/<SeriesVisibilityBar\b/g) ?? [];
@@ -733,7 +739,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
   });
 
   it('wires multi-chemistry material presets, demo loader, bidirectional GITT axes, DCR/HPPC controls, and CrossModal mobile-ion metadata', () => {
-    const pulseWorkbench = readProjectFile('workspaces/PulseWorkbench.tsx');
+    const pulseWorkbench = readProjectBundle(PULSE_WORKSPACE_FILES);
     const crossModal = readProjectFile('workspaces/CrossModalWorkbench.tsx');
     const appOverlays = readProjectFile('shell/AppOverlays.tsx');
 
