@@ -39,3 +39,12 @@
 - **Context**: `src/product-workbench.css` re-aliased 19 `--ecm-*` tokens under `--product-*` names, creating parallel token vocabularies and hiding a dangling reference to undefined `var(--product-text-secondary)`.
 - **Decision**: Replace all `--product-*` references with their canonical `--ecm-*` equivalents (mapping the undefined `--product-text-secondary` on `.product-method-pill` to `var(--ecm-muted)`), delete the alias layer, and enforce via architecture guard that `--product-*` never returns.
 - **Consequences**: One authoritative design-token vocabulary across light/dark themes and plot surfaces with zero visual regressions.
+
+## ADR-007: Tier-1 & Tier-2 Electrochemical Kinetics Expansion Architecture
+- **Status**: Accepted
+- **Context**: Expanding ElectrochemMaster with six electrochemical analysis suites (multi-cycle Cycling/Rate & ICA/DVA, multi-scan CV/b-value/Dunn/Randles–Ševčík, EIS physical derived metrics & conductivity Arrhenius, Bruce–Vincent transference number `t_+`, PITT diffusivity, and porous-electrode TLM / custom equivalent circuits / `L-DRT` with `GCV` & `L-curve` regularization) while tight line budgets (`App.tsx`, `useWorkbenchSession.ts`, `EisWorkbench.tsx`, `EisSingleInspector.tsx`, `eis/bridge.ts`) and strict layer/compatibility invariants are enforced.
+- **Decision**:
+  1. Keep EIS derived metrics, TLM, custom series/parallel circuit AST fitting, and `L-DRT` (`GCV`/`L-curve`) inside `EisWorkbench` (routing variable-temperature conductivity `σ = L/(R_b·A)` into `CrossModalWorkbench`), so imported spectra are shared across fitting, conductivity Arrhenius, and Bruce–Vincent pairing without re-importing.
+  2. Introduce a single cohesive fifth workbench (`kinetics` — 实验分析) hosting four method tabs (`Cycling & ICA/DVA`, `CV & Dunn`, `Transference t_+`, `PITT`) rather than fragmenting the navigation rail or bloating `PulseWorkbench.tsx`.
+  3. Preserve vendor cycle/branch metadata via an adapter sidecar reader without altering `CanonicalRowV1` hash inputs, and store new fifth-workbench state in an optional `.ecproject` chunk entry (`kinetics-state.json`) while keeping `workbench-state.json` at ZIP index 0 for backward compatibility and truncated-archive recovery.
+- **Consequences**: Zero breaking changes to `AGENTS.md` invariants, disjoint per-method module ownership for parallel multi-agent development, and deterministic mathematical Oracle verification per round.
