@@ -34,6 +34,8 @@ export interface UnifiedWorkbenchStateV2 {
   ccParams?: { currentMaInput: string; activeMassMgInput: string };
   voltageOverrides: Record<string, string>;
   tempOverrides: Record<string, string>;
+  eisDerivedByKey?: Record<string, Record<string, unknown>>;
+  conductivityArrhenius?: Record<string, unknown>;
 }
 
 export interface UnpackedUnifiedProject {
@@ -117,6 +119,14 @@ function normalizeWorkbenchState(parsed: Partial<UnifiedWorkbenchStateV2>): Unif
         : {},
     tempOverrides:
       parsed.tempOverrides && typeof parsed.tempOverrides === 'object' ? parsed.tempOverrides : {},
+    eisDerivedByKey:
+      parsed.eisDerivedByKey && typeof parsed.eisDerivedByKey === 'object'
+        ? parsed.eisDerivedByKey
+        : undefined,
+    conductivityArrhenius:
+      parsed.conductivityArrhenius && typeof parsed.conductivityArrhenius === 'object'
+        ? parsed.conductivityArrhenius
+        : undefined,
   };
 }
 

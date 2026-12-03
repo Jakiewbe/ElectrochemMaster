@@ -2,21 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_VERSION } from '../app/buildInfo';
 import type { MainModule, NotifyOptions } from '../app/workbenchTypes';
 import {
-  fitBatchSpectra,
   loadCcFromFiles,
   loadCcFromPaths,
   parseEisBytes,
   parseEisFilePath,
 } from '../eis/bridge';
-import { buildOperandoDemoBundle } from '../eis/metadata';
 import {
   defaultBatchConfig,
   defaultSpectrumSettings,
-  mergeSafeFitResults,
   mergeUniqueSpectra,
   normalizeIndices,
-  serializeSpectrumSettings,
-  spectrumContentSignature,
   spectrumKey,
 } from '../eis/spectrumState';
 import type {
@@ -37,12 +32,18 @@ import { classifyFileHeader, classifyNativePaths } from '../platform/fileClassif
 import { readNativeFileBytes, saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import { isTauriRuntime } from '../platform/tauriRuntime';
 import type { PulseCrossModalPayload } from '../workspaces/CrossModalWorkbench';
+import {
+  DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
+  type ConductivityArrheniusPanelState,
+} from '../workspaces/crossModal/ConductivityArrheniusSection';
+import { DEFAULT_EIS_DERIVED_STATE, type EisDerivedState } from '../workspaces/eis/EisDerivedViews';
 import type {
   PulseFileBatchHandoff,
   PulseProjectBridge,
   PulseProjectHandoff,
 } from '../workspaces/PulseWorkbench';
 import type { ToastNotice } from './AppOverlays';
+import { prepareOperandoDemoSession, runOperandoDemoTauriFit } from './sessionDemoHelper';
 
 interface EcmSessionSnapshotV1 {
   kind: 'electrochemmaster_session_v1';
@@ -101,6 +102,12 @@ export function useWorkbenchSession({
   const [ccActiveMassMgInput, setCcActiveMassMgInput] = useState('');
   const [voltageOverrides, setVoltageOverrides] = useState<Record<string, string>>({});
   const [tempOverrides, setTempOverrides] = useState<Record<string, string>>({});
+  const [eisDerivedStateByKey, setEisDerivedStateByKey] = useState<Record<string, EisDerivedState>>(
+    {},
+  );
+  const [conductivityState, setConductivityState] = useState<ConductivityArrheniusPanelState>(
+    DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
+  );
   const [pulseStats, setPulseStats] = useState({ total: 0, gitt: 0, dcr: 0 });
   const [pulsePayload, setPulsePayload] = useState<PulseCrossModalPayload>({
     gittSeries: [],
@@ -247,6 +254,23 @@ export function useWorkbenchSession({
       setCcActiveMassMgInput(workbench.ccParams?.activeMassMgInput ?? '');
       setVoltageOverrides(workbench.voltageOverrides);
       setTempOverrides(workbench.tempOverrides);
+      const restoredDerived: Record<string, EisDerivedState> = {};
+      if (workbench.eisDerivedByKey) {
+        for (const [k, raw] of Object.entries(workbench.eisDerivedByKey)) {
+          if (raw && typeof raw === 'object') {
+            restoredDerived[k] = { ...DEFAULT_EIS_DERIVED_STATE, ...(raw as Partial<EisDerivedState>) };
+          }
+        }
+      }
+      setEisDerivedStateByKey(restoredDerived);
+      setConductivityState(
+        workbench.conductivityArrhenius
+          ? {
+              ...DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
+              ...(workbench.conductivityArrhenius as Partial<ConductivityArrheniusPanelState>),
+            }
+          : DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
+      );
 
       // Always wipe prior project pulse state and pending handoff queues before queueing B
       pulseBridgeRef.current?.resetProject();
@@ -297,70 +321,37 @@ export function useWorkbenchSession({
   );
 
   const handleLoadDemo = useCallback(async () => {
-    const demo = buildOperandoDemoBundle();
-    const demoSettings: Record<string, EisSpectrumSettings> = {};
-    for (const sp of demo.spectra) {
-      demoSettings[spectrumKey(sp)] = {
-        ...defaultSpectrumSettings(),
-        modelKey: 'zview_double_rq_qrwo',
-      };
-    }
+    const prepared = prepareOperandoDemoSession();
     const opSeq = ++navOpSeqRef.current;
     latestProjectSwitchSeqRef.current = opSeq;
     unifiedRestoreSeqRef.current += 1;
     const demoEpoch = advanceProjectEpoch();
     setEisAutoFitBatch(null);
-    setEisSpectra(demo.spectra);
+    setEisSpectra(prepared.spectra);
     setEisFitsByKey({});
-    setEisSettingsByKey(demoSettings);
+    setEisSettingsByKey(prepared.demoSettings);
     setEisDirtyByKey({});
     setEisLinKkByKey({});
-    setCcCurves(demo.ccCurves);
+    setEisDerivedStateByKey({});
+    setConductivityState(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
+    setCcCurves(prepared.ccCurves);
     setCcCurrentMaInput('');
     setCcActiveMassMgInput('');
     ensureMounted(['eis', 'cc', 'cross']);
     switchModule('eis');
 
     if (isTauriRuntime()) {
-      const submittedSignatures: Record<string, string> = {};
-      const submittedContentSignatures: Record<string, string> = {};
-      for (const sp of demo.spectra) {
-        const k = spectrumKey(sp);
-        submittedSignatures[k] = serializeSpectrumSettings(demoSettings[k]);
-        submittedContentSignatures[k] = spectrumContentSignature(sp);
-      }
       try {
-        const batch = await fitBatchSpectra(demo.spectra, 'zview_double_rq_qrwo');
-        if (
-          projectEpochRef.current !== demoEpoch ||
-          opSeq < latestProjectSwitchSeqRef.current
-        ) {
-          return;
-        }
-        const activeKeys = new Set(eisSpectraRef.current.map(spectrumKey));
-        const currentSpectraByKey = Object.fromEntries(
-          eisSpectraRef.current.map((s) => [spectrumKey(s), s]),
-        );
-        const incoming = batch.items
-          .map((it, idx) => ({
-            key: demo.spectra[idx] ? spectrumKey(demo.spectra[idx]) : '',
-            fit: it.fit,
-            error: it.error,
-            clearDirtyToFalse: false,
-          }))
-          .filter((it) => it.key !== '');
-        const merged = mergeSafeFitResults({
-          activeKeys,
+        const merged = await runOperandoDemoTauriFit({
+          prepared,
+          liveSpectra: eisSpectraRef.current,
           currentFits: eisFitsByKeyRef.current,
           currentDirty: eisDirtyByKeyRef.current,
-          currentErrors: {},
           currentSettingsByKey: eisSettingsByKeyRef.current,
-          submittedSignatures,
-          submittedContentSignatures,
-          currentSpectraByKey,
-          preserveExistingFits: true,
-          incoming,
+          isStillValid: () =>
+            projectEpochRef.current === demoEpoch && opSeq >= latestProjectSwitchSeqRef.current,
         });
+        if (!merged) return;
         setEisFitsByKey(merged.nextFits);
         setEisDirtyByKey(merged.nextDirty);
         notify('已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据并完成全谱拟合', 'ok');
@@ -417,6 +408,11 @@ export function useWorkbenchSession({
           },
           voltageOverrides,
           tempOverrides,
+          eisDerivedByKey:
+            Object.keys(eisDerivedStateByKey).length > 0
+              ? (eisDerivedStateByKey as unknown as Record<string, Record<string, unknown>>)
+              : undefined,
+          conductivityArrhenius: conductivityState as unknown as Record<string, unknown>,
         },
         pulseBlob,
       );
@@ -467,6 +463,8 @@ export function useWorkbenchSession({
     ccActiveMassMgInput,
     voltageOverrides,
     tempOverrides,
+    eisDerivedStateByKey,
+    conductivityState,
     pulseStats.total,
     notify,
     clearToast,
@@ -485,6 +483,8 @@ export function useWorkbenchSession({
       setEisSettingsByKey({});
       setEisDirtyByKey({});
       setEisLinKkByKey({});
+      setEisDerivedStateByKey({});
+      setConductivityState(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
       setCcCurves(parsedJson.ccCurves ?? []);
       setCcCurrentMaInput('');
       setCcActiveMassMgInput('');
@@ -790,6 +790,10 @@ export function useWorkbenchSession({
     setVoltageOverrides,
     tempOverrides,
     setTempOverrides,
+    eisDerivedStateByKey,
+    setEisDerivedStateByKey,
+    conductivityState,
+    setConductivityState,
     pulseStats,
     setPulseStats,
     pulsePayload,

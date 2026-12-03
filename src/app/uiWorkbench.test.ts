@@ -38,11 +38,15 @@ const EIS_WORKSPACE_FILES = [
   'workspaces/EisWorkbench.tsx',
   'workspaces/eis/eisShared.ts',
   'workspaces/eis/useMatlabDrtBridge.ts',
+  'workspaces/eis/useEisExportAndDrtActions.ts',
   'workspaces/eis/EisQueueSidebar.tsx',
   'workspaces/eis/EisSingleCanvas.tsx',
   'workspaces/eis/EisSingleInspector.tsx',
+  'workspaces/eis/EisFitDiagnosticDetails.tsx',
+  'workspaces/eis/EisDerivedViews.tsx',
   'workspaces/eis/EisBatchViews.tsx',
   'workspaces/eis/EisDrtViews.tsx',
+  'workspaces/eis/EisMatlabDrtSection.tsx',
 ] as const;
 
 const PULSE_WORKSPACE_FILES = [
@@ -61,6 +65,8 @@ const CROSS_MODAL_WORKSPACE_FILES = [
   'workspaces/CrossModalWorkbench.tsx',
   'workspaces/crossModal/crossModalExport.ts',
   'workspaces/crossModal/ArrheniusPanel.tsx',
+  'workspaces/crossModal/ConductivityArrheniusSection.tsx',
+  'workspaces/crossModal/CrossModalCoordinateTable.tsx',
   'workspaces/crossModal/SynchronizedKineticsCanvas.tsx',
 ] as const;
 
@@ -167,8 +173,10 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
       'components/eis/ResidualChart.tsx',
       'components/eis/BatchEisTrendChart.tsx',
       'components/eis/NativeDrtChart.tsx',
+      'components/eis/ComplexCapacitanceChart.tsx',
       'components/cc/CcPlot.tsx',
       'workspaces/crossModal/ArrheniusPanel.tsx',
+      'workspaces/crossModal/ConductivityArrheniusSection.tsx',
       'workspaces/crossModal/SynchronizedKineticsCanvas.tsx',
     ];
 

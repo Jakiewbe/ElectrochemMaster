@@ -1,13 +1,15 @@
-//! Built-in Fast Native DRT — Gaussian RBF Tikhonov Regularization (MATLAB DRTtools "simple" parity).
+//! Built-in Fast Native DRT — Gaussian RBF Tikhonov Regularization (MATLAB DRTtools "simple" parity)
+//! with joint series-inductance `L-DRT` (`inductance_mode = 2`) and `GCV` / `L-curve` automatic
+//! regularization parameter selection.
 //!
-//! Direct Rust port of Wan, Saccoccio, Chen, Ciucci (Electrochimica Acta 184, 2015, 483-499)
-//! and `matlab-DRTtools-local`:
+//! Direct Rust port and extension of Wan, Saccoccio, Chen, Ciucci (Electrochimica Acta 184, 2015, 483-499):
 //! - Gaussian Radial Basis Function (RBF) collocation at `tau_m = 1 / f_m` (`coeff = 0.5`, FWHM mode)
 //! - Exact convolution integrals `A_re`, `A_im` with Toeplitz fast path on log-uniform grids
 //! - Closed-form analytical 1st-derivative penalty matrix `M_1`
-//! - Non-negative Quadratic Programming (`min 0.5 x^T H x + c^T x, x >= 0`) via Lawson–Hanson active-set
-//! - Smooth continuous RBF mapping `gamma(ln tau) = sum_k x_k exp(-(eps * (ln tau - ln tau_k))^2)`
-//!   on the extended fine grid `[min(log10(1/f)) - 0.5, max(log10(1/f)) + 0.5]` (10 * N points)
+//! - Non-negative Quadratic Programming (`min 0.5 x^T H x - c^T x, x >= 0`) via Lawson-Hanson active-set
+//! - Joint dimensionless-scaled inductance `L >= 0` (`inductance_mode = 2`, `L-DRT`)
+//! - Generalized Cross-Validation (`GCV`) via active-subspace hat-matrix trace `tr(H_active)`
+//!   and 3-point Menger discrete curvature `L-curve` corner detection
 
 use std::f64::consts::PI;
 use std::path::Path;
@@ -21,6 +23,12 @@ use crate::models::SpectrumData;
 pub const DEFAULT_DRT_LAMBDA: f64 = 1e-3;
 /// Default Gaussian RBF FWHM coefficient matching `MatlabDrtConfig::default()` (`0.5`).
 pub const DEFAULT_RBF_FWHM_COEFF: f64 = 0.5;
+/// Number of log-uniform candidate `lambda` grid points (`10^-6 .. 10^0`) for `GCV` / `L-curve`.
+const LAMBDA_GRID_LEN: usize = 25;
+
+fn default_inductance_mode() -> u32 {
+    1
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeDrtPeak {
@@ -32,14 +40,31 @@ pub struct NativeDrtPeak {
     pub cpe_n_est: f64,
 }
 
+/// Diagnostic metrics for a single candidate `lambda` during `GCV` or `L-curve` auto-selection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrtLambdaCandidate {
+    pub lambda: f64,
+    pub residual_norm: f64,
+    pub roughness_norm: f64,
+    pub gcv_score: f64,
+    pub effective_dof: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeDrtResult {
     pub file_label: String,
     pub lambda_used: f64,
-    pub lambda_source: String, // "drttools_default" | "manual" | "l_curve"
+    pub lambda_source: String, // "drttools_default" | "manual" | "gcv" | "l_curve"
     pub rs_ohm: f64,
     #[serde(default)]
     pub l_henry: f64,
+    /// `1` = without inductance, `2` = joint series inductance `L-DRT`, `3` = discard `Z'' > 0`.
+    #[serde(default = "default_inductance_mode")]
+    pub inductance_mode: u32,
+    #[serde(default)]
+    pub lambda_scan: Vec<DrtLambdaCandidate>,
+    #[serde(default)]
+    pub selection_warning: Option<String>,
     pub tau_s: Vec<f64>,
     pub log10_tau: Vec<f64>,
     pub gamma_ohm: Vec<f64>,
@@ -49,28 +74,129 @@ pub struct NativeDrtResult {
     pub peaks: Vec<NativeDrtPeak>,
 }
 
-/// Compute Gaussian-RBF DRT matching MATLAB DRTtools "simple" (1st-order derivative,
-/// Combined Re-Im Data, FWHM coeff = 0.5, inductance_mode = 1).
-///
-/// - When `lambda_reg` is `Some(lam)` (> 0), uses `lam` (`"manual"`).
-/// - When `lambda_reg` is `None`, uses MATLAB DRTtools default `1e-3` (`"drttools_default"`).
+/// Configuration options for native DRT / L-DRT inversion and regularization selection.
+#[derive(Debug, Clone)]
+pub struct NativeDrtOptions {
+    pub lambda_reg: Option<f64>,
+    /// `"default"` | `"manual"` | `"gcv"` | `"l_curve"` (`None` follows legacy `lambda_reg` behavior).
+    pub lambda_mode: Option<String>,
+    pub points_per_decade: usize,
+    pub high_precision: bool,
+    pub fwhm_coeff: f64,
+    /// `1` = without L, `2` = joint fit L (`L-DRT`), `3` = discard `Z'' > 0`.
+    pub inductance_mode: u32,
+}
+
+impl Default for NativeDrtOptions {
+    fn default() -> Self {
+        Self {
+            lambda_reg: None,
+            lambda_mode: None,
+            points_per_decade: 15,
+            high_precision: false,
+            fwhm_coeff: DEFAULT_RBF_FWHM_COEFF,
+            inductance_mode: 1,
+        }
+    }
+}
+
+/// Compute Gaussian-RBF DRT matching legacy signature (`inductance_mode = 1`).
 pub fn compute_native_drt(
     spectrum: &SpectrumData,
     lambda_reg: Option<f64>,
-    _tau_points_per_decade: usize,
-    _high_precision: bool,
+    tau_points_per_decade: usize,
+    high_precision: bool,
 ) -> Result<NativeDrtResult, String> {
-    compute_native_drt_with_options(spectrum, lambda_reg, DEFAULT_RBF_FWHM_COEFF, 1)
+    compute_native_drt_configured(
+        spectrum,
+        &NativeDrtOptions {
+            lambda_reg,
+            lambda_mode: None,
+            points_per_decade: tau_points_per_decade,
+            high_precision,
+            fwhm_coeff: DEFAULT_RBF_FWHM_COEFF,
+            inductance_mode: 1,
+        },
+    )
 }
 
-/// Full configurable Gaussian-RBF DRT solver (inductance_mode: 1 = without L, 2 = with L, 3 = discard Z''>0).
+/// Compute Gaussian-RBF DRT with explicit `fwhm_coeff` and `inductance_mode`.
 pub fn compute_native_drt_with_options(
     spectrum: &SpectrumData,
     lambda_reg: Option<f64>,
     fwhm_coeff: f64,
     inductance_mode: u32,
 ) -> Result<NativeDrtResult, String> {
-    // 1. Filter valid points and sort by descending frequency (matching eismaster_batch_drt.m normalize_input_data)
+    compute_native_drt_configured(
+        spectrum,
+        &NativeDrtOptions {
+            lambda_reg,
+            lambda_mode: None,
+            points_per_decade: 25,
+            high_precision: false,
+            fwhm_coeff,
+            inductance_mode,
+        },
+    )
+}
+
+/// Parallel batch helper for `NativeDrtOptions` across one or more spectra.
+pub fn compute_native_drt_batch(
+    spectra: &[SpectrumData],
+    opts: &NativeDrtOptions,
+) -> Result<Vec<NativeDrtResult>, String> {
+    if spectra.is_empty() {
+        return Err("请先导入并选择至少一张阻抗谱图。".to_string());
+    }
+    if spectra.len() == 1 {
+        return Ok(vec![compute_native_drt_configured(&spectra[0], opts)?]);
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(spectra.len());
+    let chunk_size = spectra.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = spectra
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || -> Result<Vec<NativeDrtResult>, String> {
+                    let mut part = Vec::with_capacity(chunk.len());
+                    for sp in chunk {
+                        part.push(compute_native_drt_configured(sp, opts)?);
+                    }
+                    Ok(part)
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(spectra.len());
+        for handle in handles {
+            let part = handle
+                .join()
+                .map_err(|_| "原生 DRT 并行线程执行异常".to_string())??;
+            out.extend(part);
+        }
+        Ok(out)
+    })
+}
+
+/// Full configurable Gaussian-RBF DRT / L-DRT solver with optional `GCV` and `L-curve` selection.
+pub fn compute_native_drt_configured(
+    spectrum: &SpectrumData,
+    opts: &NativeDrtOptions,
+) -> Result<NativeDrtResult, String> {
+    let ind_mode = match opts.inductance_mode {
+        0 | 1 => 1,
+        2 => 2,
+        3 => 3,
+        other => {
+            return Err(format!(
+                "不支持的电感处理模式: {other}（支持：1=无电感, 2=L-DRT联合拟合电感, 3=剔除Z''>0）"
+            ));
+        }
+    };
+
+    // 1. Filter valid points and sort by descending frequency
     let mut pts: Vec<(f64, f64, f64)> = Vec::with_capacity(spectrum.n_points());
     for i in 0..spectrum.n_points() {
         let f = spectrum.freq_hz[i];
@@ -79,16 +205,14 @@ pub fn compute_native_drt_with_options(
         if !f.is_finite() || !r.is_finite() || !im.is_finite() || f <= 0.0 {
             continue;
         }
-        if inductance_mode == 3 && im > 0.0 {
+        if ind_mode == 3 && im > 0.0 {
             continue;
         }
         pts.push((f, r, im));
     }
 
-    // Sort descending in frequency (ascending in tau = 1/f)
     pts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Deduplicate strictly identical frequencies to prevent zero log-spacing
     let mut freq: Vec<f64> = Vec::with_capacity(pts.len());
     let mut zr: Vec<f64> = Vec::with_capacity(pts.len());
     let mut zi: Vec<f64> = Vec::with_capacity(pts.len());
@@ -108,9 +232,9 @@ pub fn compute_native_drt_with_options(
         return Err("有效阻抗频点不足（少于 6 个），无法计算原生 DRT。".to_string());
     }
 
-    // 2. Compute Gaussian RBF shape parameter epsilon (compute_epsilon.m)
-    let coeff = if fwhm_coeff.is_finite() && fwhm_coeff > 0.0 {
-        fwhm_coeff
+    // 2. Compute Gaussian RBF shape parameter epsilon
+    let coeff = if opts.fwhm_coeff.is_finite() && opts.fwhm_coeff > 0.0 {
+        opts.fwhm_coeff
     } else {
         DEFAULT_RBF_FWHM_COEFF
     };
@@ -118,47 +242,35 @@ pub fn compute_native_drt_with_options(
     let diffs: Vec<f64> = ln_tau_coll.windows(2).map(|w| w[1] - w[0]).collect();
     let mean_diff = diffs.iter().sum::<f64>() / (diffs.len() as f64);
     let var_diff = if diffs.len() > 1 {
-        diffs
-            .iter()
-            .map(|&d| (d - mean_diff).powi(2))
-            .sum::<f64>()
-            / ((diffs.len() - 1) as f64)
+        diffs.iter().map(|&d| (d - mean_diff).powi(2)).sum::<f64>() / ((diffs.len() - 1) as f64)
     } else {
         0.0
     };
-    let std_diff = var_diff.sqrt();
-    let toeplitz_trick = mean_diff > 0.0 && (std_diff / mean_diff) < 0.01;
-
-    // Gaussian FWHM_coeff = 2 * sqrt(ln(2))
+    let toeplitz_trick = mean_diff > 0.0 && (var_diff.sqrt() / mean_diff) < 0.01;
     let gaussian_fwhm = 2.0 * (2.0_f64.ln()).sqrt();
     let epsilon = coeff * gaussian_fwhm / mean_diff.abs().max(1e-12);
 
     // 3. Assemble A_re, A_im (N x N RBF blocks) and analytical 1st-order M_1 (N x N)
     let (a_re_rbf, a_im_rbf, m1_rbf) = assemble_gaussian_rbf_matrices(&freq, epsilon, toeplitz_trick);
 
-    // 4. Build combined QP: active variables are [R_inf, x_0..x_{N-1}] (mode 1/3) or [L, R_inf, x_0..x_{N-1}] (mode 2)
-    let use_inductance = inductance_mode == 2;
+    // 4. Build unpenalized normal matrix G = A^T A and g_rhs = A^T b once.
+    // In L-DRT (ind_mode == 2), column 0 is scaled by `omega_scale = 2*pi*f_max` so `x_0 = omega_scale * L`
+    // has O(1) Ohm units matching `R_inf` and `x_rbf`, eliminating O(omega^2) ~ 1e12 ill-conditioning.
+    let use_inductance = ind_mode == 2;
     let extra_cols = if use_inductance { 2 } else { 1 };
     let cols = n + extra_cols;
+    let omega_scale = (2.0 * PI * freq[0]).max(1.0);
 
-    let (lambda_used, lambda_source) = match lambda_reg {
-        Some(lam) if lam.is_finite() && lam > 0.0 => (lam, "manual".to_string()),
-        _ => (DEFAULT_DRT_LAMBDA, "drttools_default".to_string()),
-    };
-
-    // H = 2 * (A_re^T A_re + A_im^T A_im + lambda * M)
-    // c = 2 * (A_re^T b_re + A_im^T b_im)   (Lawson-Hanson minimizes 0.5 x^T H x - c^T x)
-    let mut h = vec![0.0f64; cols * cols];
-    let mut c = vec![0.0f64; cols];
-
-    // Row-wise accumulation of A_re^T A_re + A_im^T A_im and A_re^T b_re + A_im^T b_im
+    let mut g_mat = vec![0.0f64; cols * cols];
+    let mut c_qp = vec![0.0f64; cols];
     let mut row_re = vec![0.0f64; cols];
     let mut row_im = vec![0.0f64; cols];
+
     for r in 0..n {
         if use_inductance {
             row_re[0] = 0.0;
             row_re[1] = 1.0;
-            row_im[0] = 2.0 * PI * freq[r];
+            row_im[0] = (2.0 * PI * freq[r]) / omega_scale;
             row_im[1] = 0.0;
         } else {
             row_re[0] = 1.0;
@@ -174,39 +286,160 @@ pub fn compute_native_drt_with_options(
         for i in 0..cols {
             let rri = row_re[i];
             let rii = row_im[i];
-            c[i] += 2.0 * (rri * br + rii * bi);
-            let h_off = i * cols;
+            c_qp[i] += 2.0 * (rri * br + rii * bi);
+            let g_off = i * cols;
             for j in i..cols {
-                h[h_off + j] += 2.0 * (rri * row_re[j] + rii * row_im[j]);
+                g_mat[g_off + j] += rri * row_re[j] + rii * row_im[j];
             }
         }
     }
-
-    // Add 2 * lambda * M_1 to RBF block
-    for i in 0..n {
-        let hi_off = (extra_cols + i) * cols;
-        let mi_off = i * n;
-        for j in i..n {
-            h[hi_off + (extra_cols + j)] += 2.0 * lambda_used * m1_rbf[mi_off + j];
-        }
-    }
-
-    // Symmetrize H and add tiny diagonal jitter for numerical stability
     for i in 0..cols {
-        h[i * cols + i] += 1e-13;
         for j in 0..i {
-            h[i * cols + j] = h[j * cols + i];
+            g_mat[i * cols + j] = g_mat[j * cols + i];
         }
     }
 
-    let sol = nnls_lawson_hanson(&h, &c, cols);
+    let solve_for_lambda = |lam: f64| -> Vec<f64> {
+        let mut h = vec![0.0f64; cols * cols];
+        for idx in 0..cols * cols {
+            h[idx] = 2.0 * g_mat[idx];
+        }
+        for i in 0..n {
+            let hi_off = (extra_cols + i) * cols;
+            let mi_off = i * n;
+            for j in 0..n {
+                h[hi_off + extra_cols + j] += 2.0 * lam * m1_rbf[mi_off + j];
+            }
+        }
+        for i in 0..cols {
+            h[i * cols + i] += 1e-13;
+        }
+        nnls_lawson_hanson(&h, &c_qp, cols)
+    };
+
+    let mode_norm = opts
+        .lambda_mode
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let (lambda_used, lambda_source, sol, lambda_scan, selection_warning) = match mode_norm.as_deref() {
+        None => {
+            let (lam, src) = match opts.lambda_reg {
+                Some(v) if v.is_finite() && v > 0.0 => (v, "manual".to_string()),
+                _ => (DEFAULT_DRT_LAMBDA, "drttools_default".to_string()),
+            };
+            (lam, src, solve_for_lambda(lam), Vec::new(), None)
+        }
+        Some("default") | Some("drttools_default") => (
+            DEFAULT_DRT_LAMBDA,
+            "drttools_default".to_string(),
+            solve_for_lambda(DEFAULT_DRT_LAMBDA),
+            Vec::new(),
+            None,
+        ),
+        Some("manual") => {
+            let (lam, src) = match opts.lambda_reg {
+                Some(v) if v.is_finite() && v > 0.0 => (v, "manual".to_string()),
+                _ => (DEFAULT_DRT_LAMBDA, "drttools_default".to_string()),
+            };
+            (lam, src, solve_for_lambda(lam), Vec::new(), None)
+        }
+        Some(auto_key @ ("gcv" | "l_curve" | "l-curve" | "lcurve")) => {
+            let is_gcv = auto_key == "gcv";
+            let m_obs = (2 * n) as f64;
+            let mut scan = Vec::with_capacity(LAMBDA_GRID_LEN);
+            let mut sols = Vec::with_capacity(LAMBDA_GRID_LEN);
+
+            for k in 0..LAMBDA_GRID_LEN {
+                let log10_lam = -6.0 + 6.0 * (k as f64) / ((LAMBDA_GRID_LEN - 1) as f64);
+                let lam = 10f64.powf(log10_lam);
+                let cand_sol = solve_for_lambda(lam);
+
+                // Collocation residual norm ||r(lam)||_2
+                let (l_sc, rs_c, x_c) = if use_inductance {
+                    (cand_sol[0], cand_sol[1], &cand_sol[2..])
+                } else {
+                    (0.0, cand_sol[0], &cand_sol[1..])
+                };
+                let mut rss = 0.0f64;
+                for r in 0..n {
+                    let mut re = rs_c;
+                    let mut im = if use_inductance {
+                        ((2.0 * PI * freq[r]) / omega_scale) * l_sc
+                    } else {
+                        0.0
+                    };
+                    let base = r * n;
+                    for m in 0..n {
+                        re += a_re_rbf[base + m] * x_c[m];
+                        im += a_im_rbf[base + m] * x_c[m];
+                    }
+                    let dr = re - zr[r];
+                    let di = im - zi[r];
+                    rss += dr * dr + di * di;
+                }
+
+                // Exact continuous 1st-derivative roughness norm ||L_reg * gamma||_2 = sqrt(x^T M_1 x)
+                let mut q_reg = 0.0f64;
+                for i in 0..n {
+                    let xi = x_c[i];
+                    if xi != 0.0 {
+                        let mi_off = i * n;
+                        for j in 0..n {
+                            q_reg += xi * m1_rbf[mi_off + j] * x_c[j];
+                        }
+                    }
+                }
+                let roughness_norm = q_reg.max(0.0).sqrt();
+
+                // Active-subspace hat-matrix trace tr(H_active) = tr((G_act + lam * M_act)^(-1) G_act)
+                let eff_dof = compute_active_effective_dof(
+                    &cand_sol,
+                    &g_mat,
+                    &m1_rbf,
+                    cols,
+                    extra_cols,
+                    lam,
+                    m_obs,
+                );
+                let denom = (m_obs - eff_dof).max(1e-6);
+                let gcv_score = (m_obs * rss) / (denom * denom);
+
+                scan.push(DrtLambdaCandidate {
+                    lambda: lam,
+                    residual_norm: rss.sqrt(),
+                    roughness_norm,
+                    gcv_score,
+                    effective_dof: eff_dof,
+                });
+                sols.push(cand_sol);
+            }
+
+            let (chosen_idx, warning) = if is_gcv {
+                select_gcv_candidate(&scan, m_obs)
+            } else {
+                select_l_curve_candidate(&scan, m_obs)
+            };
+            let src = if is_gcv { "gcv" } else { "l_curve" }.to_string();
+            let chosen_lam = scan[chosen_idx].lambda;
+            let chosen_sol = sols.swap_remove(chosen_idx);
+            (chosen_lam, src, chosen_sol, scan, warning)
+        }
+        Some(other) => {
+            return Err(format!(
+                "不支持的正则化选参模式: '{other}'（支持：default, manual, gcv, l_curve）"
+            ));
+        }
+    };
+
     let (l_henry, rs_ohm, x_rbf) = if use_inductance {
-        (sol[0], sol[1], &sol[2..])
+        (sol[0] / omega_scale, sol[1], &sol[2..])
     } else {
         (0.0, sol[0], &sol[1..])
     };
 
-    // 5. Evaluate smooth continuous gamma(ln tau) on extended fine grid (10 * N points, DRTtools.m lines 277-280)
+    // 5. Evaluate smooth continuous gamma(ln tau) on extended fine grid driven by points_per_decade
     let log10_tau_min = freq
         .iter()
         .map(|&f| (1.0 / f).log10())
@@ -217,7 +450,14 @@ pub fn compute_native_drt_with_options(
         .map(|&f| (1.0 / f).log10())
         .fold(f64::NEG_INFINITY, f64::max)
         + 0.5;
-    let n_fine = (10 * n).clamp(120, 1200);
+    let decades = (log10_tau_max - log10_tau_min).max(1.0);
+    let base_ppd = opts.points_per_decade.clamp(10, 80);
+    let eff_ppd = if opts.high_precision {
+        (base_ppd * 2).min(160)
+    } else {
+        base_ppd
+    };
+    let n_fine = ((decades * (eff_ppd as f64)).round() as usize + 1).clamp(80, 2400);
 
     let mut log10_tau = Vec::with_capacity(n_fine);
     let mut tau_s = Vec::with_capacity(n_fine);
@@ -242,7 +482,7 @@ pub fn compute_native_drt_with_options(
         gamma_ohm.push(g_val.max(0.0));
     }
 
-    // 6. Predict impedance across all original spectrum frequencies using the fitted RBF weights
+    // 6. Predict impedance across all original spectrum frequencies
     let mut pred_real_ohm = Vec::with_capacity(spectrum.n_points());
     let mut pred_imag_ohm = Vec::with_capacity(spectrum.n_points());
     for &f in &spectrum.freq_hz {
@@ -270,7 +510,7 @@ pub fn compute_native_drt_with_options(
         pred_imag_ohm.push(im);
     }
 
-    // 7. Compute RMS relative residual (%) on the valid collocation points using A_re * x and A_im * x
+    // 7. Compute RMS relative residual (%) on valid collocation points
     let mut sq_sum = 0.0;
     for r in 0..n {
         let mut re = rs_ohm;
@@ -307,6 +547,9 @@ pub fn compute_native_drt_with_options(
         lambda_source,
         rs_ohm,
         l_henry,
+        inductance_mode: ind_mode,
+        lambda_scan,
+        selection_warning,
         tau_s,
         log10_tau,
         gamma_ohm,
@@ -317,14 +560,188 @@ pub fn compute_native_drt_with_options(
     })
 }
 
-/// Evaluate both `g_i(alpha, eps)` (real kernel) and `g_ii(alpha, eps)` (positive imaginary kernel)
-/// in a single pass over the super-exponentially decaying Gaussian quadrature grid.
-///
-/// With `u = eps * x`, `x = u / eps`, `dx = du / eps`, and `t = ln(alpha) + x`:
-/// - `1 / (1 + alpha^2 exp(2x)) = 1 / (1 + exp(2t))`
-/// - `alpha / (exp(-x) + alpha^2 exp(x)) = 0.5 / cosh(t)`
-/// Uniform trapezoidal rule on `u in [-6.5, 6.5]` with `h = 0.1` (`131` nodes) achieves `< 1e-12`
-/// accuracy for all `alpha > 0` by Euler-Maclaurin convergence on smooth Gaussian-windowed integrands.
+/// Compute `tr(H_active) = tr((G_act + lambda * M_act)^(-1) G_act)` over active NNLS coordinates.
+fn compute_active_effective_dof(
+    sol: &[f64],
+    g_mat: &[f64],
+    m1_rbf: &[f64],
+    cols: usize,
+    extra_cols: usize,
+    lambda: f64,
+    m_obs: f64,
+) -> f64 {
+    let n_rbf = cols - extra_cols;
+    let act: Vec<usize> = (0..cols).filter(|&j| sol[j] > 1e-12).collect();
+    let k = act.len();
+    if k == 0 {
+        return 0.0;
+    }
+
+    let mut p_act = vec![0.0f64; k * k];
+    for (ri, &orig_r) in act.iter().enumerate() {
+        for (ci, &orig_c) in act.iter().enumerate() {
+            let mut val = g_mat[orig_r * cols + orig_c];
+            if orig_r >= extra_cols && orig_c >= extra_cols {
+                val += lambda * m1_rbf[(orig_r - extra_cols) * n_rbf + (orig_c - extra_cols)];
+            }
+            if ri == ci {
+                val += 1e-13;
+            }
+            p_act[ri * k + ci] = val;
+        }
+    }
+
+    let mut chol = p_act.clone();
+    let has_chol = cholesky_factor_in_place(&mut chol, k);
+    let mut trace = 0.0f64;
+    let mut rhs = vec![0.0f64; k];
+    let mut work = vec![0.0f64; k * k];
+
+    for ci in 0..k {
+        let orig_c = act[ci];
+        for ri in 0..k {
+            rhs[ri] = g_mat[act[ri] * cols + orig_c];
+        }
+        if has_chol {
+            cholesky_solve_with_factor(&chol, &mut rhs, k);
+        } else {
+            work.copy_from_slice(&p_act);
+            solve_flat_ge_in_place(&mut work, &mut rhs, k);
+        }
+        if rhs[ci].is_finite() {
+            trace += rhs[ci];
+        }
+    }
+
+    trace.clamp(0.0, m_obs)
+}
+
+fn select_gcv_candidate(scan: &[DrtLambdaCandidate], m_obs: f64) -> (usize, Option<String>) {
+    let k_len = scan.len();
+    let mut global_min = 0usize;
+    for i in 1..k_len {
+        if scan[i].gcv_score < scan[global_min].gcv_score {
+            global_min = i;
+        }
+    }
+
+    // Collect interior local minima (1 .. k_len - 1)
+    let mut interior_min: Option<usize> = None;
+    for i in 1..(k_len - 1) {
+        let left = scan[i - 1].gcv_score;
+        let cur = scan[i].gcv_score;
+        let right = scan[i + 1].gcv_score;
+        if cur <= left && cur <= right && (cur < left || cur < right) {
+            if interior_min.map_or(true, |best| cur < scan[best].gcv_score) {
+                interior_min = Some(i);
+            }
+        }
+    }
+
+    let mut warnings = Vec::new();
+    let chosen = match interior_min {
+        Some(idx) if global_min != 0 && global_min != k_len - 1 => idx,
+        Some(idx) => {
+            warnings.push(format!(
+                "全局最小 GCV 出现在搜索边界端点 (λ={:.2e})，已选取内点局部极小值 (λ={:.2e})，建议人工校核。",
+                scan[global_min].lambda, scan[idx].lambda
+            ));
+            idx
+        }
+        None => {
+            warnings.push(format!(
+                "GCV 曲线在搜索区间内单调，最优 λ 落在搜索边界端点 (λ={:.2e})，建议检查噪声水平或手动调整 λ。",
+                scan[global_min].lambda
+            ));
+            global_min
+        }
+    };
+
+    if (chosen == 0 || chosen == k_len - 1) && warnings.is_empty() {
+        warnings.push(format!(
+            "最优正则化参数落在搜索网格边界端点 (λ={:.2e})，建议人工校核。",
+            scan[chosen].lambda
+        ));
+    }
+    if scan[chosen].effective_dof >= 0.75 * m_obs {
+        warnings.push(format!(
+            "有效自由度接近饱和 (dof={:.1}/{:.0})，可能存在欠正则化振荡风险。",
+            scan[chosen].effective_dof, m_obs
+        ));
+    }
+    let min_g = scan[global_min].gcv_score;
+    let max_g = scan.iter().fold(0.0f64, |m, c| m.max(c.gcv_score));
+    if max_g > 0.0 && (max_g - min_g) / max_g < 0.05 {
+        warnings.push("GCV 评分曲线较为平坦，不同 λ 下泛化误差差异极小。".to_string());
+    }
+
+    let warn_opt = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join(" "))
+    };
+    (chosen, warn_opt)
+}
+
+fn select_l_curve_candidate(scan: &[DrtLambdaCandidate], m_obs: f64) -> (usize, Option<String>) {
+    let k_len = scan.len();
+    let xs: Vec<f64> = scan.iter().map(|c| c.residual_norm.max(1e-30).ln()).collect();
+    let ys: Vec<f64> = scan.iter().map(|c| c.roughness_norm.max(1e-30).ln()).collect();
+
+    let mut best_idx = k_len / 2;
+    let mut best_kappa = f64::NEG_INFINITY;
+
+    for k in 1..(k_len - 1) {
+        if scan[k].roughness_norm <= 1e-12 {
+            continue;
+        }
+        let dx1 = xs[k] - xs[k - 1];
+        let dy1 = ys[k] - ys[k - 1];
+        let dx2 = xs[k + 1] - xs[k];
+        let dy2 = ys[k + 1] - ys[k];
+        let dx3 = xs[k + 1] - xs[k - 1];
+        let dy3 = ys[k + 1] - ys[k - 1];
+        let d1 = dx1.hypot(dy1);
+        let d2 = dx2.hypot(dy2);
+        let d3 = dx3.hypot(dy3);
+        if d1 < 1e-6 || d2 < 1e-6 || d3 < 1e-6 {
+            continue;
+        }
+        // Signed 3-point Menger discrete curvature on (ln||r||, ln||L*gamma||)
+        let kappa = 2.0 * (dx1 * dy2 - dy1 * dx2) / (d1 * d2 * d3);
+        if kappa > best_kappa {
+            best_kappa = kappa;
+            best_idx = k;
+        }
+    }
+
+    let mut warnings = Vec::new();
+    if !best_kappa.is_finite() || best_kappa <= 0.05 {
+        warnings.push(format!(
+            "L-curve 拐角曲率平坦 (max κ={:.3})，未检测到显著正曲率拐点，建议结合 GCV 或手动核验。",
+            best_kappa.max(0.0)
+        ));
+    } else if best_idx == 1 || best_idx == k_len - 2 {
+        warnings.push(format!(
+            "L-curve 最大曲率拐点紧邻搜索区间边界 (λ={:.2e})，建议核验边界外候选值。",
+            scan[best_idx].lambda
+        ));
+    }
+    if scan[best_idx].effective_dof >= 0.75 * m_obs {
+        warnings.push(format!(
+            "L-curve 选定参数的有效自由度接近饱和 (dof={:.1}/{:.0})，建议警惕过拟合。",
+            scan[best_idx].effective_dof, m_obs
+        ));
+    }
+
+    let warn_opt = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join(" "))
+    };
+    (best_idx, warn_opt)
+}
+
 #[inline]
 fn gaussian_rbf_integrals(alpha: f64, epsilon: f64) -> (f64, f64) {
     const N_HALF: i32 = 65;
@@ -344,11 +761,7 @@ fn gaussian_rbf_integrals(alpha: f64, epsilon: f64) -> (f64, f64) {
         } else {
             1.0 / (1.0 + (2.0 * t).exp())
         };
-        let k_im = if t.abs() > 35.0 {
-            0.0
-        } else {
-            0.5 / t.cosh()
-        };
+        let k_im = if t.abs() > 35.0 { 0.0 } else { 0.5 / t.cosh() };
         sum_re += k_re * w;
         sum_im += k_im * w;
     }
@@ -357,8 +770,6 @@ fn gaussian_rbf_integrals(alpha: f64, epsilon: f64) -> (f64, f64) {
     (sum_re * scale, sum_im * scale)
 }
 
-/// Closed-form 1st-derivative inner product of Gaussian RBFs (`inner_prod_rbf_1.m`):
-/// `out_IP = -eps * (-1 + a^2) * exp(-a^2 / 2) * sqrt(pi / 2)`, where `a = eps * ln(f_n / f_m)`.
 #[inline]
 fn gaussian_inner_prod_1(freq_n: f64, freq_m: f64, epsilon: f64) -> f64 {
     let a = epsilon * (freq_n / freq_m).ln();
@@ -380,7 +791,6 @@ fn assemble_gaussian_rbf_matrices(
     let mut m1 = vec![0.0f64; n * n];
 
     if toeplitz_trick {
-        // Compute first column (n varies, m=0) and first row (n=0, m varies)
         let mut col_re = vec![0.0f64; n];
         let mut row_re = vec![0.0f64; n];
         let mut col_im = vec![0.0f64; n];
@@ -432,9 +842,7 @@ fn assemble_gaussian_rbf_matrices(
     (a_re, a_im, m1)
 }
 
-/// Exact Lawson–Hanson (1974) Active-Set Non-Negative Least Squares / QP solver
-/// minimizing `0.5 x^T H x - c^T x` subject to `x >= 0`, using Cholesky SPD solves
-/// with Gaussian elimination fallback and anti-cycling guards.
+/// Exact Lawson-Hanson (1974) Active-Set Non-Negative QP solver (`min 0.5 x^T H x - c^T x, x >= 0`).
 fn nnls_lawson_hanson(h: &[f64], c: &[f64], cols: usize) -> Vec<f64> {
     let mut x = vec![0.0f64; cols];
     let mut passive = vec![false; cols];
@@ -566,8 +974,7 @@ fn nnls_lawson_hanson(h: &[f64], c: &[f64], cols: usize) -> Vec<f64> {
     x
 }
 
-/// Solve SPD system `A x = b` in-place via Cholesky `A = L L^T` (`a` is `n * n` row-major).
-fn solve_spd_cholesky_in_place(a: &mut [f64], b: &mut [f64], n: usize) -> bool {
+fn cholesky_factor_in_place(a: &mut [f64], n: usize) -> bool {
     for i in 0..n {
         let i_off = i * n;
         for j in 0..=i {
@@ -586,21 +993,32 @@ fn solve_spd_cholesky_in_place(a: &mut [f64], b: &mut [f64], n: usize) -> bool {
             }
         }
     }
+    true
+}
+
+fn cholesky_solve_with_factor(l_mat: &[f64], b: &mut [f64], n: usize) {
     for i in 0..n {
         let i_off = i * n;
         let mut sum = b[i];
         for k in 0..i {
-            sum -= a[i_off + k] * b[k];
+            sum -= l_mat[i_off + k] * b[k];
         }
-        b[i] = sum / a[i_off + i];
+        b[i] = sum / l_mat[i_off + i];
     }
     for i in (0..n).rev() {
         let mut sum = b[i];
         for k in (i + 1)..n {
-            sum -= a[k * n + i] * b[k];
+            sum -= l_mat[k * n + i] * b[k];
         }
-        b[i] = sum / a[i * n + i];
+        b[i] = sum / l_mat[i * n + i];
     }
+}
+
+fn solve_spd_cholesky_in_place(a: &mut [f64], b: &mut [f64], n: usize) -> bool {
+    if !cholesky_factor_in_place(a, n) {
+        return false;
+    }
+    cholesky_solve_with_factor(a, b, n);
     true
 }
 
@@ -659,8 +1077,6 @@ fn find_drt_peaks(
     if gamma.len() < 5 {
         return Vec::new();
     }
-    // Exclude the last 15% low-frequency boundary from reference scale so a capacitive/Warburg
-    // blocking tail does not swamp genuine high/mid-frequency SEI & Rct relaxation peaks.
     let interior_end = ((gamma.len() as f64 * 0.85) as usize).max(3).min(gamma.len());
     let ref_max = gamma[..interior_end]
         .iter()
@@ -689,8 +1105,7 @@ fn find_drt_peaks(
                 }
                 right_min = right_min.min(gamma[j]);
             }
-            let prom = gamma[i] - left_min.max(right_min);
-            if prom >= min_prom {
+            if gamma[i] - left_min.max(right_min) >= min_prom {
                 peak_indices.push(i);
             }
         }
@@ -712,12 +1127,7 @@ fn find_drt_peaks(
 
     let mut peaks = Vec::new();
     for p_idx in peak_indices {
-        let left_idx = valleys
-            .iter()
-            .copied()
-            .filter(|&v| v < p_idx)
-            .last()
-            .unwrap_or(0);
+        let left_idx = valleys.iter().copied().filter(|&v| v < p_idx).last().unwrap_or(0);
         let right_idx = valleys
             .iter()
             .copied()
@@ -750,12 +1160,28 @@ fn find_drt_peaks(
         let fwhm_decades = (right_x - left_x).max(1e-3);
         let cpe_n_est = solve_cpe_n_from_fwhm(fwhm_decades);
 
-        let tau_val = tau[p_idx];
+        // Sub-grid quadratic vertex refinement on log10_tau
+        let mut refined_lt = log10_tau[p_idx];
+        let mut refined_g = gamma[p_idx];
+        if p_idx > 0 && p_idx + 1 < gamma.len() {
+            let g_l = gamma[p_idx - 1];
+            let g_c = gamma[p_idx];
+            let g_r = gamma[p_idx + 1];
+            let denom = g_l - 2.0 * g_c + g_r;
+            if denom < -1e-15 {
+                let delta = (0.5 * (g_l - g_r) / denom).clamp(-0.5, 0.5);
+                let step = log10_tau[p_idx + 1] - log10_tau[p_idx];
+                refined_lt = log10_tau[p_idx] + delta * step;
+                refined_g = (g_c - 0.25 * (g_l - g_r) * delta).max(g_c);
+            }
+        }
+        let tau_val = 10f64.powf(refined_lt);
+
         peaks.push(NativeDrtPeak {
             tau_s: tau_val,
-            log10_tau: log10_tau[p_idx],
+            log10_tau: refined_lt,
             characteristic_freq_hz: 1.0 / (2.0 * PI * tau_val),
-            gamma_peak_ohm: gamma[p_idx],
+            gamma_peak_ohm: refined_g,
             area_r_ohm: area.max(0.0),
             cpe_n_est,
         });
@@ -811,12 +1237,7 @@ pub fn export_native_drt_workbook(
             .write_string_with_format(0, col, &format!("{}_log10_tau", res.file_label), &header_fmt)
             .map_err(|e| e.to_string())?;
         ws_curves
-            .write_string_with_format(
-                0,
-                col + 1,
-                &format!("{}_tau_s", res.file_label),
-                &header_fmt,
-            )
+            .write_string_with_format(0, col + 1, &format!("{}_tau_s", res.file_label), &header_fmt)
             .map_err(|e| e.to_string())?;
         ws_curves
             .write_string_with_format(
@@ -842,7 +1263,7 @@ pub fn export_native_drt_workbook(
         col += 3;
     }
 
-    // Sheet 2: drt_peaks
+    // Sheet 2: drt_peaks (includes lambda_source, inductance_mode, l_henry, selection_warning)
     let ws_peaks = wb
         .add_worksheet()
         .set_name("drt_peaks")
@@ -850,8 +1271,12 @@ pub fn export_native_drt_workbook(
     let peak_headers = [
         "file_label",
         "lambda_used",
+        "lambda_source",
+        "inductance_mode",
+        "l_henry",
         "rs_ohm",
         "rms_rel_residual_pct",
+        "selection_warning",
         "peak_index",
         "tau_s",
         "log10_tau",
@@ -865,58 +1290,96 @@ pub fn export_native_drt_workbook(
             .write_string_with_format(0, c as u16, *h, &header_fmt)
             .map_err(|e| e.to_string())?;
     }
+    let write_common =
+        |ws: &mut rust_xlsxwriter::Worksheet, row: u32, res: &NativeDrtResult| -> Result<(), String> {
+            ws.write_string(row, 0, &res.file_label).map_err(|e| e.to_string())?;
+            ws.write_number(row, 1, res.lambda_used).map_err(|e| e.to_string())?;
+            ws.write_string(row, 2, &res.lambda_source).map_err(|e| e.to_string())?;
+            ws.write_number(row, 3, res.inductance_mode as f64)
+                .map_err(|e| e.to_string())?;
+            ws.write_number(row, 4, res.l_henry).map_err(|e| e.to_string())?;
+            ws.write_number(row, 5, res.rs_ohm).map_err(|e| e.to_string())?;
+            ws.write_number(row, 6, res.rms_rel_residual_pct)
+                .map_err(|e| e.to_string())?;
+            ws.write_string(row, 7, res.selection_warning.as_deref().unwrap_or(""))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        };
+
     let mut prow: u32 = 1;
     for res in results {
         if res.peaks.is_empty() {
-            ws_peaks
-                .write_string(prow, 0, &res.file_label)
-                .map_err(|e| e.to_string())?;
-            ws_peaks
-                .write_number(prow, 1, res.lambda_used)
-                .map_err(|e| e.to_string())?;
-            ws_peaks
-                .write_number(prow, 2, res.rs_ohm)
-                .map_err(|e| e.to_string())?;
-            ws_peaks
-                .write_number(prow, 3, res.rms_rel_residual_pct)
-                .map_err(|e| e.to_string())?;
+            write_common(ws_peaks, prow, res)?;
             prow += 1;
         } else {
             for (idx, p) in res.peaks.iter().enumerate() {
+                write_common(ws_peaks, prow, res)?;
                 ws_peaks
-                    .write_string(prow, 0, &res.file_label)
+                    .write_number(prow, 8, (idx + 1) as f64)
                     .map_err(|e| e.to_string())?;
                 ws_peaks
-                    .write_number(prow, 1, res.lambda_used)
+                    .write_number(prow, 9, p.tau_s)
                     .map_err(|e| e.to_string())?;
                 ws_peaks
-                    .write_number(prow, 2, res.rs_ohm)
+                    .write_number(prow, 10, p.log10_tau)
                     .map_err(|e| e.to_string())?;
                 ws_peaks
-                    .write_number(prow, 3, res.rms_rel_residual_pct)
+                    .write_number(prow, 11, p.characteristic_freq_hz)
                     .map_err(|e| e.to_string())?;
                 ws_peaks
-                    .write_number(prow, 4, (idx + 1) as f64)
+                    .write_number(prow, 12, p.gamma_peak_ohm)
                     .map_err(|e| e.to_string())?;
                 ws_peaks
-                    .write_number(prow, 5, p.tau_s)
+                    .write_number(prow, 13, p.area_r_ohm)
                     .map_err(|e| e.to_string())?;
                 ws_peaks
-                    .write_number(prow, 6, p.log10_tau)
-                    .map_err(|e| e.to_string())?;
-                ws_peaks
-                    .write_number(prow, 7, p.characteristic_freq_hz)
-                    .map_err(|e| e.to_string())?;
-                ws_peaks
-                    .write_number(prow, 8, p.gamma_peak_ohm)
-                    .map_err(|e| e.to_string())?;
-                ws_peaks
-                    .write_number(prow, 9, p.area_r_ohm)
-                    .map_err(|e| e.to_string())?;
-                ws_peaks
-                    .write_number(prow, 10, p.cpe_n_est)
+                    .write_number(prow, 14, p.cpe_n_est)
                     .map_err(|e| e.to_string())?;
                 prow += 1;
+            }
+        }
+    }
+
+    if results.iter().any(|r| !r.lambda_scan.is_empty()) {
+        let ws_scan = wb
+            .add_worksheet()
+            .set_name("drt_lambda_scan")
+            .map_err(|e| e.to_string())?;
+        let scan_headers = [
+            "file_label",
+            "lambda",
+            "residual_norm",
+            "roughness_norm",
+            "gcv_score",
+            "effective_dof",
+        ];
+        for (c, h) in scan_headers.iter().enumerate() {
+            ws_scan
+                .write_string_with_format(0, c as u16, *h, &header_fmt)
+                .map_err(|e| e.to_string())?;
+        }
+        let mut srow: u32 = 1;
+        for res in results {
+            for cand in &res.lambda_scan {
+                ws_scan
+                    .write_string(srow, 0, &res.file_label)
+                    .map_err(|e| e.to_string())?;
+                ws_scan
+                    .write_number(srow, 1, cand.lambda)
+                    .map_err(|e| e.to_string())?;
+                ws_scan
+                    .write_number(srow, 2, cand.residual_norm)
+                    .map_err(|e| e.to_string())?;
+                ws_scan
+                    .write_number(srow, 3, cand.roughness_norm)
+                    .map_err(|e| e.to_string())?;
+                ws_scan
+                    .write_number(srow, 4, cand.gcv_score)
+                    .map_err(|e| e.to_string())?;
+                ws_scan
+                    .write_number(srow, 5, cand.effective_dof)
+                    .map_err(|e| e.to_string())?;
+                srow += 1;
             }
         }
     }
@@ -933,7 +1396,9 @@ mod tests {
 
     fn make_rc_spectrum(name: &str, rs: f64, arcs: &[(f64, f64)]) -> SpectrumData {
         let n = 60;
-        let freq: Vec<f64> = (0..n).map(|i| 10f64.powf(5.0 - i as f64 * (7.0 / (n - 1) as f64))).collect();
+        let freq: Vec<f64> = (0..n)
+            .map(|i| 10f64.powf(5.0 - i as f64 * (7.0 / (n - 1) as f64)))
+            .collect();
         let mut zr = Vec::with_capacity(n);
         let mut zi = Vec::with_capacity(n);
         for &f in &freq {
@@ -1015,8 +1480,6 @@ mod tests {
         let spec = crate::parse_any_spectrum(eis_file).expect("parse external EIS bin");
         let native = compute_native_drt(&spec, Some(1e-3), 15, true).expect("native drt");
 
-        // Verify smooth non-sparse curve: exact-zero fraction inside the measured frequency window
-        // must be negligible (old discrete NNLS produced 60-85% zeros).
         let n_zero = native.gamma_ohm.iter().filter(|&&g| g == 0.0).count();
         let zero_frac = n_zero as f64 / native.gamma_ohm.len() as f64;
         assert!(
@@ -1027,7 +1490,6 @@ mod tests {
             native.gamma_ohm.len()
         );
 
-        // If MATLAB + local DRTtools exist, verify direct numerical parity against MATLAB DRTtools!
         let Some(matlab_exe) = crate::matlab_drt::discover_matlab_executable() else {
             return;
         };
@@ -1043,7 +1505,7 @@ mod tests {
             matlab_exe: matlab_exe.to_string_lossy().to_string(),
             drttools_dir: drttools_dir.to_string_lossy().to_string(),
             matlab_bridge_dir: bridge_dir.to_string_lossy().to_string(),
-            drt_type: 1, // output tau (= 1/freq_fine) and gamma(tau) directly
+            drt_type: 1,
             ..Default::default()
         };
         let mres = crate::matlab_drt::execute_matlab_drt_pipeline_with_progress(
@@ -1058,7 +1520,6 @@ mod tests {
         assert_eq!(mres.curves.len(), 1);
         let mc = &mres.curves[0];
 
-        // Interpolate MATLAB gamma onto native.log10_tau grid and compute Pearson r
         let mut xs = Vec::new();
         let mut ys = Vec::new();
         for (&lt, &ng) in native.log10_tau.iter().zip(native.gamma_ohm.iter()) {

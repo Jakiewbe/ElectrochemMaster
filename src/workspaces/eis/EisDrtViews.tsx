@@ -10,10 +10,11 @@ import {
 import type {
   FitOutcome,
   MatlabDrtResult,
+  NativeDrtLambdaMode,
   NativeDrtResult,
   SpectrumData,
 } from '../../eis/types';
-import { pickDirectoryPath, pickExecutablePath } from '../../platform/nativeFiles';
+import { EisMatlabDrtSection } from './EisMatlabDrtSection';
 import { fmtEisVal, type DrtEngineMode, type NativeDrtEntry } from './eisShared';
 import type { MatlabDrtBridgeState } from './useMatlabDrtBridge';
 
@@ -30,6 +31,19 @@ export interface EisDrtCanvasProps {
   fitsByKey: Record<string, FitOutcome>;
   currentExcludedSet: ReadonlySet<number>;
   onToggleEqualAspect: () => void;
+}
+
+function formatLambdaSourceLabel(src: string): string {
+  switch (src) {
+    case 'gcv':
+      return 'GCV 自动选参';
+    case 'l_curve':
+      return 'L-curve 拐角';
+    case 'manual':
+      return '手动 λ';
+    default:
+      return '默认 1e-3';
+  }
 }
 
 export function EisDrtCanvas({
@@ -77,43 +91,93 @@ export function EisDrtCanvas({
             }
             subtitle={
               drtMode === 'native'
-                ? 'Lawson–Hanson 非负最小二乘 · 多谱同图高对比展示'
+                ? 'Lawson–Hanson 非负最小二乘 · 支持 L-DRT 电感联合反演与 GCV/L-curve 选参'
                 : '外部 MATLAB DRTtools 反演结果'
             }
           />
           {drtMode === 'native' && (
-            <div className="ecm-chart-card ecm-table-scroll">
-              <div className="ecm-chart-card__head">
-                <strong>识别到的弛豫特征峰汇总</strong>
-                <span>对应高频至低频各电化学极化过程</span>
+            <>
+              <div className="ecm-chart-card ecm-table-scroll">
+                <div className="ecm-chart-card__head">
+                  <strong>反演正则化与高频欧姆/感抗摘要</strong>
+                  <span>逐谱核查实效 λ、串联电阻 R_∞、电感 L 与选参边界诊断</span>
+                </div>
+                <table className="ecm-data-table ecm-data-table--dense">
+                  <thead>
+                    <tr>
+                      <th>样品</th>
+                      <th>选参来源</th>
+                      <th className="is-num">实效 λ</th>
+                      <th className="is-num">R_∞ / Ω</th>
+                      <th className="is-num">串联 L / μH</th>
+                      <th className="is-num">RMS 残差%</th>
+                      <th>选参核查</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {nativeDrtEntries.map((entry) => {
+                      const r = entry.result;
+                      return (
+                        <tr key={entry.identity}>
+                          <td>{r.file_label}</td>
+                          <td>{formatLambdaSourceLabel(r.lambda_source)}</td>
+                          <td className="is-num">{fmtEisVal(r.lambda_used, 3)}</td>
+                          <td className="is-num">{fmtEisVal(r.rs_ohm, 4)}</td>
+                          <td className="is-num">
+                            {r.inductance_mode === 2 && r.l_henry !== undefined
+                              ? fmtEisVal(r.l_henry * 1e6, 4)
+                              : '—'}
+                          </td>
+                          <td className="is-num">{fmtEisVal(r.rms_rel_residual_pct, 3)}%</td>
+                          <td>
+                            {r.selection_warning ? (
+                              <span className="ecm-mini-pill is-warn" title={r.selection_warning}>
+                                {r.selection_warning}
+                              </span>
+                            ) : (
+                              <span className="ecm-mini-pill is-ok">内点稳定</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-              <table className="ecm-data-table ecm-data-table--dense">
-                <thead>
-                  <tr>
-                    <th>样品</th>
-                    <th className="is-num">特征时间 τ / s</th>
-                    <th className="is-num">log₁₀(τ / s)</th>
-                    <th className="is-num">特征频率 f / Hz</th>
-                    <th className="is-num">峰积分极化电阻 R / Ω</th>
-                    <th className="is-num">CPE 估算指数 n_est</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {nativeDrtEntries.flatMap((entry) =>
-                    entry.result.peaks.map((pk, idx) => (
-                      <tr key={`${entry.identity}-${idx}`}>
-                        <td>{entry.result.file_label}</td>
-                        <td className="is-num">{fmtEisVal(pk.tau_s, 4)}</td>
-                        <td className="is-num">{pk.log10_tau.toFixed(2)}</td>
-                        <td className="is-num">{fmtEisVal(pk.characteristic_freq_hz, 4)}</td>
-                        <td className="is-num">{fmtEisVal(pk.area_r_ohm, 4)}</td>
-                        <td className="is-num">{fmtEisVal(pk.cpe_n_est, 3)}</td>
-                      </tr>
-                    )),
-                  )}
-                </tbody>
-              </table>
-            </div>
+
+              <div className="ecm-chart-card ecm-table-scroll">
+                <div className="ecm-chart-card__head">
+                  <strong>识别到的弛豫特征峰汇总</strong>
+                  <span>对应高频至低频各电化学极化过程</span>
+                </div>
+                <table className="ecm-data-table ecm-data-table--dense">
+                  <thead>
+                    <tr>
+                      <th>样品</th>
+                      <th className="is-num">特征时间 τ / s</th>
+                      <th className="is-num">log₁₀(τ / s)</th>
+                      <th className="is-num">特征频率 f / Hz</th>
+                      <th className="is-num">峰积分极化电阻 R / Ω</th>
+                      <th className="is-num">CPE 估算指数 n_est</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {nativeDrtEntries.flatMap((entry) =>
+                      entry.result.peaks.map((pk, idx) => (
+                        <tr key={`${entry.identity}-${idx}`}>
+                          <td>{entry.result.file_label}</td>
+                          <td className="is-num">{fmtEisVal(pk.tau_s, 4)}</td>
+                          <td className="is-num">{pk.log10_tau.toFixed(2)}</td>
+                          <td className="is-num">{fmtEisVal(pk.characteristic_freq_hz, 4)}</td>
+                          <td className="is-num">{fmtEisVal(pk.area_r_ohm, 4)}</td>
+                          <td className="is-num">{fmtEisVal(pk.cpe_n_est, 3)}</td>
+                        </tr>
+                      )),
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </>
       ) : (
@@ -141,17 +205,19 @@ export interface EisDrtInspectorProps {
   spectraCount: number;
   drtMode: DrtEngineMode;
   drtScope: 'selected' | 'all';
-  drtAutoLambda: boolean;
+  drtLambdaMode: NativeDrtLambdaMode;
   drtManualLambda: string;
   drtPpd: number;
+  drtInductanceMode: number;
   nativeDrtResultsCount: number;
   busyText: string | null;
   matlab: MatlabDrtBridgeState;
   onChangeDrtMode: (mode: DrtEngineMode) => void;
   onChangeDrtScope: (scope: 'selected' | 'all') => void;
-  onChangeDrtAutoLambda: (auto: boolean) => void;
+  onChangeDrtLambdaMode: (mode: NativeDrtLambdaMode) => void;
   onChangeDrtManualLambda: (val: string) => void;
   onChangeDrtPpd: (ppd: number) => void;
+  onChangeDrtInductanceMode: (mode: number) => void;
   onRunNativeDrt: () => void;
   onExportNativeDrt: () => void;
 }
@@ -160,17 +226,19 @@ export function EisDrtInspector({
   spectraCount,
   drtMode,
   drtScope,
-  drtAutoLambda,
+  drtLambdaMode,
   drtManualLambda,
   drtPpd,
+  drtInductanceMode,
   nativeDrtResultsCount,
   busyText,
   matlab,
   onChangeDrtMode,
   onChangeDrtScope,
-  onChangeDrtAutoLambda,
+  onChangeDrtLambdaMode,
   onChangeDrtManualLambda,
   onChangeDrtPpd,
+  onChangeDrtInductanceMode,
   onRunNativeDrt,
   onExportNativeDrt,
 }: EisDrtInspectorProps) {
@@ -223,15 +291,32 @@ export function EisDrtInspector({
 
         {drtMode === 'native' ? (
           <>
-            <label className="ecm-check-row">
-              <input
-                type="checkbox"
-                checked={drtAutoLambda}
-                onChange={(e) => onChangeDrtAutoLambda(e.target.checked)}
-              />
-              <span>使用离散 L-curve 最大曲率自动选择正则化参数 λ</span>
+            <label className="ecm-field">
+              <span>高频电感处理 (L-DRT)</span>
+              <select
+                className="ecm-select"
+                value={drtInductanceMode}
+                onChange={(e) => onChangeDrtInductanceMode(Number(e.target.value))}
+              >
+                <option value={1}>标准模式（不含串联电感 L）</option>
+                <option value={2}>L-DRT 联合反演串联电感 (jωL)</option>
+                <option value={3}>直接剔除高频感抗点 (Z″&gt;0)</option>
+              </select>
             </label>
-            <CollapsibleSection open={!drtAutoLambda}>
+            <label className="ecm-field">
+              <span>正则化参数 λ 选择策略</span>
+              <select
+                className="ecm-select"
+                value={drtLambdaMode}
+                onChange={(e) => onChangeDrtLambdaMode(e.target.value as NativeDrtLambdaMode)}
+              >
+                <option value="gcv">GCV 广义交叉验证自动选参</option>
+                <option value="l_curve">L-curve 离散曲率拐角选参</option>
+                <option value="default">DRTtools 标准固定值 (1e-3)</option>
+                <option value="manual">手动指定 λ</option>
+              </select>
+            </label>
+            <CollapsibleSection open={drtLambdaMode === 'manual'}>
               <label className="ecm-field">
                 <span>手动正则化系数 λ</span>
                 <input
@@ -247,7 +332,7 @@ export function EisDrtInspector({
               <input
                 type="range"
                 min={10}
-                max={25}
+                max={50}
                 value={drtPpd}
                 onChange={(e) => onChangeDrtPpd(Number(e.target.value))}
               />
@@ -274,146 +359,7 @@ export function EisDrtInspector({
             </div>
           </>
         ) : (
-          <>
-            <label className="ecm-field">
-              <span>MATLAB 可执行文件 (matlab.exe)</span>
-              <div className="ecm-row-gap">
-                <input
-                  className="ecm-input"
-                  value={matlab.matlabExe}
-                  onChange={(e) => matlab.setMatlabExe(e.target.value)}
-                  placeholder="C:\Program Files\MATLAB\...\bin\matlab.exe"
-                />
-                <button
-                  type="button"
-                  className="ecm-btn"
-                  onClick={async () => {
-                    const p = await pickExecutablePath();
-                    if (p) matlab.setMatlabExe(p);
-                  }}
-                >
-                  浏览
-                </button>
-              </div>
-            </label>
-            <label className="ecm-field">
-              <span>DRTtools 脚本目录</span>
-              <div className="ecm-row-gap">
-                <input
-                  className="ecm-input"
-                  value={matlab.drttoolsDir}
-                  onChange={(e) => matlab.setDrttoolsDir(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="ecm-btn"
-                  onClick={async () => {
-                    const p = await pickDirectoryPath();
-                    if (p) matlab.setDrttoolsDir(p);
-                  }}
-                >
-                  浏览
-                </button>
-              </div>
-            </label>
-            <label className="ecm-field">
-              <span>结果输出目录</span>
-              <div className="ecm-row-gap">
-                <input
-                  className="ecm-input"
-                  value={matlab.matlabOutDir}
-                  onChange={(e) => {
-                    matlab.setMatlabOutDir(e.target.value);
-                    matlab.setMatlabResult(null);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="ecm-btn"
-                  onClick={async () => {
-                    const p = await pickDirectoryPath();
-                    if (p) {
-                      matlab.setMatlabOutDir(p);
-                      matlab.setMatlabResult(null);
-                    }
-                  }}
-                >
-                  浏览
-                </button>
-              </div>
-            </label>
-            <div className="ecm-two-col">
-              <label className="ecm-field">
-                <span>计算方法</span>
-                <select
-                  className="ecm-select"
-                  value={matlab.matlabMethod}
-                  onChange={(e) => matlab.setMatlabMethod(e.target.value)}
-                >
-                  <option value="simple">标准法 (Tikhonov RBF)</option>
-                  <option value="credit">贝叶斯置信区间</option>
-                  <option value="bht">Bayesian Hilbert (BHT)</option>
-                  <option value="peak">峰拟合分析</option>
-                </select>
-              </label>
-              <label className="ecm-field">
-                <span>电感处理</span>
-                <select
-                  className="ecm-select"
-                  value={matlab.matlabInductance}
-                  onChange={(e) => matlab.setMatlabInductance(Number(e.target.value))}
-                >
-                  <option value={1}>保留电感</option>
-                  <option value={2}>忽略电感</option>
-                  <option value={3}>去除高频电感</option>
-                </select>
-              </label>
-            </div>
-            <div className="ecm-two-col">
-              <label className="ecm-field">
-                <span>正则化 λ</span>
-                <input
-                  className="ecm-input"
-                  value={matlab.matlabLambda}
-                  onChange={(e) => matlab.setMatlabLambda(e.target.value)}
-                />
-              </label>
-              <label className="ecm-field">
-                <span>FWHM Coeff</span>
-                <input
-                  className="ecm-input"
-                  value={matlab.matlabCoeff}
-                  onChange={(e) => matlab.setMatlabCoeff(e.target.value)}
-                />
-              </label>
-            </div>
-            <label className="ecm-field">
-              <span>积分分区断点 log₁₀τ (逗号分隔)</span>
-              <input
-                className="ecm-input"
-                value={matlab.matlabBreaks}
-                onChange={(e) => matlab.setMatlabBreaks(e.target.value)}
-              />
-            </label>
-            <div className="ecm-row-gap">
-              <button
-                type="button"
-                className="ecm-btn ecm-btn--primary ecm-btn--grow"
-                disabled={spectraCount === 0 || !!busyText}
-                onClick={matlab.handleRunMatlabDrt}
-              >
-                运行 MATLAB DRT
-              </button>
-              <button
-                type="button"
-                className="ecm-btn"
-                disabled={!matlab.matlabOutDir.trim()}
-                onClick={matlab.handleReexportMatlabWorkbook}
-              >
-                重导三表
-              </button>
-            </div>
-          </>
+          <EisMatlabDrtSection spectraCount={spectraCount} busyText={busyText} matlab={matlab} />
         )}
       </div>
 
@@ -424,7 +370,7 @@ export function EisDrtInspector({
             <span className="ecm-mini-pill is-ok">{nativeDrtResultsCount} 条曲线</span>
           </div>
           <p className="ecm-diag-note">
-            多谱弛豫分布曲线与特征峰积分表已在中央大画布全宽展示，可直接导出 Excel 工作簿，并在「批量与趋势」统一导出 Origin 工程 (.opju)。
+            多谱弛豫分布曲线、串联电感 L 与特征峰积分表已在中央画布展示，可直接导出 Excel 工作簿，并在「批量与趋势」同步纳入汇总与 Origin 工程 (.opju)。
           </p>
         </div>
       )}

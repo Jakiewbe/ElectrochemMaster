@@ -319,6 +319,8 @@ export function EisBatchInspector({
                   统一电感双弧 L-R(QR)(Q(RWo))
                 </option>
                 <option value="zview_blocking_rq_q">统一阻塞/对称电极 R(QR)Q</option>
+                <option value="zview_tlm_blocking">统一多孔阻塞传输线 TLM</option>
+                <option value="zview_tlm_faradaic">统一多孔法拉第传输线 TLM</option>
               </select>
             </label>
             <label className="ecm-check-row">

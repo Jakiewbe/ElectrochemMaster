@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { Download, GitCompareArrows, RotateCcw, Sparkles } from 'lucide-react';
+import { Download, GitCompareArrows, Sparkles } from 'lucide-react';
 import type { NotifyOptions } from '../app/workbenchTypes';
 import { SlidingIndicator, useSlidingIndicator } from '../components/ui/motionPrimitives';
 import { fitArrheniusActivationEnergy, type ArrheniusForm } from '../eis/arrhenius';
@@ -8,6 +8,14 @@ import { extractSpectrumCoords } from '../eis/metadata';
 import type { CCCurve, FitOutcome, SpectrumData } from '../eis/types';
 import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import { ArrheniusPanel } from './crossModal/ArrheniusPanel';
+import {
+  ConductivityArrheniusSection,
+  DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
+  buildConductivityArrheniusSheet,
+  evaluateConductivityArrheniusFromCrossModal,
+  type ConductivityArrheniusPanelState,
+} from './crossModal/ConductivityArrheniusSection';
+import { CrossModalCoordinateTable } from './crossModal/CrossModalCoordinateTable';
 import { SynchronizedKineticsCanvas } from './crossModal/SynchronizedKineticsCanvas';
 import {
   buildJointWorkbookSheets,
@@ -19,6 +27,7 @@ import {
   type PulseCrossModalPayload,
 } from './crossModal/crossModalExport';
 
+export { fmtCrossVal };
 export type { CrossModalDcrRow, CrossModalGittSeries, PulseCrossModalPayload };
 
 export function mergeUndoOverrides(
@@ -38,6 +47,8 @@ export interface CrossModalWorkbenchProps {
   setVoltageOverrides?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   tempOverrides?: Record<string, string>;
   setTempOverrides?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  conductivityState?: ConductivityArrheniusPanelState;
+  setConductivityState?: React.Dispatch<React.SetStateAction<ConductivityArrheniusPanelState>>;
   projectEpoch?: number;
   onLoadDemo: () => void;
   onJumpToModule: (mod: 'eis' | 'pulse' | 'cc') => void;
@@ -54,6 +65,8 @@ export function CrossModalWorkbench({
   setVoltageOverrides: externalSetVoltageOverrides,
   tempOverrides: externalTempOverrides,
   setTempOverrides: externalSetTempOverrides,
+  conductivityState: externalConductivityState,
+  setConductivityState: externalSetConductivityState,
   projectEpoch = 0,
   onLoadDemo,
   onJumpToModule,
@@ -61,17 +74,23 @@ export function CrossModalWorkbench({
 }: CrossModalWorkbenchProps) {
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
-  const [analysisView, setAnalysisView] = useState<'potential' | 'arrhenius'>('potential');
+  const [analysisView, setAnalysisView] = useState<'potential' | 'arrhenius' | 'conductivity'>(
+    'potential',
+  );
   const [arrheniusForm, setArrheniusForm] = useState<ArrheniusForm>('standard');
   const [eisMetric, setEisMetric] = useState<CrossModalEisMetric>('Rct');
   const [internalVoltageOverrides, setInternalVoltageOverrides] = useState<Record<string, string>>(
     {},
   );
   const [internalTempOverrides, setInternalTempOverrides] = useState<Record<string, string>>({});
+  const [internalConductivityState, setInternalConductivityState] =
+    useState<ConductivityArrheniusPanelState>(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
   const voltageOverrides = externalVoltageOverrides ?? internalVoltageOverrides;
   const setVoltageOverrides = externalSetVoltageOverrides ?? setInternalVoltageOverrides;
   const tempOverrides = externalTempOverrides ?? internalTempOverrides;
   const setTempOverrides = externalSetTempOverrides ?? setInternalTempOverrides;
+  const conductivityState = externalConductivityState ?? internalConductivityState;
+  const setConductivityState = externalSetConductivityState ?? setInternalConductivityState;
   const [exportBusy, setExportBusy] = useState(false);
   const [bottomPanelMode, setBottomPanelMode] = useState<'auto' | 'gitt' | 'cc'>('auto');
   const [selectedGittScope, setSelectedGittScope] = useState<string>('synced');
@@ -124,6 +143,7 @@ export function CrossModalWorkbench({
     const samples = eisPoints
       .filter(
         (p) =>
+          !p.isDirty &&
           p.temperatureC !== null &&
           p.metricVal !== null &&
           Number.isFinite(p.metricVal) &&
@@ -230,6 +250,16 @@ export function CrossModalWorkbench({
     try {
       setExportBusy(true);
       const { createXlsxWorkbook } = await import('../platform/xlsx');
+      const condSheet =
+        eisPoints.length > 0
+          ? buildConductivityArrheniusSheet(
+              evaluateConductivityArrheniusFromCrossModal({
+                eisPoints,
+                eisSpectra,
+                state: conductivityState,
+              }),
+            )
+          : null;
       const sheets = buildJointWorkbookSheets({
         eisPoints,
         visibleGittSeries,
@@ -237,6 +267,7 @@ export function CrossModalWorkbench({
         ccCurves,
         arrheniusResult,
         eisMetric,
+        conductivitySheet: condSheet,
       });
 
       if (sheets.length === 0) {
@@ -278,7 +309,7 @@ export function CrossModalWorkbench({
   return (
     <div className="ecm-cross-studio-wrap">
       <div className="ecm-cross-studio">
-        <div className="ecm-spectrum-bar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <div className="ecm-spectrum-bar" style={{ flexWrap: 'wrap', gap: 12 }}>
           <div className="ecm-row-gap" style={{ flexWrap: 'wrap' }}>
             <strong>跨表征电化学动力学与变温活化能</strong>
             <div
@@ -306,7 +337,17 @@ export function CrossModalWorkbench({
                 className={analysisView === 'arrhenius' ? 'is-active' : ''}
                 onClick={() => setAnalysisView('arrhenius')}
               >
-                变温 Arrhenius 活化能 Ea
+                变温电阻 Ea
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-tab-key="conductivity"
+                aria-selected={analysisView === 'conductivity'}
+                className={analysisView === 'conductivity' ? 'is-active' : ''}
+                onClick={() => setAnalysisView('conductivity')}
+              >
+                变温电导率 σ(T)
               </button>
             </div>
             <span className="ecm-meta-chip">
@@ -334,10 +375,10 @@ export function CrossModalWorkbench({
         {!hasAnyData ? (
           <div className="ecm-canvas-empty">
             <GitCompareArrows size={36} />
-            <h3>连接频域界面阻抗、变温活化能与时域脉冲扩散动力学</h3>
+            <h3>连接频域界面阻抗、变温电导率活化能与时域脉冲扩散动力学</h3>
             <p>
-              当你在「交流阻抗 EIS」、「脉冲动力学 GITT / DCR」或「恒流充放电 CC」中完成分析后，此处会自动按电极电位或温度对齐绘制联合演化图与
-              Arrhenius 线性回归，并合并输出同一个多工作表 Origin Excel 文件。
+              当你在「交流阻抗 EIS」、「脉冲动力学 GITT / DCR」或「恒流充放电 CC」中完成分析后，此处会自动按电极电位或温度对齐绘制联合演化图与电导率
+              Arrhenius 线性回归，并合并输出同一个多工作表 Excel 文件。
             </p>
             <div className="ecm-row-gap">
               <button type="button" className="ecm-btn ecm-btn--primary" onClick={onLoadDemo}>
@@ -379,7 +420,7 @@ export function CrossModalWorkbench({
                 前往 EIS 模块
               </button>
               <button type="button" className="ecm-btn" onClick={onLoadDemo}>
-                <Sparkles size={15} />
+                <Sparkles size={14} />
                 加载原位演示序列
               </button>
               <button
@@ -402,6 +443,14 @@ export function CrossModalWorkbench({
                   eisDirtyByKey={eisDirtyByKey}
                   onChangeEisMetric={setEisMetric}
                   onChangeArrheniusForm={setArrheniusForm}
+                />
+              ) : analysisView === 'conductivity' ? (
+                <ConductivityArrheniusSection
+                  eisPoints={eisPoints}
+                  eisSpectra={eisSpectra}
+                  state={conductivityState}
+                  onChangeState={setConductivityState}
+                  onNotify={(msg, tone) => onNotify(msg, tone)}
                 />
               ) : (
                 <SynchronizedKineticsCanvas
@@ -431,103 +480,21 @@ export function CrossModalWorkbench({
               )}
             </div>
 
-            <div className="ecm-section-box">
-              <div className="ecm-section-head" style={{ flexWrap: 'wrap' }}>
-                <strong>EIS 谱图电位 E(V) 与温度 T(°C) 坐标映射表</strong>
-                <div className="ecm-row-gap">
-                  {hasManualOverrides && (
-                    <button
-                      type="button"
-                      className="ecm-chip-btn"
-                      onClick={handleClearManualOverrides}
-                    >
-                      <RotateCcw size={12} />
-                      清空手动覆盖
-                    </button>
-                  )}
-                  {eisSpectra.length > 0 && Object.keys(eisFitsByKey).length === 0 && (
-                    <button
-                      type="button"
-                      className="ecm-chip-btn is-active"
-                      onClick={() => onJumpToModule('eis')}
-                    >
-                      前往执行批量拟合
-                    </button>
-                  )}
-                </div>
-              </div>
-              {eisPoints.length === 0 ? (
-                <p className="ecm-diag-note">尚未加载 EIS 谱图。</p>
-              ) : (
-                <div className="ecm-table-scroll">
-                  <table className="ecm-data-table">
-                    <thead>
-                      <tr>
-                        <th className="is-num">#</th>
-                        <th>文件名</th>
-                        <th>电位 E / V</th>
-                        <th>温度 T / °C</th>
-                        <th className="is-num">Rs / Ω</th>
-                        <th className="is-num">Rsei / Ω</th>
-                        <th className="is-num">Rct / Ω</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {eisPoints.map((p) => (
-                        <tr key={p.key}>
-                          <td className="is-num">{p.idx + 1}</td>
-                          <td title={p.fileName}>
-                            <span>{p.shortLabel}</span>
-                            {p.isDirty && (
-                              <span
-                                className="ecm-mini-pill is-warn"
-                                style={{ marginLeft: 6 }}
-                                title="谱图拟合条件已变更，建议回 EIS 重新拟合"
-                              >
-                                参数待重算
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            <input
-                              type="text"
-                              className="ecm-inline-input"
-                              style={{ width: 54 }}
-                              placeholder={p.voltageV !== null ? String(p.voltageV) : '电压'}
-                              value={
-                                voltageOverrides[p.key] ??
-                                (p.voltageV !== null ? String(p.voltageV) : '')
-                              }
-                              onChange={(e) =>
-                                setVoltageOverrides((prev) => ({ ...prev, [p.key]: e.target.value }))
-                              }
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="text"
-                              className="ecm-inline-input"
-                              style={{ width: 54 }}
-                              placeholder={p.temperatureC !== null ? String(p.temperatureC) : '温度'}
-                              value={
-                                tempOverrides[p.key] ??
-                                (p.temperatureC !== null ? String(p.temperatureC) : '')
-                              }
-                              onChange={(e) =>
-                                setTempOverrides((prev) => ({ ...prev, [p.key]: e.target.value }))
-                              }
-                            />
-                          </td>
-                          <td className="is-num">{fmtCrossVal(p.fit?.parameters.Rs, 4)}</td>
-                          <td className="is-num">{fmtCrossVal(p.fit?.parameters.Rsei, 4)}</td>
-                          <td className="is-num">{fmtCrossVal(p.fit?.parameters.Rct, 4)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+            <CrossModalCoordinateTable
+              eisPoints={eisPoints}
+              hasFittedEis={Object.keys(eisFitsByKey).length > 0}
+              hasManualOverrides={hasManualOverrides}
+              voltageOverrides={voltageOverrides}
+              tempOverrides={tempOverrides}
+              onChangeVoltageOverride={(key, value) =>
+                setVoltageOverrides((prev) => ({ ...prev, [key]: value }))
+              }
+              onChangeTempOverride={(key, value) =>
+                setTempOverrides((prev) => ({ ...prev, [key]: value }))
+              }
+              onClearManualOverrides={handleClearManualOverrides}
+              onJumpToEis={() => onJumpToModule('eis')}
+            />
           </div>
         )}
       </div>

@@ -72,29 +72,15 @@ export function buildJointWorkbookSheets(params: {
   ccCurves: readonly CCCurve[];
   arrheniusResult: ArrheniusFitResult | null;
   eisMetric: CrossModalEisMetric;
+  conductivitySheet?: XlsxSheet | null;
 }): XlsxSheet[] {
-  const { eisPoints, visibleGittSeries, pulsePayload, ccCurves, arrheniusResult, eisMetric } =
-    params;
+  const { eisPoints, visibleGittSeries, pulsePayload, ccCurves, arrheniusResult, eisMetric, conductivitySheet } = params;
   const sheets: XlsxSheet[] = [];
 
   if (eisPoints.length > 0) {
     const cols = [
-      'Index',
-      'Sample',
-      'File',
-      'Voltage_V',
-      'Temperature_C',
-      'Time_min',
-      'Model',
-      'Rs_Ohm',
-      'Rsei_Ohm',
-      'Rct_Ohm',
-      'C_eff_ct_F',
-      'Tau_ct_s',
-      'Wo_R_Ohm',
-      'Wo_T_s',
-      'Wo_P',
-      'Chi2_Reduced',
+      'Index', 'Sample', 'File', 'Voltage_V', 'Temperature_C', 'Time_min', 'Model',
+      'Rs_Ohm', 'Rsei_Ohm', 'Rct_Ohm', 'C_eff_ct_F', 'Tau_ct_s', 'Wo_R_Ohm', 'Wo_T_s', 'Wo_P', 'Chi2_Reduced',
     ];
     const rows: Record<string, XlsxCellValue>[] = eisPoints.map((p) => ({
       Index: p.idx + 1,
@@ -225,6 +211,10 @@ export function buildJointWorkbookSheets(params: {
       R_Squared: idx === 0 ? arrheniusResult.rSquared : null,
     }));
     sheets.push({ name: '5_EIS_Arrhenius', columns: cols, rows });
+  }
+
+  if (conductivitySheet && conductivitySheet.rows.length > 0) {
+    sheets.push(conductivitySheet);
   }
 
   return sheets;

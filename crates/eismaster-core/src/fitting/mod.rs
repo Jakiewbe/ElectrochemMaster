@@ -3,6 +3,10 @@ use std::collections::HashMap;
 use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
+use crate::circuit_expr::CompiledCircuit;
+use crate::circuits::{
+    guess_tlm_blocking_seeds, guess_tlm_faradaic_seeds, tlm_blocking_bounds, tlm_faradaic_bounds,
+};
 use crate::models::SpectrumData;
 use crate::segmentation::{detect_segments, SegmentDetection};
 
@@ -21,15 +25,14 @@ pub use batch::{
 pub use export::{
     export_eis_bundle, export_eis_bundle_with_drt, write_batch_workbook, write_single_fit_workbook,
 };
-pub use models::model_label;
+pub use models::{compute_effective_capacitance_metrics, model_label};
 
 use models::{
-    blocking_bounds, compute_effective_capacitance_metrics, compute_parameter_uncertainty,
-    compute_statistics, double_bounds, guess_blocking, guess_double, guess_double_from_drt,
-    guess_inductive_double, guess_single, inductive_double_bounds, n_params, param_names,
-    perturb_guess, single_bounds,
+    blocking_bounds, compute_parameter_uncertainty, compute_statistics, double_bounds,
+    guess_blocking, guess_double, guess_double_from_drt, guess_inductive_double, guess_single,
+    inductive_double_bounds, n_params, param_names, perturb_guess, single_bounds,
 };
-use optimizer::{evaluate_model, optimize_lm, precompute_inv_weights};
+use optimizer::{evaluate_model, optimize_lm, precompute_inv_weights, EvalTarget};
 
 // ---------------------------------------------------------------------------
 // FitOutcome
@@ -82,17 +85,12 @@ pub struct FitOutcome {
 // Preprocessing
 // ---------------------------------------------------------------------------
 
-/// Build a boolean mask that keeps valid points for fitting.
-///
-/// Steps:
-/// 1. Remove non-finite freq/z_real/z_imag
-/// 2. Remove inductive points (z_imag > 0 at high frequency)
+/// Build a boolean mask that keeps valid points for fitting (removing non-finite & leading inductive points).
 pub fn preprocess_mask(spectrum: &SpectrumData) -> (Vec<bool>, Vec<String>) {
     let n = spectrum.n_points();
     let mut mask = vec![true; n];
     let mut actions = Vec::new();
 
-    // Non-finite
     let mut removed_finite = 0;
     for i in 0..n {
         if !spectrum.freq_hz[i].is_finite()
@@ -107,14 +105,13 @@ pub fn preprocess_mask(spectrum: &SpectrumData) -> (Vec<bool>, Vec<String>) {
         actions.push(format!("移除了 {removed_finite} 个非有限数据点。"));
     }
 
-    // Inductive points (leading high-freq points where z_imag > 0)
     let mut removed_inductive = 0;
     for i in 0..n {
         if mask[i] && spectrum.z_imag_ohm[i] > 0.0 {
             mask[i] = false;
             removed_inductive += 1;
         } else if mask[i] {
-            break; // stop at first valid capacitive point
+            break;
         }
     }
     if removed_inductive > 0 {
@@ -124,11 +121,9 @@ pub fn preprocess_mask(spectrum: &SpectrumData) -> (Vec<bool>, Vec<String>) {
     (mask, actions)
 }
 
-/// Count true values in mask.
 fn mask_count(mask: &[bool]) -> usize {
     mask.iter().filter(|&&v| v).count()
 }
-
 
 // ---------------------------------------------------------------------------
 // Top-level fit functions
@@ -142,7 +137,7 @@ pub struct SpectrumFilter<'a> {
     pub excluded_indices: Option<&'a [usize]>,
 }
 
-/// Fit a circuit model (`zview_segmented_rq_rwo`, `zview_double_rq_qrwo`, or `auto`) to a spectrum.
+/// Fit a circuit model (`zview_*`, `custom:...`, or `auto`) to a spectrum.
 pub fn fit_spectrum(spectrum: &SpectrumData, model_key: &str) -> FitOutcome {
     fit_spectrum_with_options(spectrum, model_key, None, true)
 }
@@ -179,13 +174,12 @@ fn normalize_excluded_indices(excluded: Option<&[usize]>, n_pts: usize) -> Vec<u
 
 fn build_effective_mask(
     spectrum: &SpectrumData,
-    resolved_model_key: &str,
+    retain_inductive_model: bool,
     remove_inductive: bool,
     filter: SpectrumFilter<'_>,
 ) -> (Vec<bool>, Vec<String>) {
     let n_pts = spectrum.n_points();
-    let effective_remove_inductive =
-        remove_inductive && resolved_model_key != "zview_inductive_double_lrqqrwo";
+    let effective_remove_inductive = remove_inductive && !retain_inductive_model;
 
     let (mut mask, mut actions) = if effective_remove_inductive {
         preprocess_mask(spectrum)
@@ -217,9 +211,7 @@ fn build_effective_mask(
                 continue;
             }
             let f = spectrum.freq_hz[i];
-            let below = f_min.map_or(false, |lo| f < lo);
-            let above = f_max.map_or(false, |hi| f > hi);
-            if below || above {
+            if f_min.map_or(false, |lo| f < lo) || f_max.map_or(false, |hi| f > hi) {
                 mask[i] = false;
                 freq_window_masked += 1;
             }
@@ -255,6 +247,9 @@ pub fn fit_spectrum_with_filter(
 ) -> FitOutcome {
     let is_auto = model_key == "auto" || model_key == "auto_detect";
     let effective_splits = if is_auto { None } else { manual_splits };
+    // Compile custom circuit AST ONCE at entry so optimizer iterations never re-parse strings.
+    let custom_parsed = CompiledCircuit::is_custom_key(model_key).then(|| CompiledCircuit::parse(model_key));
+
     let mut outcome = fit_spectrum_inner(
         spectrum,
         model_key,
@@ -262,10 +257,16 @@ pub fn fit_spectrum_with_filter(
         remove_inductive,
         filter,
         None,
+        custom_parsed.as_ref(),
     );
 
     let n_pts = spectrum.n_points();
-    let (mask, _) = build_effective_mask(spectrum, &outcome.model_key, remove_inductive, filter);
+    let retain_inductive = outcome.model_key == "zview_inductive_double_lrqqrwo"
+        || custom_parsed
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(false, |c| c.has_inductor());
+    let (mask, _) = build_effective_mask(spectrum, retain_inductive, remove_inductive, filter);
     let mut eff_min = f64::INFINITY;
     let mut eff_max = f64::NEG_INFINITY;
     let mut used_points = 0usize;
@@ -287,21 +288,11 @@ pub fn fit_spectrum_with_filter(
         f_min_hz: normalize_pos_hz(filter.f_min_hz),
         f_max_hz: normalize_pos_hz(filter.f_max_hz),
         excluded_indices: normalize_excluded_indices(filter.excluded_indices, n_pts),
-        manual_splits: effective_splits
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_vec()),
+        manual_splits: effective_splits.filter(|s| !s.is_empty()).map(|s| s.to_vec()),
         total_points: n_pts,
         used_points,
-        effective_f_min_hz: if eff_min.is_finite() {
-            Some(eff_min)
-        } else {
-            None
-        },
-        effective_f_max_hz: if eff_max.is_finite() {
-            Some(eff_max)
-        } else {
-            None
-        },
+        effective_f_min_hz: eff_min.is_finite().then_some(eff_min),
+        effective_f_max_hz: eff_max.is_finite().then_some(eff_max),
     });
     outcome
 }
@@ -313,35 +304,85 @@ fn fit_spectrum_inner(
     remove_inductive: bool,
     filter: SpectrumFilter<'_>,
     warm_single: Option<&FitOutcome>,
+    custom_parsed: Option<&Result<CompiledCircuit, String>>,
 ) -> FitOutcome {
     if model_key == "auto" || model_key == "auto_detect" {
         return fit_spectrum_auto(spectrum, remove_inductive, filter);
     }
 
-    let n_pts = spectrum.n_points();
-    let names = param_names(model_key);
-    let n_par = n_params(model_key);
-
-    if names.is_empty() || n_par == 0 {
-        return FitOutcome {
-            model_key: model_key.to_string(),
-            model_label: model_label(model_key).to_string(),
-            status: "failed".to_string(),
-            message: format!("未知模型: {model_key}"),
-            ..empty_outcome()
+    let owned_custom;
+    let compiled_opt: Option<&CompiledCircuit> = if CompiledCircuit::is_custom_key(model_key) {
+        let res = match custom_parsed {
+            Some(r) => r,
+            None => {
+                owned_custom = CompiledCircuit::parse(model_key);
+                &owned_custom
+            }
         };
-    }
+        match res {
+            Ok(c) => Some(c),
+            Err(err_msg) => {
+                return FitOutcome {
+                    model_key: model_key.to_string(),
+                    model_label: model_label(model_key).to_string(),
+                    status: "failed".to_string(),
+                    message: err_msg.clone(),
+                    diagnosis_type: "syntax".to_string(),
+                    diagnosis_severity: "error".to_string(),
+                    diagnosis_explanation: err_msg.clone(),
+                    diagnosis_suggestions: vec![
+                        "示例：custom:R0 + parallel(R1, Q1) + W1 或 custom:R0-(R1||Q1)-(Q2||(R2-Wo1))".to_string(),
+                    ],
+                    ..empty_outcome()
+                };
+            }
+        }
+    } else {
+        None
+    };
 
-    let (mask, actions) = build_effective_mask(spectrum, model_key, remove_inductive, filter);
+    let n_pts = spectrum.n_points();
+    let custom_name_refs: Vec<&str>;
+    let (names, n_par, resolved_label): (&[&str], usize, String) = if let Some(comp) = compiled_opt {
+        custom_name_refs = comp.param_names.iter().map(|s| s.as_str()).collect();
+        (&custom_name_refs, comp.param_names.len(), comp.display_label())
+    } else {
+        let nm = param_names(model_key);
+        let np = n_params(model_key);
+        if nm.is_empty() || np == 0 {
+            return FitOutcome {
+                model_key: model_key.to_string(),
+                model_label: model_label(model_key).to_string(),
+                status: "failed".to_string(),
+                message: format!("未知模型: {model_key}"),
+                ..empty_outcome()
+            };
+        }
+        (nm, np, model_label(model_key).to_string())
+    };
+
+    let retain_inductive = model_key == "zview_inductive_double_lrqqrwo"
+        || compiled_opt.map_or(false, |c| c.has_inductor());
+    let (mask, actions) = build_effective_mask(spectrum, retain_inductive, remove_inductive, filter);
     let kept = mask_count(&mask);
     let masked_points = n_pts - kept;
 
-    if kept < n_par + 2 {
+    let insufficient = if compiled_opt.is_some() {
+        2 * kept <= n_par
+    } else {
+        kept < n_par + 2
+    };
+    if insufficient {
+        let msg = if compiled_opt.is_some() {
+            format!("有效自由度不足: 2×有效频点数({kept}) <= 参数个数({n_par})")
+        } else {
+            format!("有效数据点不足: {kept} < {}", n_par + 2)
+        };
         return FitOutcome {
             model_key: model_key.to_string(),
-            model_label: model_label(model_key).to_string(),
+            model_label: resolved_label,
             status: "failed".to_string(),
-            message: format!("有效数据点不足: {kept} < {}", n_par + 2),
+            message: msg,
             masked_points,
             preprocess_actions: actions,
             ..empty_outcome()
@@ -352,48 +393,44 @@ fn fit_spectrum_inner(
         .freq_hz
         .iter()
         .zip(mask.iter())
-        .filter(|(_, &m)| m)
-        .map(|(&f, _)| f)
+        .filter_map(|(&f, &m)| m.then_some(f))
         .collect();
     let z_exp: Vec<Complex64> = spectrum
         .z_real_ohm
         .iter()
         .zip(spectrum.z_imag_ohm.iter())
         .zip(mask.iter())
-        .filter(|(_, &m)| m)
-        .map(|((&re, &im), _)| Complex64::new(re, im))
+        .filter_map(|((&re, &im), &m)| m.then_some(Complex64::new(re, im)))
         .collect();
     let inv_weights = precompute_inv_weights(&z_exp);
 
-    let (bounds_lo, bounds_hi) = match model_key {
-        "zview_segmented_rq_rwo" => single_bounds(),
-        "zview_double_rq_qrwo" => double_bounds(),
-        "zview_inductive_double_lrqqrwo" => inductive_double_bounds(),
-        "zview_blocking_rq_q" => blocking_bounds(),
-        _ => unreachable!(),
+    let (bounds_lo, bounds_hi) = if let Some(comp) = compiled_opt {
+        (comp.bounds_low.clone(), comp.bounds_high.clone())
+    } else {
+        match model_key {
+            "zview_segmented_rq_rwo" => single_bounds(),
+            "zview_double_rq_qrwo" => double_bounds(),
+            "zview_inductive_double_lrqqrwo" => inductive_double_bounds(),
+            "zview_blocking_rq_q" => blocking_bounds(),
+            "zview_tlm_blocking" => tlm_blocking_bounds(),
+            "zview_tlm_faradaic" => tlm_faradaic_bounds(),
+            _ => unreachable!(),
+        }
     };
 
-    let z_real_masked: Vec<f64> = z_exp.iter().map(|z| z.re).collect();
-    let z_imag_masked: Vec<f64> = z_exp.iter().map(|z| z.im).collect();
-    let z_mod_masked: Vec<f64> = z_exp.iter().map(|z| z.re.hypot(z.im)).collect();
-    let phase_masked: Vec<f64> = z_exp
-        .iter()
-        .map(|z| z.im.atan2(z.re).to_degrees())
-        .collect();
     let masked_spec = SpectrumData {
         freq_hz: freq_masked.clone(),
-        z_real_ohm: z_real_masked,
-        z_imag_ohm: z_imag_masked,
-        z_mod_ohm: z_mod_masked,
-        phase_deg: phase_masked,
+        z_real_ohm: z_exp.iter().map(|z| z.re).collect(),
+        z_imag_ohm: z_exp.iter().map(|z| z.im).collect(),
+        z_mod_ohm: z_exp.iter().map(|z| z.re.hypot(z.im)).collect(),
+        phase_deg: z_exp.iter().map(|z| z.im.atan2(z.re).to_degrees()).collect(),
         metadata: spectrum.metadata.clone(),
     };
     let remapped_splits: Option<Vec<usize>> = manual_splits.map(|splits| {
         splits
             .iter()
             .map(|&orig_idx| {
-                let clamped_orig = orig_idx.min(mask.len());
-                mask[..clamped_orig]
+                mask[..orig_idx.min(mask.len())]
                     .iter()
                     .filter(|&&m| m)
                     .count()
@@ -403,112 +440,86 @@ fn fit_spectrum_inner(
     });
     let remapped_slice = remapped_splits.as_deref();
 
-    let base_guess = match model_key {
-        "zview_segmented_rq_rwo" => guess_single(&masked_spec, remapped_slice),
-        "zview_double_rq_qrwo" => guess_double(&masked_spec, remapped_slice),
-        "zview_inductive_double_lrqqrwo" => guess_inductive_double(&masked_spec, remapped_slice),
-        "zview_blocking_rq_q" => guess_blocking(&masked_spec, remapped_slice),
-        _ => unreachable!(),
+    let mut seeds = if let Some(comp) = compiled_opt {
+        comp.generate_seeds(&masked_spec, remapped_slice)
+    } else {
+        match model_key {
+            "zview_segmented_rq_rwo" => perturb_guess(
+                &guess_single(&masked_spec, remapped_slice),
+                &[&[1.0, 1.3, 1.0, 0.8, 1.1, 1.0, 1.0], &[1.0, 0.7, 1.0, 1.2, 0.9, 1.2, 1.0], &[1.0, 1.0, 1.0, 1.5, 1.0, 1.0, 1.0], &[1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0]],
+            ),
+            "zview_double_rq_qrwo" => perturb_guess(
+                &guess_double(&masked_spec, remapped_slice),
+                &[&[1.0, 1.3, 1.0, 0.8, 1.3, 1.0, 0.8, 1.1, 1.0, 1.0], &[1.0, 0.7, 1.0, 1.2, 0.7, 1.0, 1.2, 0.9, 1.2, 1.0], &[1.0, 1.0, 1.0, 1.5, 1.0, 1.0, 1.5, 1.0, 1.0, 1.0]],
+            ),
+            "zview_inductive_double_lrqqrwo" => perturb_guess(
+                &guess_inductive_double(&masked_spec, remapped_slice),
+                &[&[1.0, 1.0, 1.3, 1.0, 0.8, 1.3, 1.0, 0.8, 1.1, 1.0, 1.0], &[0.5, 1.0, 0.7, 1.0, 1.2, 0.7, 1.0, 1.2, 0.9, 1.2, 1.0], &[2.0, 1.0, 1.0, 1.0, 1.4, 1.0, 1.0, 1.4, 1.0, 1.0, 1.0]],
+            ),
+            "zview_blocking_rq_q" => perturb_guess(
+                &guess_blocking(&masked_spec, remapped_slice),
+                &[&[1.0, 1.3, 1.0, 0.8, 1.2, 1.0], &[1.0, 0.7, 1.0, 1.2, 0.8, 1.0], &[1.0, 1.0, 1.0, 1.5, 1.0, 1.0]],
+            ),
+            "zview_tlm_blocking" => guess_tlm_blocking_seeds(&masked_spec),
+            "zview_tlm_faradaic" => guess_tlm_faradaic_seeds(&masked_spec),
+            _ => unreachable!(),
+        }
     };
 
-    let single_perturb: &[&[f64]] = &[
-        &[1.0, 1.3, 1.0, 0.8, 1.1, 1.0, 1.0],
-        &[1.0, 0.7, 1.0, 1.2, 0.9, 1.2, 1.0],
-        &[1.0, 1.0, 1.0, 1.5, 1.0, 1.0, 1.0],
-        &[1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0],
-    ];
-    let double_perturb: &[&[f64]] = &[
-        &[1.0, 1.3, 1.0, 0.8, 1.3, 1.0, 0.8, 1.1, 1.0, 1.0],
-        &[1.0, 0.7, 1.0, 1.2, 0.7, 1.0, 1.2, 0.9, 1.2, 1.0],
-        &[1.0, 1.0, 1.0, 1.5, 1.0, 1.0, 1.5, 1.0, 1.0, 1.0],
-    ];
-    let ind_double_perturb: &[&[f64]] = &[
-        &[1.0, 1.0, 1.3, 1.0, 0.8, 1.3, 1.0, 0.8, 1.1, 1.0, 1.0],
-        &[0.5, 1.0, 0.7, 1.0, 1.2, 0.7, 1.0, 1.2, 0.9, 1.2, 1.0],
-        &[2.0, 1.0, 1.0, 1.0, 1.4, 1.0, 1.0, 1.4, 1.0, 1.0, 1.0],
-    ];
-    let blocking_perturb: &[&[f64]] = &[
-        &[1.0, 1.3, 1.0, 0.8, 1.2, 1.0],
-        &[1.0, 0.7, 1.0, 1.2, 0.8, 1.0],
-        &[1.0, 1.0, 1.0, 1.5, 1.0, 1.0],
-    ];
-
-    let mut seeds = match model_key {
-        "zview_segmented_rq_rwo" => perturb_guess(&base_guess, single_perturb),
-        "zview_double_rq_qrwo" => perturb_guess(&base_guess, double_perturb),
-        "zview_inductive_double_lrqqrwo" => perturb_guess(&base_guess, ind_double_perturb),
-        "zview_blocking_rq_q" => perturb_guess(&base_guess, blocking_perturb),
-        _ => vec![base_guess],
-    };
     if model_key == "zview_double_rq_qrwo" && manual_splits.is_none() {
-        // Warm-start seed derived from single-arc fit: preserves converged Warburg tail
-        // while splitting the main polarization arc into high-freq (Rsei) + mid-freq (Rct).
         let owned_single;
         let single_warm = match warm_single {
             Some(existing) => existing,
             None => {
-                owned_single = fit_spectrum_inner(
-                    spectrum,
-                    "zview_segmented_rq_rwo",
-                    None,
-                    remove_inductive,
-                    filter,
-                    None,
-                );
+                owned_single = fit_spectrum_inner(spectrum, "zview_segmented_rq_rwo", None, remove_inductive, filter, None, None);
                 &owned_single
             }
         };
         if let (Some(&rs), Some(&q_s), Some(&n_s), Some(&r_tot), Some(&wo_r), Some(&wo_t), Some(&wo_p)) = (
-            single_warm.parameters.get("Rs"),
-            single_warm.parameters.get("CPE_T"),
-            single_warm.parameters.get("CPE_P"),
-            single_warm.parameters.get("Rct"),
-            single_warm.parameters.get("Wo_R"),
-            single_warm.parameters.get("Wo_T"),
-            single_warm.parameters.get("Wo_P"),
+            single_warm.parameters.get("Rs"), single_warm.parameters.get("CPE_T"), single_warm.parameters.get("CPE_P"),
+            single_warm.parameters.get("Rct"), single_warm.parameters.get("Wo_R"), single_warm.parameters.get("Wo_T"), single_warm.parameters.get("Wo_P"),
         ) {
             let tau_mid = (r_tot.max(1e-6) * q_s.max(1e-12)).powf(1.0 / n_s.clamp(0.4, 1.0));
-            let r1 = (r_tot * 0.4).max(1e-4);
-            let r2 = (r_tot * 0.6).max(1e-4);
-            let n1 = 0.90f64;
-            let n2 = 0.85f64;
-            let q1 = ((tau_mid * 0.2).max(1e-8).powf(n1) / r1).clamp(1e-12, 1.0);
-            let q2 = ((tau_mid * 2.5).max(1e-7).powf(n2) / r2).clamp(1e-12, 1.0);
-            seeds.insert(0, vec![rs, q1, n1, r1, q2, n2, r2, wo_r, wo_t, wo_p]);
+            let (r1, r2) = ((r_tot * 0.4).max(1e-4), (r_tot * 0.6).max(1e-4));
+            let q1 = ((tau_mid * 0.2).max(1e-8).powf(0.90) / r1).clamp(1e-12, 1.0);
+            let q2 = ((tau_mid * 2.5).max(1e-7).powf(0.85) / r2).clamp(1e-12, 1.0);
+            seeds.insert(0, vec![rs, q1, 0.90, r1, q2, 0.85, r2, wo_r, wo_t, wo_p]);
         }
         if let Some(drt_seed) = guess_double_from_drt(&masked_spec) {
             seeds.push(drt_seed);
         }
     }
 
+    let eval_target = match compiled_opt {
+        Some(comp) => EvalTarget::Custom(comp),
+        None => EvalTarget::Builtin(model_key),
+    };
+
     let max_nfev = 8000;
     let mut best_params = seeds[0].clone();
     let mut best_rss = f64::INFINITY;
 
     for seed in &seeds {
-        let mut clamped = seed.clone();
-        for j in 0..n_par {
-            clamped[j] = clamped[j].max(bounds_lo[j]).min(bounds_hi[j]);
-        }
-
+        let clamped: Vec<f64> = (0..n_par)
+            .map(|j| seed[j].clamp(bounds_lo[j], bounds_hi[j]))
+            .collect();
         let (result_params, result_rss, _n_fev) = optimize_lm(
             &freq_masked,
             &z_exp,
             &inv_weights,
             clamped,
-            model_key,
+            &eval_target,
             &bounds_lo,
             &bounds_hi,
             max_nfev / seeds.len().max(1),
         );
-
         if result_rss < best_rss {
             best_rss = result_rss;
             best_params = result_params;
         }
     }
 
-    let z_pred = evaluate_model(&spectrum.freq_hz, &best_params, model_key);
+    let z_pred = evaluate_model(&spectrum.freq_hz, &best_params, &eval_target);
     let pred_real: Vec<f64> = z_pred.iter().map(|z| z.re).collect();
     let pred_imag: Vec<f64> = z_pred.iter().map(|z| z.im).collect();
 
@@ -517,7 +528,7 @@ fn fit_spectrum_inner(
 
     let mut parameters = HashMap::new();
     for (i, name) in names.iter().enumerate() {
-        parameters.insert(name.to_string(), best_params[i]);
+        parameters.insert((*name).to_string(), best_params[i]);
     }
 
     let chi2r = stats.get("chi2_reduced").copied().unwrap_or(f64::INFINITY);
@@ -527,41 +538,38 @@ fn fit_spectrum_inner(
             &z_exp,
             &inv_weights,
             &best_params,
-            model_key,
+            &eval_target,
             names,
             chi2r,
         );
     for (k, v) in rel_err_stats {
         stats.insert(k, v);
     }
-    for (k, v) in compute_effective_capacitance_metrics(model_key, &parameters) {
+    let cap_metrics = match compiled_opt {
+        Some(comp) => comp.effective_capacitance_metrics(&parameters),
+        None => compute_effective_capacitance_metrics(model_key, &parameters),
+    };
+    for (k, v) in cap_metrics {
         stats.insert(k, v);
     }
 
-    let high_corr = correlation_matrix_max.is_finite() && correlation_matrix_max > 0.985;
+    let rank_def = stats.get("jacobian_rank_deficient").copied().unwrap_or(0.0) > 0.5;
+    let corr_gt_98 = correlation_matrix_max.is_finite() && correlation_matrix_max > 0.98;
+    let warn_corr_thresh = if compiled_opt.is_some() { 0.98 } else { 0.985 };
+    let high_corr = (correlation_matrix_max.is_finite() && correlation_matrix_max > warn_corr_thresh) || rank_def;
     let (status, message) = if chi2r < 0.1 && !high_corr {
-        (
-            "ok".to_string(),
-            format!("拟合完成，chi2_reduced={chi2r:.4e}"),
-        )
+        ("ok".to_string(), format!("拟合完成，chi2_reduced={chi2r:.4e}"))
     } else if chi2r < 0.1 && high_corr {
-        (
-            "warn".to_string(),
-            format!(
-                "曲线贴合良好但支路参数相关性较高 (max|ρ|={:.3})，chi2_reduced={chi2r:.4e}",
-                correlation_matrix_max
-            ),
-        )
+        let reason = if rank_def {
+            format!("雅可比矩阵接近秩亏（参数可辨识性低，max|ρ|={correlation_matrix_max:.3}）")
+        } else {
+            format!("支路参数强相关（低可辨识性，max|ρ|={correlation_matrix_max:.3}）")
+        };
+        ("warn".to_string(), format!("曲线贴合良好但{reason}，chi2_reduced={chi2r:.4e}"))
     } else if chi2r < 1.0 {
-        (
-            "warn".to_string(),
-            format!("拟合完成但残差偏大，chi2_reduced={chi2r:.4e}"),
-        )
+        ("warn".to_string(), format!("拟合完成但残差偏大，chi2_reduced={chi2r:.4e}"))
     } else {
-        (
-            "failed".to_string(),
-            format!("拟合未收敛，chi2_reduced={chi2r:.4e}"),
-        )
+        ("failed".to_string(), format!("拟合未收敛，chi2_reduced={chi2r:.4e}"))
     };
 
     let (diag_type, diag_severity, diag_explanation, diag_suggestions) = if status == "failed" {
@@ -570,24 +578,29 @@ fn fit_spectrum_inner(
             "error".to_string(),
             "非线性优化器未收敛到稳定解。".to_string(),
             vec![
-                "尝试切换单弧/双弧模型或拖动分界滑块重设初值区间。".to_string(),
+                "尝试切换单弧/双弧/TLM 模型或拖动分界滑块重设初值区间。".to_string(),
                 "检查高频电感点与低频漂移情况。".to_string(),
             ],
         )
     } else if status == "warn" {
         let mut suggestions = vec!["检查残差分布是否呈系统性波形。".to_string()];
         if high_corr {
-            suggestions.push("存在强相关参数（可能过度参数化），可对比单弧模型 AICc。".to_string());
+            suggestions.push("存在强相关或近共线冗余元件（低可辨识性），建议精简串联同质元件或对比简化模型 AICc。".to_string());
         }
         (
-            if high_corr {
-                "identifiability".to_string()
-            } else {
-                "convergence".to_string()
-            },
+            if high_corr { "identifiability" } else { "convergence" }.to_string(),
             "warning".to_string(),
             message.clone(),
             suggestions,
+        )
+    } else if corr_gt_98 {
+        (
+            "none".to_string(),
+            "info".to_string(),
+            format!(
+                "拟合收敛，但次级支路参数相关性偏高 (max|ρ|={correlation_matrix_max:.3} > 0.98)，局部可辨识性偏弱。"
+            ),
+            vec!["解读扩散或常相位元件次级参数时请结合 95% 置信区间核验。".to_string()],
         )
     } else {
         (
@@ -600,7 +613,7 @@ fn fit_spectrum_inner(
 
     FitOutcome {
         model_key: model_key.to_string(),
-        model_label: model_label(model_key).to_string(),
+        model_label: resolved_label,
         status,
         message,
         parameters,
@@ -635,21 +648,15 @@ fn has_primary_high_error(fit: &FitOutcome, threshold: f64) -> bool {
             }
         }
     }
-    if found {
-        false
-    } else {
-        fit.status == "failed"
-    }
+    if found { false } else { fit.status == "failed" }
 }
 
 fn should_run_double_fit(single_fit: &FitOutcome, seg: &SegmentDetection) -> bool {
-    if seg.resolved_mode == "double" {
-        return true;
-    }
-    if single_fit.status == "failed" || single_fit.status == "unavailable" {
-        return true;
-    }
-    if has_primary_high_error(single_fit, 20.0) {
+    if seg.resolved_mode == "double"
+        || single_fit.status == "failed"
+        || single_fit.status == "unavailable"
+        || has_primary_high_error(single_fit, 20.0)
+    {
         return true;
     }
     if single_fit.status == "warn"
@@ -660,19 +667,11 @@ fn should_run_double_fit(single_fit: &FitOutcome, seg: &SegmentDetection) -> boo
     {
         return true;
     }
-    let single_chi2 = single_fit
-        .statistics
-        .get("chi2_reduced")
-        .copied()
-        .unwrap_or(f64::INFINITY);
-    single_chi2 > 1e-4
+    single_fit.statistics.get("chi2_reduced").copied().unwrap_or(f64::INFINITY) > 1e-4
 }
 
 fn double_is_reliable(fit: &FitOutcome) -> bool {
-    if fit.status == "failed" || fit.status == "unavailable" {
-        return false;
-    }
-    if has_primary_high_error(fit, 20.0) {
+    if fit.status == "failed" || fit.status == "unavailable" || has_primary_high_error(fit, 20.0) {
         return false;
     }
     let rsei = fit.parameters.get("Rsei").copied().unwrap_or(0.0);
@@ -696,8 +695,7 @@ fn double_is_reliable(fit: &FitOutcome) -> bool {
     let n2 = fit.parameters.get("n2").copied().unwrap_or(0.85);
     let tau1 = (rsei.max(1e-12) * q1.max(1e-15)).powf(1.0 / n1.max(0.4));
     let tau2 = (rct.max(1e-12) * q2.max(1e-15)).powf(1.0 / n2.max(0.4));
-    let tau_sep_decades = (tau1 / tau2.max(1e-30)).abs().max(1e-30).log10().abs();
-    tau_sep_decades > 0.30
+    (tau1 / tau2.max(1e-30)).abs().max(1e-30).log10().abs() > 0.30
 }
 
 fn fit_scientific_score(fit: &FitOutcome, mode: &str, seg: &SegmentDetection) -> f64 {
@@ -716,12 +714,7 @@ fn fit_scientific_score(fit: &FitOutcome, mode: &str, seg: &SegmentDetection) ->
     if fit.status == "warn" {
         score += 10.0;
     }
-    let chi2 = fit
-        .statistics
-        .get("chi2_reduced")
-        .copied()
-        .filter(|v| v.is_finite())
-        .unwrap_or(10.0);
+    let chi2 = fit.statistics.get("chi2_reduced").copied().filter(|v| v.is_finite()).unwrap_or(10.0);
     score += (chi2 * 4.0).min(40.0);
 
     let corr = fit.correlation_matrix_max;
@@ -737,15 +730,17 @@ fn fit_scientific_score(fit: &FitOutcome, mode: &str, seg: &SegmentDetection) ->
 
     for k in ["se_pct_Rs", "se_pct_Rsei", "se_pct_Rct"] {
         if let Some(&err) = fit.statistics.get(k) {
-            if !err.is_finite() {
-                score += 15.0;
+            score += if !err.is_finite() {
+                15.0
             } else if err > 50.0 {
-                score += 16.0;
+                16.0
             } else if err > 20.0 {
-                score += 12.0;
+                12.0
             } else if err > 10.0 {
-                score += 4.0;
-            }
+                4.0
+            } else {
+                0.0
+            };
         }
     }
 
@@ -786,13 +781,9 @@ fn fit_scientific_score(fit: &FitOutcome, mode: &str, seg: &SegmentDetection) ->
             score += 10.0;
         }
     }
-
     score
 }
 
-/// Automatic model selection between Single-arc `R(QRWo)` and Double-arc `R(QR)(Q(RWo))`
-/// matching legacy Python `batch.py` (`_should_run_double_fit`, `_double_is_reliable`,
-/// `_fit_scientific_score`, and `_preferred_mode`).
 fn fit_spectrum_auto(
     spectrum: &SpectrumData,
     remove_inductive: bool,
@@ -805,6 +796,7 @@ fn fit_spectrum_auto(
         None,
         remove_inductive,
         filter,
+        None,
         None,
     );
 
@@ -821,6 +813,7 @@ fn fit_spectrum_auto(
         remove_inductive,
         filter,
         Some(&single),
+        None,
     );
     if double.status == "failed" {
         let mut chosen = single;
@@ -882,4 +875,3 @@ fn empty_outcome() -> FitOutcome {
         applied_conditions: None,
     }
 }
-

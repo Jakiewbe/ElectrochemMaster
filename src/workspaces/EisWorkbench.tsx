@@ -8,8 +8,6 @@ import {
 } from '../components/ui/motionPrimitives';
 import {
   computeNativeDrt,
-  exportEisData,
-  exportNativeDrt,
   fitBatchWithSpecs,
   fitSpectrum,
   inspectSpectrum,
@@ -48,12 +46,12 @@ import type {
   FitOutcome,
   InspectDataResult,
   LinKkResult,
+  NativeDrtLambdaMode,
   NativeDrtResult,
   SpectrumData,
 } from '../eis/types';
 import { isUnifiedProjectFileName } from '../eis/unifiedProject';
 import {
-  exportEisOriginOpju,
   parseOriginStylePreset,
   type OriginStylePreset,
 } from '../platform/originBridge';
@@ -66,11 +64,18 @@ import {
 } from '../platform/storage';
 import { isTauriRuntime } from '../platform/tauriRuntime';
 import { EisBatchCanvas, EisBatchInspector } from './eis/EisBatchViews';
+import {
+  EisDerivedCanvas,
+  EisDerivedInspector,
+  createDefaultEisDerivedState,
+  type EisDerivedState,
+} from './eis/EisDerivedViews';
 import { EisDrtCanvas, EisDrtInspector } from './eis/EisDrtViews';
 import { EisQueueSidebar } from './eis/EisQueueSidebar';
 import { EisSingleCanvas } from './eis/EisSingleCanvas';
 import { EisSingleInspector } from './eis/EisSingleInspector';
 import {
+  buildDrtCacheSignature,
   fmtEisVal,
   shortEisName,
   spectrumDrtIdentity,
@@ -79,6 +84,10 @@ import {
   type EisSubTab,
   type NativeDrtEntry,
 } from './eis/eisShared';
+import {
+  resolveManualLambdaOrNull,
+  useEisExportAndDrtActions,
+} from './eis/useEisExportAndDrtActions';
 import { useMatlabDrtBridge } from './eis/useMatlabDrtBridge';
 
 export interface EisWorkbenchProps {
@@ -96,6 +105,8 @@ export interface EisWorkbenchProps {
   setLinKkByKey?: React.Dispatch<React.SetStateAction<Record<string, LinKkResult>>>;
   voltageOverrides?: Record<string, string>;
   setVoltageOverrides?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  derivedStateByKey?: Record<string, EisDerivedState>;
+  setDerivedStateByKey?: React.Dispatch<React.SetStateAction<Record<string, EisDerivedState>>>;
   projectEpoch?: number;
   externalAutoFitBatch?: { token: number; keys: string[] } | null;
   onExternalAutoFitConsumed?: () => void;
@@ -120,6 +131,8 @@ export function EisWorkbench({
   setLinKkByKey: externalSetLinKkByKey,
   voltageOverrides: externalVoltageOverrides,
   setVoltageOverrides: externalSetVoltageOverrides,
+  derivedStateByKey: externalDerivedByKey,
+  setDerivedStateByKey: externalSetDerivedByKey,
   projectEpoch = 0,
   externalAutoFitBatch,
   onExternalAutoFitConsumed,
@@ -193,12 +206,19 @@ export function EisWorkbench({
   const [trendAxisManual, setTrendAxisManual] = useState(false);
   const [dragOverFiles, setDragOverFiles] = useState(false);
 
+  const [internalDerivedByKey, setInternalDerivedByKey] = useState<Record<string, EisDerivedState>>(
+    {},
+  );
+  const derivedStateByKey = externalDerivedByKey ?? internalDerivedByKey;
+  const setDerivedStateByKey = externalSetDerivedByKey ?? setInternalDerivedByKey;
+
   // Native DRT controls
   const [drtMode, setDrtMode] = useState<DrtEngineMode>('native');
   const [drtScope, setDrtScope] = useState<'selected' | 'all'>('selected');
-  const [drtAutoLambda, setDrtAutoLambda] = useState(true);
+  const [drtLambdaMode, setDrtLambdaMode] = useState<NativeDrtLambdaMode>('gcv');
   const [drtManualLambda, setDrtManualLambda] = useState('1e-3');
   const [drtPpd, setDrtPpd] = useState(15);
+  const [drtInductanceMode, setDrtInductanceMode] = useState(1);
   const [batchIncludeDrt, setBatchIncludeDrt] = useState(true);
   const [nativeDrtEntries, setNativeDrtEntries] = useState<NativeDrtEntry[]>([]);
   const [nativeDrtByIdentity, setNativeDrtByIdentity] = useState<Record<string, NativeDrtResult>>(
@@ -288,6 +308,7 @@ export function EisWorkbench({
     setNativeDrtEntries([]);
     setNativeDrtByIdentity({});
     setBatchErrorsByKey({});
+    setInternalDerivedByKey({});
     setCopiedSummary(false);
   }, [projectEpoch]);
 
@@ -860,33 +881,24 @@ export function EisWorkbench({
     }
   };
 
-  const handleExportSingle = async () => {
-    if (!selected) return;
-    const startedEpoch = projectEpochRef.current;
-    try {
-      setBusyText('正在导出单谱数据与分析条件…');
-      const stem = shortEisName(selected.metadata.file_path).replace(/\.[^.]+$/, '');
-      const written = await exportEisData(
-        [selected],
-        [currentFit],
-        exportFmt,
-        true,
-        `${stem}_eis_fit`,
-        {
-          potentials: [currentPotential.voltageV],
-          potentialSources: [currentPotential.source],
-          needsRefits: [currentBadge.needsRefit],
-        },
-        () => projectEpochRef.current === startedEpoch,
-      );
-      if (projectEpochRef.current !== startedEpoch) return;
-      if (written) onNotify(`已导出单谱结果: ${written}`, 'ok');
-    } catch (err) {
-      if (projectEpochRef.current === startedEpoch) onNotify(`导出失败: ${String(err)}`, 'err');
-    } finally {
-      setBusyText(null);
-    }
-  };
+  const selectedDerivedState = useMemo(
+    () =>
+      selectedKey && derivedStateByKey[selectedKey]
+        ? derivedStateByKey[selectedKey]
+        : createDefaultEisDerivedState(selected, currentFit),
+    [selectedKey, derivedStateByKey, selected, currentFit],
+  );
+
+  const updateSelectedDerivedState = useCallback(
+    (updater: (prev: EisDerivedState) => EisDerivedState) => {
+      if (!selectedKey) return;
+      setDerivedStateByKey((prev) => {
+        const base = prev[selectedKey] ?? createDefaultEisDerivedState(selected, currentFit);
+        return { ...prev, [selectedKey]: updater(base) };
+      });
+    },
+    [selectedKey, selected, currentFit, setDerivedStateByKey],
+  );
 
   const liveBatchItems = useMemo(
     () =>
@@ -1064,11 +1076,21 @@ export function EisWorkbench({
       ) {
         try {
           setBusyText(`正在同步计算 ${liveSpectra.length} 张谱图的内置 Gaussian-RBF DRT…`);
-          const drtRes = await computeNativeDrt(liveSpectra, null, drtPpd, true);
+          const lam = resolveManualLambdaOrNull(drtLambdaMode, drtManualLambda);
+          const drtRes = await computeNativeDrt(liveSpectra, lam, drtPpd, true, {
+            inductanceMode: drtInductanceMode,
+            lambdaMode: drtLambdaMode,
+          });
           if (projectEpochRef.current !== startedEpoch) return;
           const recorded = recordDrtBatch(liveSpectra, drtRes);
           drtCacheMetaRef.current = recorded.allTargetsStillLive
-            ? `${liveSpectra.map(spectrumDrtIdentity).join('||')}@${drtPpd}@auto`
+            ? buildDrtCacheSignature(
+                liveSpectra,
+                drtPpd,
+                drtLambdaMode,
+                drtManualLambda,
+                drtInductanceMode,
+              )
             : '';
           drtComputedCount = recorded.entries.length;
         } catch {
@@ -1127,138 +1149,36 @@ export function EisWorkbench({
     });
   };
 
-  const handleExportBatch = async () => {
-    if (liveBatchItems.length === 0) return;
-    const startedEpoch = projectEpochRef.current;
-    try {
-      const targetSpectra = liveBatchItems.map((it) => it.spectrum);
-      const expectedSig = `${targetSpectra.map(spectrumDrtIdentity).join('||')}@${drtPpd}@auto`;
-      const existingMappedDrt = targetSpectra.map(
-        (sp) => nativeDrtByIdentityRef.current[spectrumDrtIdentity(sp)],
-      );
-      let drtForExport: NativeDrtResult[] =
-        existingMappedDrt.every((d): d is NativeDrtResult => Boolean(d)) &&
-        drtCacheMetaRef.current === expectedSig
-          ? existingMappedDrt
-          : [];
-      if (isTauriRuntime() && drtForExport.length !== targetSpectra.length) {
-        setBusyText(`正在补算 ${targetSpectra.length} 张谱图的内置 DRT 以纳入汇总表…`);
-        drtForExport = await computeNativeDrt(targetSpectra, null, drtPpd, true);
-        if (projectEpochRef.current !== startedEpoch) return;
-        const recorded = recordDrtBatch(targetSpectra, drtForExport);
-        if (!recorded.allTargetsStillLive) {
-          drtCacheMetaRef.current = '';
-          return;
-        }
-        drtForExport = recorded.entries.map((e) => e.result);
-        drtCacheMetaRef.current = expectedSig;
-      }
-      setBusyText('正在生成批量阻抗、拟合参数与 DRT 汇总表…');
-      const written = await exportEisData(
-        targetSpectra,
-        liveBatchItems.map((it) => it.fit),
-        exportFmt,
-        false,
-        'eis_batch_summary',
-        {
-          potentials: liveBatchItems.map((it) => it.potential.voltageV),
-          potentialSources: liveBatchItems.map((it) => it.potential.source),
-          needsRefits: liveBatchItems.map((it) => it.needsRefit),
-          drtResults: drtForExport,
-        },
-        () => projectEpochRef.current === startedEpoch,
-      );
-      if (projectEpochRef.current !== startedEpoch) return;
-      if (written) onNotify(`已导出批量汇总（含 DRT 峰表与曲线）: ${written}`, 'ok');
-    } catch (err) {
-      if (projectEpochRef.current === startedEpoch) {
-        onNotify(`批量导出失败: ${String(err)}`, 'err');
-      }
-    } finally {
-      setBusyText(null);
-    }
-  };
-
-  const handleRunNativeDrt = async () => {
-    const targets = drtScope === 'all' ? spectra : selected ? [selected] : [];
-    if (targets.length === 0) return;
-    const startedEpoch = projectEpochRef.current;
-    try {
-      setBusyText(`正在计算 ${targets.length} 张谱图的原生 Debye–Tikhonov DRT…`);
-      const lam = drtAutoLambda ? null : Number(drtManualLambda);
-      const res = await computeNativeDrt(targets, lam, drtPpd, true);
-      if (projectEpochRef.current !== startedEpoch) return;
-      const recorded = recordDrtBatch(targets, res);
-      drtCacheMetaRef.current =
-        drtScope === 'all' && recorded.allTargetsStillLive
-          ? `${targets.map(spectrumDrtIdentity).join('||')}@${drtPpd}@${drtAutoLambda ? 'auto' : lam}`
-          : '';
-      if (recorded.entries.length > 0) {
-        onNotify(`已完成 ${recorded.entries.length} 张谱图的弛豫时间分布反演`, 'ok');
-      }
-    } catch (err) {
-      if (projectEpochRef.current === startedEpoch) {
-        onNotify(`DRT 计算失败: ${String(err)}`, 'err');
-      }
-    } finally {
-      setBusyText(null);
-    }
-  };
-
-  const handleExportNativeDrt = async () => {
-    if (nativeDrtResults.length === 0) return;
-    const startedEpoch = projectEpochRef.current;
-    try {
-      const out = await exportNativeDrt(
-        nativeDrtResults,
-        'eis',
-        () => projectEpochRef.current === startedEpoch,
-      );
-      if (projectEpochRef.current !== startedEpoch) return;
-      if (out) onNotify(`已导出原生 DRT 工作簿: ${out}`, 'ok');
-    } catch (err) {
-      if (projectEpochRef.current === startedEpoch) {
-        onNotify(`导出 DRT 失败: ${String(err)}`, 'err');
-      }
-    }
-  };
-
-  const handleExportOriginOpju = async () => {
-    const targetSpectra =
-      liveBatchItems.length > 0 ? liveBatchItems.map((it) => it.spectrum) : spectra;
-    if (targetSpectra.length < 2) {
-      onNotify('至少需要 2 张谱图，才可导出 3D 原位阻抗与演化 Origin 工程 (.opju)。', 'warn');
-      return;
-    }
-
-    const startedEpoch = projectEpochRef.current;
-    const targetFits = targetSpectra.map((sp) => fitsByKey[spectrumKey(sp)] ?? null);
-    const matchingDrt = targetSpectra
-      .map((sp) => nativeDrtByIdentity[spectrumDrtIdentity(sp)])
-      .filter((x): x is NativeDrtResult => Boolean(x));
-
-    try {
-      setBusyText('正在调用本机 OriginPro 生成 .opju 工程（3D 原位阻抗 + Rct + DRT）…');
-      const saved = await exportEisOriginOpju(
-        targetSpectra,
-        targetFits,
-        matchingDrt,
-        'ElectrochemMaster_EIS_Origin',
-        undefined,
-        originStylePreset,
-        () => projectEpochRef.current === startedEpoch,
-      );
-      if (projectEpochRef.current !== startedEpoch) return;
-      if (saved) onNotify(`已生成 Origin 工程 (.opju): ${saved}`, 'ok');
-    } catch (err) {
-      if (projectEpochRef.current === startedEpoch) {
-        const msg = err instanceof Error ? err.message : String(err);
-        onNotify(`Origin (.opju) 导出失败: ${msg}`, 'err');
-      }
-    } finally {
-      setBusyText(null);
-    }
-  };
+  const {
+    handleExportSingle,
+    handleRunNativeDrt,
+    handleExportNativeDrt,
+    handleExportBatch,
+    handleExportOriginOpju,
+  } = useEisExportAndDrtActions({
+    spectra,
+    selected,
+    currentFit,
+    currentPotential,
+    currentNeedsRefit: currentBadge.needsRefit,
+    fitsByKey,
+    liveBatchItems,
+    exportFmt,
+    originStylePreset,
+    drtScope,
+    drtLambdaMode,
+    drtManualLambda,
+    drtPpd,
+    drtInductanceMode,
+    nativeDrtResults,
+    nativeDrtByIdentity,
+    nativeDrtByIdentityRef,
+    drtCacheMetaRef,
+    projectEpochRef,
+    recordDrtBatch,
+    setBusyText,
+    onNotify,
+  });
 
   const filteredQueue = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -1370,6 +1290,13 @@ export function EisWorkbench({
                     <span className="ecm-meta-chip">{selected.freq_hz.length} 频点</span>
                   </>
                 )}
+                {subTab === 'derived' && (
+                  <>
+                    <strong>物理派生量分析</strong>
+                    <span className="ecm-meta-chip">{shortEisName(selected.metadata.file_path)}</span>
+                    <span className="ecm-meta-chip">Warburg · C_eff · σ · C*(ω)</span>
+                  </>
+                )}
                 {subTab === 'batch' && (
                   <>
                     <strong>批量拟合与趋势分析</strong>
@@ -1424,6 +1351,16 @@ export function EisWorkbench({
                     onClick={() => setSubTab('single')}
                   >
                     单谱精修
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-tab-key="derived"
+                    aria-selected={subTab === 'derived'}
+                    className={subTab === 'derived' ? 'is-active' : ''}
+                    onClick={() => setSubTab('derived')}
+                  >
+                    物理派生量
                   </button>
                   <button
                     type="button"
@@ -1495,6 +1432,19 @@ export function EisWorkbench({
               />
             )}
 
+            {subTab === 'derived' && (
+              <EisDerivedCanvas
+                spectrum={selected}
+                fit={currentFit}
+                isFitDirty={currentBadge.needsRefit}
+                excludedIndices={currentExcludedSet}
+                state={selectedDerivedState}
+                onChangeState={updateSelectedDerivedState}
+                selectedPointIdx={selectedPointIdx}
+                onSelectPoint={setSelectedPointIdx}
+              />
+            )}
+
             {subTab === 'single' && (
               <EisSingleCanvas
                 selected={selected}
@@ -1540,20 +1490,24 @@ export function EisWorkbench({
             <h2>
               {subTab === 'single'
                 ? '单谱模型与诊断'
-                : subTab === 'batch'
-                  ? '批量条件与队列统计'
-                  : 'DRT 反演参数'}
+                : subTab === 'derived'
+                  ? '物理派生量参数'
+                  : subTab === 'batch'
+                    ? '批量条件与队列统计'
+                    : 'DRT 反演参数'}
             </h2>
             <p>
               {spectra.length === 0
                 ? '导入谱图后自动激活对应参数面板'
                 : subTab === 'single'
                   ? '等效电路、频段过滤与拟合诊断'
-                  : subTab === 'batch'
-                    ? '批量拟合策略、缺失标记与预览'
-                    : drtMode === 'native'
-                      ? '正则化与离散网格密度设定'
-                      : 'MATLAB DRTtools 桥接参数'}
+                  : subTab === 'derived'
+                    ? 'Warburg 窗口、几何标定与复电容配置'
+                    : subTab === 'batch'
+                      ? '批量拟合策略、缺失标记与预览'
+                      : drtMode === 'native'
+                        ? 'L-DRT 电感联合与 GCV/L-curve 选参'
+                        : 'MATLAB DRTtools 桥接参数'}
             </p>
           </div>
         </div>
@@ -1617,6 +1571,19 @@ export function EisWorkbench({
                 />
               )}
 
+              {subTab === 'derived' && (
+                <EisDerivedInspector
+                  spectrum={selected}
+                  fit={currentFit}
+                  isFitDirty={currentBadge.needsRefit}
+                  excludedIndices={currentExcludedSet}
+                  state={selectedDerivedState}
+                  onChangeState={updateSelectedDerivedState}
+                  busyText={busyText}
+                  onNotify={(msg, tone) => onNotify(msg, tone)}
+                />
+              )}
+
               {subTab === 'batch' && (
                 <EisBatchInspector
                   spectra={spectra}
@@ -1652,17 +1619,19 @@ export function EisWorkbench({
                   spectraCount={spectra.length}
                   drtMode={drtMode}
                   drtScope={drtScope}
-                  drtAutoLambda={drtAutoLambda}
+                  drtLambdaMode={drtLambdaMode}
                   drtManualLambda={drtManualLambda}
                   drtPpd={drtPpd}
+                  drtInductanceMode={drtInductanceMode}
                   nativeDrtResultsCount={nativeDrtResults.length}
                   busyText={busyText}
                   matlab={matlabBridge}
                   onChangeDrtMode={setDrtMode}
                   onChangeDrtScope={setDrtScope}
-                  onChangeDrtAutoLambda={setDrtAutoLambda}
+                  onChangeDrtLambdaMode={setDrtLambdaMode}
                   onChangeDrtManualLambda={setDrtManualLambda}
                   onChangeDrtPpd={setDrtPpd}
+                  onChangeDrtInductanceMode={setDrtInductanceMode}
                   onRunNativeDrt={handleRunNativeDrt}
                   onExportNativeDrt={handleExportNativeDrt}
                 />

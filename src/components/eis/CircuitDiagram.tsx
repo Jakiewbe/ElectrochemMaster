@@ -54,6 +54,56 @@ export function CircuitDiagram({
   const resolved = fit?.model_key ?? (modelKey === 'auto' ? 'zview_segmented_rq_rwo' : modelKey);
   const p = fit?.parameters ?? {};
 
+  if (resolved === 'zview_tlm_blocking' || resolved === 'zview_tlm_faradaic') {
+    const isFaradaic = resolved === 'zview_tlm_faradaic';
+    return (
+      <div className="ecm-circuit-card" aria-label="多孔电极传输线等效电路拓扑图">
+        <div className="ecm-circuit-card__head">
+          <span>
+            等效电路拓扑 · {isFaradaic ? 'Rs + TLM_faradaic (R_ion, R_ct∥Q_dl)' : 'Rs + TLM_blocking (R_ion, Q_dl)'}
+          </span>
+        </div>
+        <svg viewBox="0 0 360 96" className="ecm-svg" aria-hidden="true">
+          <circle cx="14" cy="48" r="3" fill="var(--ecm-accent)" />
+          <line x1="17" y1="48" x2="36" y2="48" stroke="var(--ecm-circuit-wire)" strokeWidth="1.6" />
+          <rect x="36" y="40" width="40" height="16" rx="2" fill="var(--ecm-surface-card)" stroke="var(--ecm-accent)" strokeWidth="1.5" />
+          <text x="56" y="51" textAnchor="middle" fill="var(--ecm-text)" fontSize="10" fontWeight="600">Rs</text>
+          {p.Rs !== undefined && (
+            <text x="56" y="69" textAnchor="middle" fill="var(--ecm-circuit-rs)" fontSize="8.5" fontFamily="var(--ecm-font-plot)">
+              {fmtShortOhm(p.Rs)}
+            </text>
+          )}
+          <line x1="76" y1="48" x2="108" y2="48" stroke="var(--ecm-circuit-wire)" strokeWidth="1.6" />
+          <rect x="108" y="20" width="212" height="56" rx="4" fill="var(--ecm-surface-card)" stroke="var(--ecm-circuit-cpe)" strokeWidth="1.5" strokeDasharray="4 2" />
+          <text x="214" y="38" textAnchor="middle" fill="var(--ecm-text)" fontSize="10" fontWeight="600">
+            {isFaradaic ? '单轨闭端多孔传输线 (r_ion ∥ [R_ct ∥ Q_dl])' : '单轨闭端阻塞传输线 (r_ion ∥ Q_dl)'}
+          </text>
+          <text x="214" y="56" textAnchor="middle" fill="var(--ecm-circuit-cpe)" fontSize="8.8" fontFamily="var(--ecm-font-plot)">
+            {p.R_ion !== undefined ? `R_ion=${fmtShortOhm(p.R_ion)}` : 'R_ion'}
+            {isFaradaic && p.R_ct !== undefined ? ` · R_ct=${fmtShortOhm(p.R_ct)}` : ''}
+            {p.Q_dl !== undefined ? ` · Q=${fmtShortCpe(p.Q_dl, p.n_dl)}` : ''}
+          </text>
+          <line x1="320" y1="48" x2="342" y2="48" stroke="var(--ecm-circuit-wire)" strokeWidth="1.6" />
+          <circle cx="345" cy="48" r="3" fill="var(--ecm-accent)" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (resolved.startsWith('custom:')) {
+    const expr = resolved.slice('custom:'.length).trim() || modelKey.replace(/^custom:/, '');
+    return (
+      <div className="ecm-circuit-card" aria-label="自定义串并联等效电路拓扑">
+        <div className="ecm-circuit-card__head">
+          <span>自定义等效电路 · {fit?.model_label || expr}</span>
+        </div>
+        <div style={{ padding: '8px 12px', fontSize: 12, fontFamily: 'var(--ecm-font-mono)', color: 'var(--ecm-text)', wordBreak: 'break-all' }}>
+          {expr}
+        </div>
+      </div>
+    );
+  }
+
   if (resolved === 'zview_blocking_rq_q') {
     return (
       <div className="ecm-circuit-card" aria-label="阻塞/对称电池等效电路拓扑图">

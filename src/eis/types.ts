@@ -139,6 +139,16 @@ export interface BatchSummary {
   n_failed: number;
 }
 
+export type NativeDrtLambdaMode = 'default' | 'manual' | 'gcv' | 'l_curve';
+
+export interface DrtLambdaCandidate {
+  lambda: number;
+  residual_norm: number;
+  roughness_norm: number;
+  gcv_score: number;
+  effective_dof: number;
+}
+
 export interface NativeDrtPeak {
   tau_s: number;
   log10_tau: number;
@@ -153,6 +163,8 @@ export interface NativeDrtResult {
   lambda_used: number;
   lambda_source: string;
   rs_ohm: number;
+  l_henry?: number;
+  inductance_mode?: number;
   tau_s: number[];
   log10_tau: number[];
   gamma_ohm: number[];
@@ -160,6 +172,8 @@ export interface NativeDrtResult {
   pred_imag_ohm: number[];
   rms_rel_residual_pct: number;
   peaks: NativeDrtPeak[];
+  lambda_scan?: DrtLambdaCandidate[];
+  selection_warning?: string | null;
 }
 
 export interface MatlabDrtRequest {

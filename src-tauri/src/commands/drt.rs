@@ -7,7 +7,8 @@ use eismaster_core::matlab_drt::{
 };
 use eismaster_core::models::SpectrumData;
 use eismaster_core::native_drt::{
-    compute_native_drt, export_native_drt_workbook, NativeDrtResult,
+    compute_native_drt_batch, export_native_drt_workbook, NativeDrtOptions, NativeDrtResult,
+    DEFAULT_RBF_FWHM_COEFF,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{command, Emitter};
@@ -20,44 +21,19 @@ pub async fn compute_native_drt_cmd(
     lambda_reg: Option<f64>,
     points_per_decade: Option<usize>,
     high_precision: Option<bool>,
+    inductance_mode: Option<u32>,
+    lambda_mode: Option<String>,
 ) -> Result<Vec<NativeDrtResult>, String> {
     run_blocking(move || {
-        if spectra.is_empty() {
-            return Err("请先导入并选择至少一张阻抗谱图。".to_string());
-        }
-        let ppd = points_per_decade.unwrap_or(15);
-        let hp = high_precision.unwrap_or(false);
-        if spectra.len() == 1 {
-            return Ok(vec![compute_native_drt(&spectra[0], lambda_reg, ppd, hp)?]);
-        }
-
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(spectra.len());
-        let chunk_size = spectra.len().div_ceil(workers);
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = spectra
-                .chunks(chunk_size)
-                .map(|chunk| {
-                    scope.spawn(move || -> Result<Vec<NativeDrtResult>, String> {
-                        let mut part = Vec::with_capacity(chunk.len());
-                        for sp in chunk {
-                            part.push(compute_native_drt(sp, lambda_reg, ppd, hp)?);
-                        }
-                        Ok(part)
-                    })
-                })
-                .collect();
-            let mut out = Vec::with_capacity(spectra.len());
-            for handle in handles {
-                let part = handle
-                    .join()
-                    .map_err(|_| "原生 DRT 并行线程执行异常".to_string())??;
-                out.extend(part);
-            }
-            Ok(out)
-        })
+        let opts = NativeDrtOptions {
+            lambda_reg,
+            lambda_mode,
+            points_per_decade: points_per_decade.unwrap_or(15),
+            high_precision: high_precision.unwrap_or(false),
+            fwhm_coeff: DEFAULT_RBF_FWHM_COEFF,
+            inductance_mode: inductance_mode.unwrap_or(1),
+        };
+        compute_native_drt_batch(&spectra, &opts)
     })
     .await
 }
@@ -103,36 +79,16 @@ pub struct MatlabDrtRequest {
     pub logtau_breaks: Option<Vec<f64>>,
 }
 
-fn default_method() -> String {
-    "simple".to_string()
-}
-fn default_drt_type() -> u32 {
-    2
-}
-fn default_lambda() -> f64 {
-    1e-3
-}
-fn default_coeff() -> f64 {
-    0.5
-}
-fn default_inductance() -> u32 {
-    1
-}
-fn default_derivative() -> String {
-    "1st-order".to_string()
-}
-fn default_data_used() -> String {
-    "Combined Re-Im Data".to_string()
-}
-fn default_shape() -> String {
-    "FWHM Coefficient".to_string()
-}
-fn default_line_x() -> String {
-    "logtau".to_string()
-}
-fn default_logtau_breaks() -> Vec<f64> {
-    vec![-3.0, 0.0]
-}
+fn default_method() -> String { "simple".to_string() }
+fn default_drt_type() -> u32 { 2 }
+fn default_lambda() -> f64 { 1e-3 }
+fn default_coeff() -> f64 { 0.5 }
+fn default_inductance() -> u32 { 1 }
+fn default_derivative() -> String { "1st-order".to_string() }
+fn default_data_used() -> String { "Combined Re-Im Data".to_string() }
+fn default_shape() -> String { "FWHM Coefficient".to_string() }
+fn default_line_x() -> String { "logtau".to_string() }
+fn default_logtau_breaks() -> Vec<f64> { vec![-3.0, 0.0] }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MatlabProgressPayload {
@@ -235,10 +191,7 @@ pub async fn export_workbook_from_drt_dir(req: ExportFromDrtDirRequest) -> Resul
 
         let mut curves = Vec::new();
         for path in &drt_files {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown");
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
             let orig_stem = stem.strip_suffix("_DRT").unwrap_or(stem);
             let label = label_from_stem(orig_stem);
             if let Ok(curve) = parse_drt_file(path, label) {
@@ -259,11 +212,7 @@ pub async fn export_workbook_from_drt_dir(req: ExportFromDrtDirRequest) -> Resul
         write_drt_workbook(out, &curves, x_axis, &req.logtau_breaks)
             .map_err(|e| format!("XLSX 写入失败: {e}"))?;
 
-        Ok(format!(
-            "已将 {} 条 DRT 曲线导出至 {}",
-            curves.len(),
-            out.display()
-        ))
+        Ok(format!("已将 {} 条 DRT 曲线导出至 {}", curves.len(), out.display()))
     })
     .await
 }

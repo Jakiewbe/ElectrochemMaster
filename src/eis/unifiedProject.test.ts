@@ -51,6 +51,16 @@ describe('unified .ecproject archive', () => {
         ccCurves: demo.ccCurves,
         voltageOverrides: { [demo.spectra[0].metadata.file_path]: '3.12' },
         tempOverrides: { [demo.spectra[0].metadata.file_path]: '25' },
+        eisDerivedByKey: {
+          [demo.spectra[0].metadata.file_path]: {
+            subView: 'warburg',
+            areaValue: '1.54',
+          },
+        },
+        conductivityArrhenius: {
+          form: 'ln_sigma_t',
+          thicknessValue: '420',
+        },
       },
       fakePulseBlob,
     );
@@ -69,6 +79,10 @@ describe('unified .ecproject archive', () => {
     expect(restored.workbench.eisBatchConfig?.mode).toBe('per_spectrum');
     expect(restored.workbench.voltageOverrides[demo.spectra[0].metadata.file_path]).toBe('3.12');
     expect(restored.workbench.tempOverrides[demo.spectra[0].metadata.file_path]).toBe('25');
+    expect(
+      restored.workbench.eisDerivedByKey?.[demo.spectra[0].metadata.file_path]?.areaValue,
+    ).toBe('1.54');
+    expect(restored.workbench.conductivityArrhenius?.form).toBe('ln_sigma_t');
     expect(restored.pulseArchiveBlob).not.toBeNull();
     expect(restored.recoveryWarning).toBeUndefined();
     const pulseRestoredBytes = new Uint8Array(await restored.pulseArchiveBlob!.arrayBuffer());

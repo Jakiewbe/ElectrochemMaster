@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MainModule, NotifyOptions } from './app/workbenchTypes';
 import {
   STORAGE_KEYS,
@@ -11,10 +11,10 @@ import { subscribeWebviewDragDrop } from './platform/tauriRuntime';
 import {
   AppToastBanner,
   GlobalDropOverlay,
-  WorkspaceSkeleton,
   type ToastNotice,
 } from './shell/AppOverlays';
 import { NavigationRail } from './shell/NavigationRail';
+import { WorkbenchStageViews } from './shell/WorkbenchStageViews';
 import { useWorkbenchSession } from './shell/useWorkbenchSession';
 import {
   PLOT_SURFACE_PINNED_STORAGE_KEY,
@@ -28,11 +28,6 @@ import {
   type PlotSurfaceMode,
   type ThemeMode,
 } from './theme';
-
-const EisWorkbench = lazy(() => import('./workspaces/EisWorkbench'));
-const PulseWorkbench = lazy(() => import('./workspaces/PulseWorkbench'));
-const CcWorkbench = lazy(() => import('./workspaces/CcWorkbench'));
-const CrossModalWorkbench = lazy(() => import('./workspaces/CrossModalWorkbench'));
 
 const LAST_MODULE_STORAGE_KEY = STORAGE_KEYS.lastModule;
 const RAIL_COLLAPSED_STORAGE_KEY = STORAGE_KEYS.railCollapsed;
@@ -325,111 +320,13 @@ export default function App() {
       <main className="ecm-stage" id="ecm-main-stage">
         <GlobalDropOverlay active={isGlobalDragging} />
         <AppToastBanner toast={toast} onDismiss={dismissToast} />
-
-        {/* VIEW 1: EIS & DRT */}
-        {mountedModules.has('eis') && (
-          <div
-            className={activeModule === 'eis' ? 'ecm-view-panel' : undefined}
-            style={{ display: activeModule === 'eis' ? 'contents' : 'none' }}
-          >
-            <Suspense fallback={<WorkspaceSkeleton />}>
-              <EisWorkbench
-                spectra={session.eisSpectra}
-                setSpectra={session.setEisSpectra}
-                fitsByKey={session.eisFitsByKey}
-                setFitsByKey={session.setEisFitsByKey}
-                settingsByKey={session.eisSettingsByKey}
-                setSettingsByKey={session.setEisSettingsByKey}
-                dirtyByKey={session.eisDirtyByKey}
-                setDirtyByKey={session.setEisDirtyByKey}
-                batchConfig={session.eisBatchConfig}
-                setBatchConfig={session.setEisBatchConfig}
-                linKkByKey={session.eisLinKkByKey}
-                setLinKkByKey={session.setEisLinKkByKey}
-                voltageOverrides={session.voltageOverrides}
-                setVoltageOverrides={session.setVoltageOverrides}
-                projectEpoch={session.projectEpoch}
-                externalAutoFitBatch={session.eisAutoFitBatch}
-                onExternalAutoFitConsumed={() => session.setEisAutoFitBatch(null)}
-                onLoadDemo={session.handleLoadDemo}
-                onNotify={notify}
-              />
-            </Suspense>
-          </div>
-        )}
-
-        {/* VIEW 2: PULSELAB GITT & DCR */}
-        {mountedModules.has('pulse') && (
-          <div
-            className={activeModule === 'pulse' ? 'ecm-view-panel' : undefined}
-            style={{ display: activeModule === 'pulse' ? 'contents' : 'none' }}
-          >
-            <Suspense fallback={<WorkspaceSkeleton />}>
-              <PulseWorkbench
-                projectEpoch={session.projectEpoch}
-                externalPulseBatches={session.incomingPulseBatches}
-                externalProjectHandoffs={session.incomingProjectHandoffs}
-                onConsumePulseBatch={(id) =>
-                  session.setIncomingPulseBatches((cur) => cur.filter((b) => b.id !== id))
-                }
-                onConsumeProjectHandoff={(id) =>
-                  session.setIncomingProjectHandoffs((cur) => cur.filter((h) => h.id !== id))
-                }
-                onStatsChange={session.setPulseStats}
-                onCrossModalChange={session.setPulsePayload}
-                projectBridgeRef={session.pulseBridgeRef}
-                onNotify={notify}
-              />
-            </Suspense>
-          </div>
-        )}
-
-        {/* VIEW 3: CHI CC CURVES */}
-        {mountedModules.has('cc') && (
-          <div
-            className={activeModule === 'cc' ? 'ecm-view-panel' : undefined}
-            style={{ display: activeModule === 'cc' ? 'contents' : 'none' }}
-          >
-            <Suspense fallback={<WorkspaceSkeleton />}>
-              <CcWorkbench
-                curves={session.ccCurves}
-                setCurves={session.setCcCurves}
-                currentMaInput={session.ccCurrentMaInput}
-                setCurrentMaInput={session.setCcCurrentMaInput}
-                activeMassMgInput={session.ccActiveMassMgInput}
-                setActiveMassMgInput={session.setCcActiveMassMgInput}
-                projectEpoch={session.projectEpoch}
-                onNotify={notify}
-              />
-            </Suspense>
-          </div>
-        )}
-
-        {/* VIEW 4: CROSS-MODAL KINETIC CORRELATION */}
-        {mountedModules.has('cross') && (
-          <div
-            className={activeModule === 'cross' ? 'ecm-view-panel' : undefined}
-            style={{ display: activeModule === 'cross' ? 'contents' : 'none' }}
-          >
-            <Suspense fallback={<WorkspaceSkeleton />}>
-              <CrossModalWorkbench
-                eisSpectra={session.eisSpectra}
-                eisFitsByKey={session.eisFitsByKey}
-                eisDirtyByKey={session.eisDirtyByKey}
-                ccCurves={session.ccCurves}
-                pulsePayload={session.pulsePayload}
-                voltageOverrides={session.voltageOverrides}
-                setVoltageOverrides={session.setVoltageOverrides}
-                tempOverrides={session.tempOverrides}
-                setTempOverrides={session.setTempOverrides}
-                projectEpoch={session.projectEpoch}
-                onLoadDemo={session.handleLoadDemo}
-                onJumpToModule={(m) => switchModule(m)}
-                onNotify={notify}
-              />
-            </Suspense>
-          </div>
-        )}
+        <WorkbenchStageViews
+          activeModule={activeModule}
+          mountedModules={mountedModules}
+          session={session}
+          onSwitchModule={switchModule}
+          onNotify={notify}
+        />
       </main>
     </div>
   );

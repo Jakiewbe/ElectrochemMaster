@@ -3,6 +3,7 @@ use std::path::Path;
 pub mod cc;
 pub mod chi_bin;
 pub mod chi_txt;
+pub mod circuit_expr;
 pub mod circuits;
 pub mod drt;
 pub mod drt_export;

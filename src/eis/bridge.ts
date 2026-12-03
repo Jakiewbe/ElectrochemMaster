@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import type { XlsxCellValue } from '../platform/xlsx';
 import { saveExportBlob } from '../platform/fileExport';
 import { isTauriRuntime } from '../platform/tauriRuntime';
+import { buildBrowserCcExportSheets, buildBrowserEisExportSheets } from './fallbackExporters';
 import { parseCcBytesFallback, parseEisBytesFallback } from './fallbackParsers';
 import type {
   BatchSpectrumSpec,
@@ -14,6 +14,7 @@ import type {
   LinKkResult,
   MatlabDrtRequest,
   MatlabDrtResult,
+  NativeDrtLambdaMode,
   NativeDrtResult,
   SpectrumData,
 } from './types';
@@ -203,75 +204,7 @@ export async function exportEisData(
     return written.join(', ');
   }
 
-  const columns = ['label', 'file', 'Rs', 'Rct', 'Rsei', 'Wo_R', 'Wo_T', 'Wo_P'];
-  const rctRows: Record<string, XlsxCellValue>[] = spectra.map((s, idx) => {
-    const stem = s.metadata.file_path.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
-    const f = fits[idx];
-    return {
-      label: stem,
-      file: stem,
-      Rs: f?.parameters.Rs ?? null,
-      Rct: f?.parameters.Rct ?? null,
-      Rsei: f?.parameters.Rsei ?? null,
-      Wo_R: f?.parameters.Wo_R ?? null,
-      Wo_T: f?.parameters.Wo_T ?? null,
-      Wo_P: f?.parameters.Wo_P ?? null,
-    };
-  });
-  const sheets: Array<{ name: string; columns: string[]; rows: Record<string, XlsxCellValue>[] }> = [
-    { name: 'rs_rct', columns, rows: rctRows },
-  ];
-  const drtList = auditMeta?.drtResults ?? [];
-  if (drtList.length > 0) {
-    const peakCols = [
-      'label',
-      'lambda_used',
-      'rs_ohm',
-      'rms_rel_residual_pct',
-      'peak_index',
-      'tau_s',
-      'log10_tau',
-      'characteristic_freq_hz',
-      'gamma_peak_ohm',
-      'area_r_ohm',
-      'cpe_n_est',
-    ];
-    const peakRows: Record<string, XlsxCellValue>[] = [];
-    for (const d of drtList) {
-      if (d.peaks.length === 0) {
-        peakRows.push({
-          label: d.file_label,
-          lambda_used: d.lambda_used,
-          rs_ohm: d.rs_ohm,
-          rms_rel_residual_pct: d.rms_rel_residual_pct,
-          peak_index: null,
-          tau_s: null,
-          log10_tau: null,
-          characteristic_freq_hz: null,
-          gamma_peak_ohm: null,
-          area_r_ohm: null,
-          cpe_n_est: null,
-        });
-      } else {
-        d.peaks.forEach((p, pi) => {
-          peakRows.push({
-            label: d.file_label,
-            lambda_used: d.lambda_used,
-            rs_ohm: d.rs_ohm,
-            rms_rel_residual_pct: d.rms_rel_residual_pct,
-            peak_index: pi + 1,
-            tau_s: p.tau_s,
-            log10_tau: p.log10_tau,
-            characteristic_freq_hz: p.characteristic_freq_hz,
-            gamma_peak_ohm: p.gamma_peak_ohm,
-            area_r_ohm: p.area_r_ohm,
-            cpe_n_est: p.cpe_n_est,
-          });
-        });
-      }
-    }
-    sheets.push({ name: 'drt_peaks', columns: peakCols, rows: peakRows });
-  }
+  const sheets = buildBrowserEisExportSheets(spectra, fits, auditMeta?.drtResults ?? []);
   const { createXlsxWorkbook } = await import('../platform/xlsx');
   if (shouldContinue && !shouldContinue()) return null;
   const blob = await createXlsxWorkbook(sheets);
@@ -280,11 +213,17 @@ export async function exportEisData(
   return `${suggestedStem}.xlsx`;
 }
 
+export interface NativeDrtInvokeOptions {
+  inductanceMode?: number;
+  lambdaMode?: NativeDrtLambdaMode;
+}
+
 export async function computeNativeDrt(
   spectra: SpectrumData[],
   lambdaReg: number | null,
   pointsPerDecade = 15,
   highPrecision = false,
+  options?: NativeDrtInvokeOptions,
 ): Promise<NativeDrtResult[]> {
   if (isTauriRuntime()) {
     return invoke<NativeDrtResult[]>('compute_native_drt_cmd', {
@@ -292,6 +231,8 @@ export async function computeNativeDrt(
       lambdaReg,
       pointsPerDecade,
       highPrecision,
+      inductanceMode: options?.inductanceMode ?? null,
+      lambdaMode: options?.lambdaMode ?? null,
     });
   }
   throw new Error('原生 Debye–Tikhonov NNLS DRT 求解需在桌面端运行。');
@@ -409,32 +350,10 @@ export async function exportCcCurves(
     return written.join(', ');
   }
 
-  const columns = [
-    'sample_id',
-    'mode',
-    'total_time_s',
-    'segment_time_s',
-    'voltage_v',
-    'segment_index',
-    'source_file',
-  ];
-  const curveRows: Record<string, XlsxCellValue>[] = [];
-  for (const c of curves) {
-    for (let i = 0; i < c.voltage_v.length; i++) {
-      curveRows.push({
-        sample_id: c.sample_id,
-        mode: c.mode,
-        total_time_s: c.total_time_s[i],
-        segment_time_s: c.segment_time_s[i],
-        voltage_v: c.voltage_v[i],
-        segment_index: c.segment_index[i],
-        source_file: c.source_file[i],
-      });
-    }
-  }
+  const sheets = buildBrowserCcExportSheets(curves);
   const { createXlsxWorkbook } = await import('../platform/xlsx');
   if (shouldContinue && !shouldContinue()) return null;
-  const blob = await createXlsxWorkbook([{ name: 'cc_curve', columns, rows: curveRows }]);
+  const blob = await createXlsxWorkbook(sheets);
   if (shouldContinue && !shouldContinue()) return null;
   await saveExportBlob(`${suggestedStem}.xlsx`, blob);
   return `${suggestedStem}.xlsx`;

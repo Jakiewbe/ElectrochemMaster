@@ -1,0 +1,633 @@
+import { linearRegression } from './math/statistics';
+
+export const FARADAY_C_PER_MOL = 96485.33212;
+export const GAS_CONSTANT_J_PER_MOL_K = 8.314462618;
+export const CELSIUS_TO_KELVIN_OFFSET = 273.15;
+const TWO_PI = 2 * Math.PI;
+const MIN_IMPEDANCE_MOD_SQ_OHM2 = 1e-24;
+
+export type LengthUnit = 'um' | 'mm' | 'cm' | 'm';
+export type AreaUnit = 'mm2' | 'cm2' | 'm2';
+export type ConcentrationUnit = 'mol_L' | 'mol_cm3' | 'mol_m3';
+export type DerivedQcStatus = 'pass' | 'review' | 'rejected';
+
+const LENGTH_TO_M: Record<LengthUnit, number> = { um: 1e-6, mm: 1e-3, cm: 1e-2, m: 1 };
+const AREA_TO_M2: Record<AreaUnit, number> = { mm2: 1e-6, cm2: 1e-4, m2: 1 };
+const CONC_TO_MOL_M3: Record<ConcentrationUnit, number> = { mol_L: 1e3, mol_cm3: 1e6, mol_m3: 1 };
+
+export const lengthToMeters = (value: number, unit: LengthUnit): number => value * LENGTH_TO_M[unit];
+export const lengthToCm = (value: number, unit: LengthUnit): number => lengthToMeters(value, unit) * 100;
+export const areaToSquareMeters = (value: number, unit: AreaUnit): number => value * AREA_TO_M2[unit];
+export const areaToCm2 = (value: number, unit: AreaUnit): number => areaToSquareMeters(value, unit) * 1e4;
+export const concentrationToMolPerM3 = (value: number, unit: ConcentrationUnit): number =>
+  value * CONC_TO_MOL_M3[unit];
+export const celsiusToKelvin = (temperatureC: number): number => temperatureC + CELSIUS_TO_KELVIN_OFFSET;
+export const diffusivityM2sToCm2s = (dM2PerS: number): number => dM2PerS * 1e4;
+export const conductivitySmToMsCm = (sigmaSPerM: number): number => sigmaSPerM * 10;
+export const conductivitySmToSCm = (sigmaSPerM: number): number => sigmaSPerM * 0.01;
+
+function toIndexSet(indices?: ReadonlySet<number> | readonly number[] | null): ReadonlySet<number> {
+  if (!indices) return new Set<number>();
+  return indices instanceof Set ? indices : new Set<number>(indices as readonly number[]);
+}
+
+const finiteOrNull = (v: number | null | undefined): number | null =>
+  v !== null && v !== undefined && Number.isFinite(v) ? v : null;
+
+export type WarburgDiffusivityMode = 'thermodynamic_slope' | 'ideal_dilute';
+export type WarburgApproximationTag = 'general_host_thermodynamic' | 'ideal_nernstian' | 'none';
+export type WarburgQcCode =
+  | 'insufficient_points'
+  | 'degenerate_frequency_span'
+  | 'non_positive_real_slope'
+  | 'low_real_r_squared'
+  | 'blocking_capacitive_tail'
+  | 'semicircle_overlap_tail'
+  | 'missing_electrode_area'
+  | 'missing_electron_count'
+  | 'missing_thermodynamic_slope'
+  | 'missing_concentration'
+  | 'missing_temperature'
+  | 'moderate_slope_asymmetry'
+  | 'moderate_linearity'
+  | 'high_endpoint_sensitivity';
+
+export interface WarburgDiffusionInput {
+  freqHz: readonly number[];
+  zRealOhm: readonly number[];
+  zImagOhm: readonly number[];
+  fMinHz?: number | null;
+  fMaxHz?: number | null;
+  excludedIndices?: ReadonlySet<number> | readonly number[] | null;
+  mode?: WarburgDiffusivityMode;
+  areaM2?: number | null;
+  areaCm2?: number | null;
+  electronCount?: number | null;
+  absDeDcVm3PerMol?: number | null;
+  temperatureK?: number | null;
+  concentrationMolPerM3?: number | null;
+}
+
+export interface WarburgRegressionPoint {
+  specIndex: number;
+  freqHz: number;
+  omegaRadPerS: number;
+  invSqrtOmegaS05: number;
+  zRealOhm: number;
+  negZImagOhm: number;
+  fittedZRealOhm: number | null;
+  fittedNegZImagOhm: number | null;
+  residualRealOhm: number | null;
+  residualImagOhm: number | null;
+}
+
+export interface WarburgDiffusionResult {
+  mode: WarburgDiffusivityMode;
+  approximation: WarburgApproximationTag;
+  points: WarburgRegressionPoint[];
+  effectiveFMinHz: number | null;
+  effectiveFMaxHz: number | null;
+  sigmaRealOhmS05: number | null;
+  sigmaImagOhmS05: number | null;
+  interceptRealOhm: number | null;
+  interceptImagOhm: number | null;
+  rSquaredReal: number | null;
+  rSquaredImag: number | null;
+  slopeSeRealOhmS05: number | null;
+  slopeSeImagOhmS05: number | null;
+  slopeRatio: number | null;
+  warburgAngleDeg: number | null;
+  meanPhaseDeviationDeg: number | null;
+  endpointSensitivityRel: number | null;
+  diffusivityM2PerS: number | null;
+  diffusivityCm2PerS: number | null;
+  qcStatus: DerivedQcStatus;
+  qcCodes: WarburgQcCode[];
+  qcMessages: string[];
+}
+
+export function computeWarburgDiffusion(input: WarburgDiffusionInput): WarburgDiffusionResult {
+  const mode: WarburgDiffusivityMode = input.mode ?? 'ideal_dilute';
+  const excluded = toIndexSet(input.excludedIndices);
+  const fMin = finiteOrNull(input.fMinHz);
+  const fMax = finiteOrNull(input.fMaxHz);
+  const nTotal = Math.min(input.freqHz.length, input.zRealOhm.length, input.zImagOhm.length);
+
+  const rawPts: Array<{ specIndex: number; freqHz: number; omegaRadPerS: number; invSqrtOmegaS05: number; zRealOhm: number; negZImagOhm: number }> = [];
+  for (let i = 0; i < nTotal; i += 1) {
+    const f = input.freqHz[i];
+    const zr = input.zRealOhm[i];
+    const zi = input.zImagOhm[i];
+    if (excluded.has(i) || !Number.isFinite(f) || f <= 0 || !Number.isFinite(zr) || !Number.isFinite(zi)) continue;
+    if ((fMin !== null && f < fMin) || (fMax !== null && f > fMax)) continue;
+    const omega = TWO_PI * f;
+    rawPts.push({ specIndex: i, freqHz: f, omegaRadPerS: omega, invSqrtOmegaS05: 1 / Math.sqrt(omega), zRealOhm: zr, negZImagOhm: -zi });
+  }
+  rawPts.sort((a, b) => a.invSqrtOmegaS05 - b.invSqrtOmegaS05);
+
+  const xs = rawPts.map((p) => p.invSqrtOmegaS05);
+  const ysReal = rawPts.map((p) => p.zRealOhm);
+  const ysImag = rawPts.map((p) => p.negZImagOhm);
+  const regReal = rawPts.length >= 2 ? linearRegression(xs, ysReal) : null;
+  const regImag = rawPts.length >= 2 ? linearRegression(xs, ysImag) : null;
+
+  const points: WarburgRegressionPoint[] = rawPts.map((p, idx) => ({
+    ...p,
+    fittedZRealOhm: regReal ? regReal.predicted[idx] : null,
+    fittedNegZImagOhm: regImag ? regImag.predicted[idx] : null,
+    residualRealOhm: regReal ? regReal.residuals[idx] : null,
+    residualImagOhm: regImag ? regImag.residuals[idx] : null,
+  }));
+
+  const sigmaReal = regReal ? regReal.slope : null;
+  const sigmaImag = regImag ? regImag.slope : null;
+  const rSquaredReal = regReal ? Math.max(0, Math.min(1, regReal.rSquared)) : null;
+  const rSquaredImag = regImag ? Math.max(0, Math.min(1, regImag.rSquared)) : null;
+  const slopeRatio =
+    sigmaReal !== null && sigmaImag !== null && sigmaReal > 0
+      ? sigmaImag / sigmaReal
+      : sigmaReal === 0 && sigmaImag !== null && sigmaImag > 0
+        ? Number.POSITIVE_INFINITY
+        : null;
+  const warburgAngleDeg =
+    sigmaReal !== null && sigmaImag !== null ? (Math.atan2(sigmaImag, sigmaReal) * 180) / Math.PI : null;
+
+  let meanPhaseDeviationDeg: number | null = null;
+  if (rawPts.length >= 2) {
+    let devSum = 0;
+    let devCount = 0;
+    for (let k = 0; k < rawPts.length - 1; k += 1) {
+      const dZr = rawPts[k + 1].zRealOhm - rawPts[k].zRealOhm;
+      const dNegZi = rawPts[k + 1].negZImagOhm - rawPts[k].negZImagOhm;
+      if (Math.hypot(dZr, dNegZi) > 1e-15) {
+        devSum += Math.abs((Math.atan2(dNegZi, dZr) * 180) / Math.PI - 45);
+        devCount += 1;
+      }
+    }
+    if (devCount > 0) meanPhaseDeviationDeg = devSum / devCount;
+  }
+
+  let endpointSensitivityRel: number | null = null;
+  if (rawPts.length >= 4 && sigmaReal !== null && sigmaReal > 0) {
+    const dropHigh = linearRegression(xs.slice(1), ysReal.slice(1));
+    const dropLow = linearRegression(xs.slice(0, -1), ysReal.slice(0, -1));
+    if (dropHigh && dropLow) {
+      endpointSensitivityRel = Math.max(
+        Math.abs(dropHigh.slope - sigmaReal) / sigmaReal,
+        Math.abs(dropLow.slope - sigmaReal) / sigmaReal,
+      );
+    }
+  }
+
+  const qcCodes: WarburgQcCode[] = [];
+  const qcMessages: string[] = [];
+  let hardRejected = false;
+  const reject = (c: WarburgQcCode, m: string) => {
+    hardRejected = true;
+    qcCodes.push(c);
+    qcMessages.push(m);
+  };
+  const warn = (c: WarburgQcCode, m: string) => {
+    qcCodes.push(c);
+    qcMessages.push(m);
+  };
+
+  if (rawPts.length < 4) {
+    reject('insufficient_points', '低频窗口有效频点数少于 4 个，已拒算扩散系数。');
+  } else if (!regReal || !regImag) {
+    reject('degenerate_frequency_span', '低频窗口频点重合，无法执行线性回归。');
+  } else {
+    if (sigmaReal === null || sigmaReal <= 0) {
+      reject('non_positive_real_slope', '实部 Warburg 斜率 σ_real ≤ 0，已拒算扩散系数。');
+    }
+    if (rSquaredReal !== null && rSquaredReal < 0.9) {
+      reject('low_real_r_squared', `Z′ 对 ω^(-1/2) 线性度不足 (R² = ${rSquaredReal.toFixed(4)} < 0.90)。`);
+    }
+    if (slopeRatio !== null && slopeRatio > 2.0) {
+      reject(
+        'blocking_capacitive_tail',
+        `虚实斜率比 σ_imag/σ_real = ${Number.isFinite(slopeRatio) ? slopeRatio.toFixed(2) : '∞'} > 2.0，呈阻塞电容尾特征，已拒算扩散系数。`,
+      );
+    } else if (slopeRatio !== null && slopeRatio < 0.4) {
+      reject('semicircle_overlap_tail', `虚实斜率比 σ_imag/σ_real = ${slopeRatio.toFixed(2)} < 0.40，半圆重叠主导，已拒算扩散系数。`);
+    }
+  }
+
+  const areaM2In = finiteOrNull(input.areaM2);
+  const areaCm2In = finiteOrNull(input.areaCm2);
+  const resolvedAreaM2 =
+    areaM2In !== null ? areaM2In : areaCm2In !== null ? areaToSquareMeters(areaCm2In, 'cm2') : null;
+  const resolvedN = finiteOrNull(input.electronCount);
+  const absDeDc = finiteOrNull(input.absDeDcVm3PerMol);
+  const conc = finiteOrNull(input.concentrationMolPerM3);
+  const tempK = finiteOrNull(input.temperatureK);
+
+  let missingParam = false;
+  if (resolvedAreaM2 === null || resolvedAreaM2 <= 0) {
+    missingParam = true;
+    warn('missing_electrode_area', '缺少有效电极面积 A (> 0)，仅保留 Warburg 斜率 σ_W。');
+  }
+  if (resolvedN === null || resolvedN <= 0) {
+    missingParam = true;
+    warn('missing_electron_count', '缺少转移电子数 n (> 0)，暂不换算扩散系数 D。');
+  }
+  if (mode === 'thermodynamic_slope') {
+    if (absDeDc === null || absDeDc <= 0) {
+      missingParam = true;
+      warn('missing_thermodynamic_slope', '缺少热力学斜率 |dE_eq/dc| (> 0)，仅保留 Warburg 斜率 σ_W。');
+    }
+  } else {
+    if (conc === null || conc <= 0) {
+      missingParam = true;
+      warn('missing_concentration', '缺少体相活性浓度 c (> 0)，仅保留 Warburg 斜率 σ_W。');
+    }
+    if (tempK === null || tempK <= 0) {
+      missingParam = true;
+      warn('missing_temperature', '缺少绝对温度 T (> 0 K)，仅保留 Warburg 斜率 σ_W。');
+    }
+  }
+
+  if (!hardRejected) {
+    if (slopeRatio !== null && (slopeRatio < 0.75 || slopeRatio > 1.33)) {
+      warn('moderate_slope_asymmetry', `虚实斜率比 σ_imag/σ_real = ${slopeRatio.toFixed(2)} 偏离理想 1.00。`);
+    }
+    if ((rSquaredReal !== null && rSquaredReal < 0.98) || (rSquaredImag !== null && rSquaredImag < 0.9)) {
+      warn('moderate_linearity', '实部或虚部线性拟合 R² 偏低，建议微调低频窗口。');
+    }
+    if (endpointSensitivityRel !== null && endpointSensitivityRel > 0.15) {
+      warn('high_endpoint_sensitivity', `剔除窗口端点后 σ_W 波动 ${(endpointSensitivityRel * 100).toFixed(1)}%。`);
+    }
+  }
+
+  let diffusivityM2PerS: number | null = null;
+  let diffusivityCm2PerS: number | null = null;
+  let approximation: WarburgApproximationTag = 'none';
+
+  if (!hardRejected && !missingParam && sigmaReal !== null && sigmaReal > 0) {
+    const area = resolvedAreaM2 as number;
+    const nEl = resolvedN as number;
+    if (mode === 'thermodynamic_slope') {
+      const ratio = (absDeDc as number) / (nEl * FARADAY_C_PER_MOL * area * sigmaReal);
+      diffusivityM2PerS = 0.5 * ratio * ratio;
+      approximation = 'general_host_thermodynamic';
+    } else {
+      const denom = area * nEl * nEl * FARADAY_C_PER_MOL * FARADAY_C_PER_MOL * (conc as number) * sigmaReal;
+      const ratio = (GAS_CONSTANT_J_PER_MOL_K * (tempK as number)) / denom;
+      diffusivityM2PerS = 0.5 * ratio * ratio;
+      approximation = 'ideal_nernstian';
+    }
+    if (Number.isFinite(diffusivityM2PerS) && diffusivityM2PerS > 0) {
+      diffusivityCm2PerS = diffusivityM2sToCm2s(diffusivityM2PerS);
+    } else {
+      diffusivityM2PerS = null;
+    }
+  }
+
+  return {
+    mode, approximation, points,
+    effectiveFMinHz: rawPts.length > 0 ? rawPts[rawPts.length - 1].freqHz : null,
+    effectiveFMaxHz: rawPts.length > 0 ? rawPts[0].freqHz : null,
+    sigmaRealOhmS05: sigmaReal, sigmaImagOhmS05: sigmaImag,
+    interceptRealOhm: regReal ? regReal.intercept : null,
+    interceptImagOhm: regImag ? regImag.intercept : null,
+    rSquaredReal, rSquaredImag,
+    slopeSeRealOhmS05: regReal && Number.isFinite(regReal.slopeStandardError) ? regReal.slopeStandardError : null,
+    slopeSeImagOhmS05: regImag && Number.isFinite(regImag.slopeStandardError) ? regImag.slopeStandardError : null,
+    slopeRatio, warburgAngleDeg, meanPhaseDeviationDeg, endpointSensitivityRel,
+    diffusivityM2PerS, diffusivityCm2PerS,
+    qcStatus: hardRejected ? 'rejected' : qcCodes.length > 0 ? 'review' : 'pass',
+    qcCodes, qcMessages,
+  };
+}
+
+export type BrugUnavailableReason = 'missing_series_resistance' | 'invalid_branch_parameters';
+
+export interface BranchEffectiveCapacitanceInput {
+  branchId?: string; branchLabel?: string; rsEffOhm?: number | null; rsEffSource?: string;
+  rpOhm: number; qValue: number; alpha: number; areaCm2?: number | null;
+}
+
+export interface BranchEffectiveCapacitanceResult {
+  branchId: string; branchLabel: string; rsEffOhm: number | null; rsEffSource: string;
+  rpOhm: number; qValue: number; alpha: number;
+  cHsuMansfeldF: number | null; cHsuMansfeldUfPerCm2: number | null;
+  tauHsuMansfeldS: number | null; characteristicFreqHz: number | null;
+  cBrugF: number | null; cBrugUfPerCm2: number | null; tauBrugS: number | null;
+  brugUnavailableReason: BrugUnavailableReason | null;
+  strongDispersionWarning: boolean; qcStatus: DerivedQcStatus; qcMessage: string | null;
+}
+
+export function extractBranchEffectiveCapacitance(
+  input: BranchEffectiveCapacitanceInput,
+): BranchEffectiveCapacitanceResult {
+  const branchId = input.branchId ?? 'custom';
+  const branchLabel = input.branchLabel ?? 'R∥CPE 支路';
+  const rsEffSource = input.rsEffSource ?? 'manual';
+  const { rpOhm, qValue, alpha } = input;
+  if (!(Number.isFinite(rpOhm) && rpOhm > 0 && Number.isFinite(qValue) && qValue > 0 && Number.isFinite(alpha) && alpha > 0 && alpha <= 1)) {
+    return {
+      branchId, branchLabel, rsEffOhm: null, rsEffSource, rpOhm, qValue, alpha,
+      cHsuMansfeldF: null, cHsuMansfeldUfPerCm2: null, tauHsuMansfeldS: null, characteristicFreqHz: null,
+      cBrugF: null, cBrugUfPerCm2: null, tauBrugS: null,
+      brugUnavailableReason: 'invalid_branch_parameters',
+      strongDispersionWarning: false, qcStatus: 'rejected',
+      qcMessage: '支路参数不满足 Rp > 0、Q > 0 且 0 < α ≤ 1。',
+    };
+  }
+
+  const cHsuMansfeldF = alpha === 1 ? qValue : Math.pow(qValue * Math.pow(rpOhm, 1 - alpha), 1 / alpha);
+  const tauHsuMansfeldS = rpOhm * cHsuMansfeldF;
+  const characteristicFreqHz = tauHsuMansfeldS > 0 ? 1 / (TWO_PI * tauHsuMansfeldS) : null;
+  const rsIn = finiteOrNull(input.rsEffOhm);
+  const resolvedRs = rsIn !== null && rsIn > 0 ? rsIn : null;
+  const cBrugF =
+    resolvedRs !== null
+      ? alpha === 1
+        ? qValue
+        : Math.pow(qValue, 1 / alpha) * Math.pow(1 / resolvedRs + 1 / rpOhm, (alpha - 1) / alpha)
+      : null;
+  const tauBrugS = cBrugF !== null ? rpOhm * cBrugF : null;
+  const brugUnavailableReason: BrugUnavailableReason | null = resolvedRs === null ? 'missing_series_resistance' : null;
+
+  const areaIn = finiteOrNull(input.areaCm2);
+  const validArea = areaIn !== null && areaIn > 0 ? areaIn : null;
+  const strongDispersionWarning = alpha < 0.65;
+  const qcStatus: DerivedQcStatus = strongDispersionWarning || brugUnavailableReason !== null ? 'review' : 'pass';
+  const qcMessage = strongDispersionWarning
+    ? 'CPE 指数 α < 0.65，界面呈强频散或多孔电极特征，等效集总电容近似仅供参考。'
+    : brugUnavailableReason === 'missing_series_resistance'
+      ? '缺少正值有效串联电阻 Rs_eff，已仅输出 Hsu–Mansfeld 有效电容。'
+      : null;
+
+  return {
+    branchId, branchLabel, rsEffOhm: resolvedRs, rsEffSource, rpOhm, qValue, alpha,
+    cHsuMansfeldF,
+    cHsuMansfeldUfPerCm2: validArea !== null ? (cHsuMansfeldF * 1e6) / validArea : null,
+    tauHsuMansfeldS, characteristicFreqHz, cBrugF,
+    cBrugUfPerCm2: cBrugF !== null && validArea !== null ? (cBrugF * 1e6) / validArea : null,
+    tauBrugS, brugUnavailableReason, strongDispersionWarning, qcStatus, qcMessage,
+  };
+}
+
+export function extractModelBranchesFromFit(
+  modelKey: string,
+  parameters: Readonly<Record<string, number>>,
+  areaCm2?: number | null,
+): BranchEffectiveCapacitanceResult[] {
+  const rs = Number.isFinite(parameters.Rs) ? parameters.Rs : null;
+  const out: BranchEffectiveCapacitanceResult[] = [];
+  if (modelKey === 'zview_segmented_rq_rwo' && parameters.Rct !== undefined && parameters.CPE_T !== undefined && parameters.CPE_P !== undefined) {
+    out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '电荷转移支路 (Rct∥CPE)', rsEffOhm: rs, rsEffSource: 'fit_Rs', rpOhm: parameters.Rct, qValue: parameters.CPE_T, alpha: parameters.CPE_P, areaCm2 }));
+  } else if (modelKey === 'zview_blocking_rq_q' && parameters.Rct !== undefined && parameters.Q1 !== undefined && parameters.n1 !== undefined) {
+    out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '主极化支路 (Rct∥Q1)', rsEffOhm: rs, rsEffSource: 'fit_Rs', rpOhm: parameters.Rct, qValue: parameters.Q1, alpha: parameters.n1, areaCm2 }));
+  } else if (modelKey === 'zview_double_rq_qrwo' || modelKey === 'zview_inductive_double_lrqqrwo') {
+    if (parameters.Rsei !== undefined && parameters.Q1 !== undefined && parameters.n1 !== undefined) {
+      out.push(extractBranchEffectiveCapacitance({ branchId: 'sei', branchLabel: '高频界面膜支路 (Rsei∥Q1)', rsEffOhm: rs, rsEffSource: 'fit_Rs', rpOhm: parameters.Rsei, qValue: parameters.Q1, alpha: parameters.n1, areaCm2 }));
+    }
+    if (parameters.Rct !== undefined && parameters.Q2 !== undefined && parameters.n2 !== undefined) {
+      const rsPlusRsei = rs !== null && rs > 0 && Number.isFinite(parameters.Rsei) && parameters.Rsei >= 0 ? rs + parameters.Rsei : rs;
+      out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '中频电荷转移支路 (Rct∥Q2)', rsEffOhm: rsPlusRsei, rsEffSource: rs !== null && Number.isFinite(parameters.Rsei) ? 'fit_Rs+Rsei' : 'fit_Rs', rpOhm: parameters.Rct, qValue: parameters.Q2, alpha: parameters.n2, areaCm2 }));
+    }
+  }
+  return out;
+}
+
+export type ComplexCapacitanceMode = 'raw_cell' | 'interfacial_sub_rs_l';
+
+export interface ComplexCapacitanceInput {
+  freqHz: readonly number[];
+  zRealOhm: readonly number[];
+  zImagOhm: readonly number[];
+  mode?: ComplexCapacitanceMode;
+  subtractedRsOhm?: number | null;
+  subtractedInductanceH?: number | null;
+  excludedIndices?: ReadonlySet<number> | readonly number[] | null;
+  areaCm2?: number | null;
+  massG?: number | null;
+}
+
+export interface ComplexCapacitancePoint {
+  specIndex: number;
+  freqHz: number;
+  omegaRadPerS: number;
+  zRealRawOhm: number;
+  zImagRawOhm: number;
+  zRealUsedOhm: number;
+  zImagUsedOhm: number;
+  cRealF: number;
+  cImagF: number;
+  cRealUfPerCm2: number | null;
+  cImagUfPerCm2: number | null;
+  cRealMfPerG: number | null;
+  cImagMfPerG: number | null;
+}
+
+export interface ComplexCapacitanceResult {
+  mode: ComplexCapacitanceMode;
+  appliedSubtractedRsOhm: number;
+  appliedSubtractedInductanceH: number;
+  points: ComplexCapacitancePoint[];
+  skippedPointsCount: number;
+  f0Hz: number | null;
+  omega0RadPerS: number | null;
+  tau0S: number | null;
+  cImagPeakF: number | null;
+  peakSpecIndex: number | null;
+  peakStatus: 'resolved' | 'unresolved_boundary' | 'none';
+}
+
+export function computeComplexCapacitanceSpectrum(input: ComplexCapacitanceInput): ComplexCapacitanceResult {
+  const mode: ComplexCapacitanceMode = input.mode ?? 'raw_cell';
+  const excluded = toIndexSet(input.excludedIndices);
+  const rsIn = finiteOrNull(input.subtractedRsOhm);
+  const lIn = finiteOrNull(input.subtractedInductanceH);
+  const subRs = mode === 'interfacial_sub_rs_l' && rsIn !== null && rsIn > 0 ? rsIn : 0;
+  const subL = mode === 'interfacial_sub_rs_l' && lIn !== null && lIn > 0 ? lIn : 0;
+  const areaIn = finiteOrNull(input.areaCm2);
+  const massIn = finiteOrNull(input.massG);
+  const validArea = areaIn !== null && areaIn > 0 ? areaIn : null;
+  const validMass = massIn !== null && massIn > 0 ? massIn : null;
+
+  const nTotal = Math.min(input.freqHz.length, input.zRealOhm.length, input.zImagOhm.length);
+  const points: ComplexCapacitancePoint[] = [];
+  let skippedPointsCount = 0;
+
+  for (let i = 0; i < nTotal; i += 1) {
+    const f = input.freqHz[i];
+    const zrRaw = input.zRealOhm[i];
+    const ziRaw = input.zImagOhm[i];
+    if (excluded.has(i) || !Number.isFinite(f) || f <= 0 || !Number.isFinite(zrRaw) || !Number.isFinite(ziRaw)) {
+      skippedPointsCount += 1;
+      continue;
+    }
+    const omega = TWO_PI * f;
+    const zrUsed = mode === 'interfacial_sub_rs_l' ? zrRaw - subRs : zrRaw;
+    const ziUsed = mode === 'interfacial_sub_rs_l' ? ziRaw - omega * subL : ziRaw;
+    const zModSq = zrUsed * zrUsed + ziUsed * ziUsed;
+    if (!Number.isFinite(zModSq) || zModSq <= MIN_IMPEDANCE_MOD_SQ_OHM2) {
+      skippedPointsCount += 1;
+      continue;
+    }
+    const denom = omega * zModSq;
+    const cRealF = -ziUsed / denom;
+    const cImagF = zrUsed / denom;
+    points.push({
+      specIndex: i, freqHz: f, omegaRadPerS: omega, zRealRawOhm: zrRaw, zImagRawOhm: ziRaw, zRealUsedOhm: zrUsed, zImagUsedOhm: ziUsed,
+      cRealF, cImagF,
+      cRealUfPerCm2: validArea !== null ? (cRealF * 1e6) / validArea : null,
+      cImagUfPerCm2: validArea !== null ? (cImagF * 1e6) / validArea : null,
+      cRealMfPerG: validMass !== null ? (cRealF * 1e3) / validMass : null,
+      cImagMfPerG: validMass !== null ? (cImagF * 1e3) / validMass : null,
+    });
+  }
+  points.sort((a, b) => a.freqHz - b.freqHz);
+
+  let bestIdx = -1;
+  let bestVal = 0;
+  for (let k = 1; k < points.length - 1; k += 1) {
+    const prev = points[k - 1].cImagF;
+    const cur = points[k].cImagF;
+    const next = points[k + 1].cImagF;
+    if (cur > 1e-18 && cur >= prev && cur >= next && (cur > prev || cur > next) && cur > bestVal) {
+      bestVal = cur;
+      bestIdx = k;
+    }
+  }
+
+  if (bestIdx >= 1) {
+    const p0 = points[bestIdx - 1];
+    const p1 = points[bestIdx];
+    const p2 = points[bestIdx + 1];
+    let f0Hz = p1.freqHz;
+    let cImagPeakF = p1.cImagF;
+    if (p0.cImagF > 0 && p1.cImagF > 0 && p2.cImagF > 0) {
+      const x0 = Math.log(p0.freqHz);
+      const x1 = Math.log(p1.freqHz);
+      const x2 = Math.log(p2.freqHz);
+      const y0 = Math.log(p0.cImagF);
+      const y1 = Math.log(p1.cImagF);
+      const y2 = Math.log(p2.cImagF);
+      const d01 = x0 - x1;
+      const d02 = x0 - x2;
+      const d12 = x1 - x2;
+      if (Math.abs(d01 * d02 * d12) > 1e-18) {
+        const a = y0 / (d01 * d02) - y1 / (d01 * d12) + y2 / (d02 * d12);
+        const b = (-y0 * (x1 + x2)) / (d01 * d02) + (y1 * (x0 + x2)) / (d01 * d12) - (y2 * (x0 + x1)) / (d02 * d12);
+        if (a < -1e-14) {
+          const xVertex = Math.max(x0, Math.min(x2, -b / (2 * a)));
+          f0Hz = Math.exp(xVertex);
+          const cConst = (y0 * x1 * x2) / (d01 * d02) - (y1 * x0 * x2) / (d01 * d12) + (y2 * x0 * x1) / (d02 * d12);
+          cImagPeakF = Math.max(p1.cImagF, Math.exp(a * xVertex * xVertex + b * xVertex + cConst));
+        }
+      }
+    }
+    const omega0RadPerS = TWO_PI * f0Hz;
+    return {
+      mode, appliedSubtractedRsOhm: subRs, appliedSubtractedInductanceH: subL, points, skippedPointsCount,
+      f0Hz, omega0RadPerS, tau0S: 1 / omega0RadPerS, cImagPeakF, peakSpecIndex: p1.specIndex, peakStatus: 'resolved',
+    };
+  }
+
+  const maxBoundaryVal = points.reduce((mx, pt) => (pt.cImagF > mx ? pt.cImagF : mx), 0);
+  return {
+    mode, appliedSubtractedRsOhm: subRs, appliedSubtractedInductanceH: subL, points, skippedPointsCount,
+    f0Hz: null, omega0RadPerS: null, tau0S: null, cImagPeakF: null, peakSpecIndex: null,
+    peakStatus: maxBoundaryVal > 1e-18 ? 'unresolved_boundary' : 'none',
+  };
+}
+
+export type BulkResistanceSource = 'fit_Rs' | 'fit_Rct' | 'fit_Rsei' | 'hf_real_intercept' | 'manual';
+export type ConductivityGeometryInput =
+  | { mode: 'pellet_area_thickness'; thicknessCm: number; areaCm2: number }
+  | { mode: 'cell_constant'; cellConstantCmInv: number };
+
+export interface IonicConductivityInput {
+  rbOhm: number | null;
+  rbSource: BulkResistanceSource;
+  isFitDirty: boolean;
+  geometry: ConductivityGeometryInput;
+}
+
+export interface IonicConductivityResult {
+  rbOhm: number | null;
+  rbSource: BulkResistanceSource;
+  cellConstantCmInv: number | null;
+  cellConstantMInv: number | null;
+  sigmaSPerCm: number | null;
+  sigmaSPerM: number | null;
+  sigmaMsPerCm: number | null;
+  stale: boolean;
+  qcStatus: DerivedQcStatus;
+  qcCode: 'invalid_geometry' | 'invalid_resistance' | 'fit_dirty_stale' | null;
+  qcMessage: string | null;
+}
+
+export function resolveCellConstantCmInv(geometry: ConductivityGeometryInput): number | null {
+  if (geometry.mode === 'pellet_area_thickness') {
+    return Number.isFinite(geometry.thicknessCm) && geometry.thicknessCm > 0 && Number.isFinite(geometry.areaCm2) && geometry.areaCm2 > 0
+      ? geometry.thicknessCm / geometry.areaCm2
+      : null;
+  }
+  return Number.isFinite(geometry.cellConstantCmInv) && geometry.cellConstantCmInv > 0 ? geometry.cellConstantCmInv : null;
+}
+
+export function computeIonicConductivity(input: IonicConductivityInput): IonicConductivityResult {
+  const stale = Boolean(input.isFitDirty);
+  const cellConstantCmInv = resolveCellConstantCmInv(input.geometry);
+  if (cellConstantCmInv === null) {
+    return {
+      rbOhm: input.rbOhm, rbSource: input.rbSource, cellConstantCmInv: null, cellConstantMInv: null,
+      sigmaSPerCm: null, sigmaSPerM: null, sigmaMsPerCm: null, stale, qcStatus: 'rejected',
+      qcCode: 'invalid_geometry',
+      qcMessage: input.geometry.mode === 'pellet_area_thickness' ? '样片厚度 L 与有效面积 A 必须为正数。' : '电导池标定常数 K_cell 必须为正数。',
+    };
+  }
+  if (input.rbOhm === null || !Number.isFinite(input.rbOhm) || input.rbOhm <= 0) {
+    return {
+      rbOhm: input.rbOhm, rbSource: input.rbSource, cellConstantCmInv, cellConstantMInv: cellConstantCmInv * 100,
+      sigmaSPerCm: null, sigmaSPerM: null, sigmaMsPerCm: null, stale, qcStatus: 'rejected',
+      qcCode: 'invalid_resistance', qcMessage: '体相电阻 R_b 必须为正数，无法计算离子电导率。',
+    };
+  }
+  const cellConstantMInv = cellConstantCmInv * 100;
+  const sigmaSPerCm = cellConstantCmInv / input.rbOhm;
+  const sigmaSPerM = cellConstantMInv / input.rbOhm;
+  return {
+    rbOhm: input.rbOhm, rbSource: input.rbSource, cellConstantCmInv, cellConstantMInv,
+    sigmaSPerCm, sigmaSPerM, sigmaMsPerCm: conductivitySmToMsCm(sigmaSPerM),
+    stale, qcStatus: stale ? 'review' : 'pass',
+    qcCode: stale ? 'fit_dirty_stale' : null,
+    qcMessage: stale ? '拟合参数处于待重算状态，当前电导率基于旧拟合结果。' : null,
+  };
+}
+
+export function estimateHfRealInterceptOhm(
+  freqHz: readonly number[],
+  zRealOhm: readonly number[],
+  zImagOhm: readonly number[],
+  excludedIndices?: ReadonlySet<number> | readonly number[] | null,
+): number | null {
+  const excluded = toIndexSet(excludedIndices);
+  const nTotal = Math.min(freqHz.length, zRealOhm.length, zImagOhm.length);
+  const valid: Array<{ f: number; zr: number; zi: number }> = [];
+  for (let i = 0; i < nTotal; i += 1) {
+    const f = freqHz[i];
+    const zr = zRealOhm[i];
+    const zi = zImagOhm[i];
+    if (!excluded.has(i) && Number.isFinite(f) && f > 0 && Number.isFinite(zr) && Number.isFinite(zi)) {
+      valid.push({ f, zr, zi });
+    }
+  }
+  if (valid.length === 0) return null;
+  valid.sort((a, b) => b.f - a.f);
+  for (let k = 0; k < valid.length - 1; k += 1) {
+    const a = valid[k];
+    const b = valid[k + 1];
+    if ((a.zi >= 0 && b.zi <= 0) || (a.zi <= 0 && b.zi >= 0)) {
+      const denom = b.zi - a.zi;
+      const zrZero = Math.abs(denom) > 1e-18 ? a.zr + ((0 - a.zi) / denom) * (b.zr - a.zr) : a.zr;
+      if (zrZero > 0) return zrZero;
+    }
+  }
+  return valid[0].zr > 0 ? valid[0].zr : null;
+}

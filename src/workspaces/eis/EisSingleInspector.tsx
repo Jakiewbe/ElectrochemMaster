@@ -1,17 +1,11 @@
 import {
   Check,
-  CheckCircle2,
   Copy,
   Download,
   Play,
   RotateCcw,
-  ShieldCheck,
 } from 'lucide-react';
-import { CircuitDiagram } from '../../components/eis/CircuitDiagram';
-import {
-  CollapsibleChevron,
-  CollapsibleSection,
-} from '../../components/ui/motionPrimitives';
+import { CollapsibleSection } from '../../components/ui/motionPrimitives';
 import {
   describeAppliedConditions,
   expectedSplitCountForModel,
@@ -25,6 +19,7 @@ import type {
   LinKkResult,
   SpectrumData,
 } from '../../eis/types';
+import { EisFitDiagnosticDetails } from './EisFitDiagnosticDetails';
 import { fmtEisVal } from './eisShared';
 
 export interface EisSingleInspectorProps {
@@ -132,11 +127,17 @@ export function EisSingleInspector({
           <select
             className="ecm-select"
             aria-label="等效电路模板"
-            value={selectedSettings.modelKey}
+            value={selectedSettings.modelKey.startsWith('custom:') ? '__custom__' : selectedSettings.modelKey}
             disabled={!selectedKey}
             onChange={(e) => {
               if (!selectedKey) return;
-              const nextModel = e.target.value;
+              const rawVal = e.target.value;
+              const nextModel =
+                rawVal === '__custom__'
+                  ? selectedSettings.modelKey.startsWith('custom:')
+                    ? selectedSettings.modelKey
+                    : 'custom:R0-(R1||Q1)-W1'
+                  : rawVal;
               onUpdateSettings(selectedKey, (cur) => {
                 const prevCount = expectedSplitCountForModel(cur.modelKey);
                 const nextCount = expectedSplitCountForModel(nextModel);
@@ -153,8 +154,55 @@ export function EisSingleInspector({
             <option value="zview_double_rq_qrwo">双弧 Double-arc R(QR)(Q(RWo))</option>
             <option value="zview_inductive_double_lrqqrwo">高频电感双弧 L-R(QR)(Q(RWo))</option>
             <option value="zview_blocking_rq_q">阻塞/对称电极 R(QR)Q</option>
+            <option value="zview_tlm_blocking">多孔阻塞传输线 TLM (Rs + TLM_blk)</option>
+            <option value="zview_tlm_faradaic">多孔法拉第传输线 TLM (Rs + TLM_far)</option>
+            <option value="__custom__">自定义串并联电路表达式 (custom)</option>
           </select>
         </label>
+
+        {selectedSettings.modelKey.startsWith('custom:') && (
+          <div className="ecm-field" style={{ gap: 8 }}>
+            <span>电路表达式（支持 R / C / L / Q / W / Wo / Ws / Tlm 串并联）</span>
+            <input
+              className="ecm-input"
+              aria-label="自定义电路表达式"
+              disabled={!selectedKey}
+              placeholder="例如 R0-(R1||Q1)-W1 或 R0 + parallel(R1, Q1) + Wo1"
+              value={selectedSettings.modelKey.slice('custom:'.length)}
+              onChange={(e) => {
+                if (!selectedKey) return;
+                const expr = e.target.value;
+                onUpdateSettings(selectedKey, (cur) => ({
+                  ...cur,
+                  modelKey: `custom:${expr}`,
+                  manualSplits: null,
+                }));
+              }}
+            />
+            <div className="ecm-row-gap" style={{ flexWrap: 'wrap', gap: 4 }}>
+              {(['R0-(R1||Q1)-W1', 'L0-R0-(R1||Q1)-(R2||Q2)-Wo1', 'R0-Tlm1'] as const).map(
+                (preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="ecm-chip-btn"
+                    disabled={!selectedKey}
+                    onClick={() => {
+                      if (!selectedKey) return;
+                      onUpdateSettings(selectedKey, (cur) => ({
+                        ...cur,
+                        modelKey: `custom:${preset}`,
+                        manualSplits: null,
+                      }));
+                    }}
+                  >
+                    {preset}
+                  </button>
+                ),
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="ecm-two-col">
           <label className="ecm-field">
@@ -355,7 +403,7 @@ export function EisSingleInspector({
             实效条件：{describeAppliedConditions(currentFit, selectedSettings)}
           </p>
           <div className="ecm-kpi-grid">
-            {(['Rs', 'Rsei', 'Rct', 'Wo_R'] as const).map((k) =>
+            {(['Rs', 'Rsei', 'Rct', 'R_ion', 'R_ct', 'Wo_R'] as const).map((k) =>
               currentFit.parameters[k] !== undefined ? (
                 <div key={k} className="ecm-kpi-tile">
                   <small>{k}</small>
@@ -377,7 +425,7 @@ export function EisSingleInspector({
               className={`ecm-chip-btn ${copiedSummary ? 'is-active' : ''}`}
               style={{ flex: 1, justifyContent: 'center' }}
               onClick={onCopyFitSummary}
-              title="复制模型与 Rs / Rsei / Rct / Wo_R / χ²_red（制表符分隔，可直接粘进 Excel/Origin）"
+              title="复制模型与核心电阻参数 / χ²_red（制表符分隔，可直接粘进 Excel/Origin）"
             >
               {copiedSummary ? <Check size={12} className="ecm-icon-pop" /> : <Copy size={12} />}
               {copiedSummary ? '已复制参数' : '复制核心参数'}
@@ -396,167 +444,21 @@ export function EisSingleInspector({
         </div>
       )}
 
-      {/* SECONDARY CONTROLS & FULL DETAILS (Export Format, Circuit Diagram, Full Table) */}
       {selected && (
-        <div className="ecm-section-box">
-          <div className="ecm-section-head">
-            <button
-              type="button"
-              className={`ecm-chip-btn ${showSecondaryPanel ? 'is-active' : ''}`}
-              style={{ width: '100%', justifyContent: 'space-between' }}
-              aria-expanded={showSecondaryPanel}
-              onClick={onToggleSecondaryPanel}
-            >
-              <span>导出设置与完整诊断明细</span>
-              <CollapsibleChevron open={showSecondaryPanel} />
-            </button>
-          </div>
-
-          <CollapsibleSection open={showSecondaryPanel}>
-            <div className="ecm-stack" style={{ marginTop: 6 }}>
-              <div className="ecm-row-gap">
-                <select
-                  className="ecm-select ecm-select--compact"
-                  value={exportFmt}
-                  onChange={(e) => onExportFmtChange(e.target.value as 'xlsx' | 'csv' | 'txt')}
-                  aria-label="导出格式"
-                >
-                  <option value="xlsx">XLSX 工作簿</option>
-                  <option value="csv">CSV 文本</option>
-                  <option value="txt">TXT 文本</option>
-                </select>
-                <button
-                  type="button"
-                  className="ecm-btn ecm-btn--grow"
-                  disabled={!selected || !!busyText}
-                  onClick={onExportSingle}
-                >
-                  <Download size={14} />
-                  导出当前谱数据
-                </button>
-              </div>
-
-              {currentFit && (
-                <>
-                  <CircuitDiagram modelKey={selectedSettings.modelKey} fit={currentFit} />
-                  <table className="ecm-data-table ecm-data-table--dense">
-                    <thead>
-                      <tr>
-                        <th>参数</th>
-                        <th className="is-num">拟合值</th>
-                        <th className="is-num">SE%</th>
-                        <th className="is-num">95% 区间</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {Object.entries(currentFit.parameters).map(([k, val]) => {
-                        const ci = currentFit.confidence_intervals?.[k];
-                        const sePct = currentFit.statistics?.[`se_pct_${k}`];
-                        const isPrimary = ['Rs', 'Rsei', 'Rct'].includes(k);
-                        return (
-                          <tr key={k}>
-                            <td style={{ fontWeight: isPrimary ? 700 : 500 }}>{k}</td>
-                            <td className="is-num">{fmtEisVal(val, 5)}</td>
-                            <td className="is-num">
-                              {sePct !== undefined ? `${fmtEisVal(sePct, 2)}%` : '—'}
-                            </td>
-                            <td className="is-num">
-                              {ci ? `[${fmtEisVal(ci[0], 3)}, ${fmtEisVal(ci[1], 3)}]` : '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                  <div className="ecm-stat-pairs">
-                    <div>
-                      <span>AICc</span>
-                      <strong>
-                        {fmtEisVal(currentFit.statistics.aicc ?? currentFit.statistics.aic, 4)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span>BIC</span>
-                      <strong>{fmtEisVal(currentFit.statistics.bic, 4)}</strong>
-                    </div>
-                    {currentFit.statistics.c_eff_sei_f !== undefined && (
-                      <>
-                        <div>
-                          <span>C_eff(SEI)</span>
-                          <strong>{fmtEisVal(currentFit.statistics.c_eff_sei_f * 1e6, 3)} μF</strong>
-                        </div>
-                        <div>
-                          <span>τ_SEI</span>
-                          <strong>{fmtEisVal(currentFit.statistics.tau_sei_s, 3)} s</strong>
-                        </div>
-                      </>
-                    )}
-                    {(currentFit.statistics.c_eff_ct_f !== undefined ||
-                      currentFit.statistics.c_eff_f !== undefined) && (
-                      <>
-                        <div>
-                          <span>C_eff(ct)</span>
-                          <strong>
-                            {fmtEisVal(
-                              (currentFit.statistics.c_eff_ct_f ?? currentFit.statistics.c_eff_f) *
-                                1e6,
-                              3,
-                            )}{' '}
-                            μF
-                          </strong>
-                        </div>
-                        <div>
-                          <span>τ_ct</span>
-                          <strong>
-                            {fmtEisVal(
-                              currentFit.statistics.tau_ct_s ?? currentFit.statistics.tau_eff_s,
-                              3,
-                            )}{' '}
-                            s
-                          </strong>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                  <p className="ecm-diag-note">
-                    {currentFit.diagnosis_explanation || currentFit.message}
-                  </p>
-                </>
-              )}
-
-              <div className="ecm-section-head">
-                <strong>数据质量与线性 KK 校验</strong>
-                <button
-                  type="button"
-                  className="ecm-chip-btn"
-                  onClick={onRunLinKk}
-                  disabled={!!busyText}
-                >
-                  <ShieldCheck size={13} />
-                  运行 Lin-KK
-                </button>
-              </div>
-              {inspectInfo && inspectInfo.quality.issues.length === 0 ? (
-                <p className="ecm-diag-note">
-                  <CheckCircle2 size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
-                  频点单调性与幅相数值检查未发现异常。
-                </p>
-              ) : (
-                inspectInfo?.quality.issues.map((iss, idx) => (
-                  <p key={idx} className="ecm-diag-note">
-                    [{iss.severity === 'error' ? '异常' : iss.severity === 'warn' ? '警告' : '提示'}]{' '}
-                    {iss.message}
-                  </p>
-                ))
-              )}
-              {currentLinKk && (
-                <div className="ecm-kk-box">
-                  <strong>{currentLinKk.message}</strong>
-                </div>
-              )}
-            </div>
-          </CollapsibleSection>
-        </div>
+        <EisFitDiagnosticDetails
+          selected={selected}
+          modelKey={selectedSettings.modelKey}
+          currentFit={currentFit}
+          currentLinKk={currentLinKk}
+          inspectInfo={inspectInfo}
+          exportFmt={exportFmt}
+          busyText={busyText}
+          showSecondaryPanel={showSecondaryPanel}
+          onToggleSecondaryPanel={onToggleSecondaryPanel}
+          onExportFmtChange={onExportFmtChange}
+          onExportSingle={onExportSingle}
+          onRunLinKk={onRunLinKk}
+        />
       )}
     </div>
   );

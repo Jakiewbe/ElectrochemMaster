@@ -1,8 +1,8 @@
 import { fileBaseName, formatCompactNumber } from '../../components/formatters';
 import { spectrumContentSignature, spectrumKey } from '../../eis/spectrumState';
-import type { NativeDrtResult, SpectrumData } from '../../eis/types';
+import type { NativeDrtLambdaMode, NativeDrtResult, SpectrumData } from '../../eis/types';
 
-export type EisSubTab = 'single' | 'batch' | 'drt';
+export type EisSubTab = 'single' | 'derived' | 'batch' | 'drt';
 export type DrtEngineMode = 'native' | 'matlab';
 export type BottomChartTab = 'residual' | 'bode' | 'linkk' | 'table';
 
@@ -19,4 +19,15 @@ export const shortEisName = fileBaseName;
 
 export function spectrumDrtIdentity(sp: SpectrumData): string {
   return `${spectrumKey(sp)}#${spectrumContentSignature(sp)}`;
+}
+
+export function buildDrtCacheSignature(
+  targets: readonly SpectrumData[],
+  ppd: number,
+  lambdaMode: NativeDrtLambdaMode,
+  manualLambda: string,
+  inductanceMode: number,
+): string {
+  const lamTag = lambdaMode === 'manual' ? `manual:${manualLambda.trim()}` : lambdaMode;
+  return `${targets.map(spectrumDrtIdentity).join('||')}@${ppd}@${lamTag}@L${inductanceMode}`;
 }
