@@ -7,10 +7,33 @@ import { exportEisOriginOpju, type OriginStylePreset } from '../../platform/orig
 import { isTauriRuntime } from '../../platform/tauriRuntime';
 import {
   buildDrtCacheSignature,
+  buildDrtOptionTag,
   shortEisName,
   spectrumDrtIdentity,
   type NativeDrtEntry,
 } from './eisShared';
+
+export type ValidatedLambdaConfig =
+  | { ok: true; lambda: number | null }
+  | { ok: false; message: string };
+
+export function validateDrtLambdaConfig(
+  lambdaMode: NativeDrtLambdaMode,
+  manualRaw: string,
+): ValidatedLambdaConfig {
+  if (lambdaMode !== 'manual') {
+    return { ok: true, lambda: null };
+  }
+  const trimmed = manualRaw.trim();
+  if (trimmed === '') {
+    return { ok: false, message: '手动正则化系数 λ 不能为空，请输入大于 0 的正数' };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return { ok: false, message: `手动正则化系数 λ ("${trimmed}") 无效，必须为大于 0 的正数` };
+  }
+  return { ok: true, lambda: parsed };
+}
 
 export interface UseEisExportAndDrtActionsArgs {
   spectra: SpectrumData[];
@@ -22,31 +45,25 @@ export interface UseEisExportAndDrtActionsArgs {
   liveBatchItems: LiveBatchRowItem[];
   exportFmt: 'xlsx' | 'csv' | 'txt';
   originStylePreset: OriginStylePreset;
+  batchIncludeDrt: boolean;
   drtScope: 'selected' | 'all';
   drtLambdaMode: NativeDrtLambdaMode;
   drtManualLambda: string;
   drtPpd: number;
   drtInductanceMode: number;
+  nativeDrtEntries: NativeDrtEntry[];
   nativeDrtResults: NativeDrtResult[];
-  nativeDrtByIdentity: Record<string, NativeDrtResult>;
   nativeDrtByIdentityRef: MutableRefObject<Record<string, NativeDrtResult>>;
+  nativeDrtTagByIdentityRef: MutableRefObject<Record<string, string>>;
   drtCacheMetaRef: MutableRefObject<string>;
   projectEpochRef: MutableRefObject<number>;
   recordDrtBatch: (
     targets: SpectrumData[],
     results: NativeDrtResult[],
+    optionTag: string,
   ) => { entries: NativeDrtEntry[]; allTargetsStillLive: boolean };
   setBusyText: (text: string | null) => void;
   onNotify: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err', options?: NotifyOptions) => void;
-}
-
-export function resolveManualLambdaOrNull(
-  lambdaMode: NativeDrtLambdaMode,
-  manualRaw: string,
-): number | null {
-  if (lambdaMode !== 'manual') return null;
-  const parsed = Number(manualRaw.trim());
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1e-3;
 }
 
 export function useEisExportAndDrtActions({
@@ -59,20 +76,29 @@ export function useEisExportAndDrtActions({
   liveBatchItems,
   exportFmt,
   originStylePreset,
+  batchIncludeDrt,
   drtScope,
   drtLambdaMode,
   drtManualLambda,
   drtPpd,
   drtInductanceMode,
+  nativeDrtEntries,
   nativeDrtResults,
-  nativeDrtByIdentity,
   nativeDrtByIdentityRef,
+  nativeDrtTagByIdentityRef,
   drtCacheMetaRef,
   projectEpochRef,
   recordDrtBatch,
   setBusyText,
   onNotify,
 }: UseEisExportAndDrtActionsArgs) {
+  const currentOptionTag = buildDrtOptionTag(
+    drtPpd,
+    drtLambdaMode,
+    drtManualLambda,
+    drtInductanceMode,
+  );
+
   const handleExportSingle = async () => {
     if (!selected) return;
     const startedEpoch = projectEpochRef.current;
@@ -104,26 +130,23 @@ export function useEisExportAndDrtActions({
   const handleRunNativeDrt = async () => {
     const targets = drtScope === 'all' ? spectra : selected ? [selected] : [];
     if (targets.length === 0) return;
-    if (drtLambdaMode === 'manual') {
-      const parsed = Number(drtManualLambda.trim());
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        onNotify('手动正则化系数 λ 必须为大于 0 的正数', 'warn');
-        return;
-      }
+    const lamCheck = validateDrtLambdaConfig(drtLambdaMode, drtManualLambda);
+    if (!lamCheck.ok) {
+      onNotify(lamCheck.message, 'warn');
+      return;
     }
     const startedEpoch = projectEpochRef.current;
     try {
       setBusyText(`正在计算 ${targets.length} 张谱图的原生 Gaussian-RBF DRT…`);
-      const lam = resolveManualLambdaOrNull(drtLambdaMode, drtManualLambda);
-      const res = await computeNativeDrt(targets, lam, drtPpd, true, {
+      const res = await computeNativeDrt(targets, lamCheck.lambda, drtPpd, true, {
         inductanceMode: drtInductanceMode,
         lambdaMode: drtLambdaMode,
       });
       if (projectEpochRef.current !== startedEpoch) return;
-      const recorded = recordDrtBatch(targets, res);
+      const recorded = recordDrtBatch(targets, res, currentOptionTag);
       drtCacheMetaRef.current =
         drtScope === 'all' && recorded.allTargetsStillLive
-          ? buildDrtCacheSignature(targets, drtPpd, drtLambdaMode, drtManualLambda, drtInductanceMode)
+          ? buildDrtCacheSignature(targets, currentOptionTag)
           : '';
       if (recorded.entries.length > 0) {
         const warnCount = recorded.entries.filter((e) => Boolean(e.result.selection_warning)).length;
@@ -144,11 +167,44 @@ export function useEisExportAndDrtActions({
   };
 
   const handleExportNativeDrt = async () => {
-    if (nativeDrtResults.length === 0) return;
     const startedEpoch = projectEpochRef.current;
+    const targets = drtScope === 'all' ? spectra : selected ? [selected] : [];
+    const entriesMatchCurrent =
+      nativeDrtEntries.length > 0 &&
+      nativeDrtEntries.length === targets.length &&
+      nativeDrtEntries.every(
+        (e, i) =>
+          targets[i] &&
+          e.identity === spectrumDrtIdentity(targets[i]) &&
+          e.optionTag === currentOptionTag,
+      );
+
     try {
+      let toExport = nativeDrtResults;
+      if (!entriesMatchCurrent) {
+        if (!isTauriRuntime() || targets.length === 0) {
+          if (toExport.length === 0) return;
+          onNotify('当前 DRT 参数已变更但未重算，请先点击「反演计算 DRT」更新结果再导出', 'warn');
+          return;
+        }
+        const lamCheck = validateDrtLambdaConfig(drtLambdaMode, drtManualLambda);
+        if (!lamCheck.ok) {
+          onNotify(lamCheck.message, 'warn');
+          return;
+        }
+        setBusyText(`正在按当前 DRT 设置更新 ${targets.length} 张谱图后导出工作簿…`);
+        const fresh = await computeNativeDrt(targets, lamCheck.lambda, drtPpd, true, {
+          inductanceMode: drtInductanceMode,
+          lambdaMode: drtLambdaMode,
+        });
+        if (projectEpochRef.current !== startedEpoch) return;
+        const recorded = recordDrtBatch(targets, fresh, currentOptionTag);
+        if (!recorded.allTargetsStillLive || recorded.entries.length === 0) return;
+        toExport = recorded.entries.map((e) => e.result);
+      }
+      if (toExport.length === 0) return;
       const out = await exportNativeDrt(
-        nativeDrtResults,
+        toExport,
         'eis',
         () => projectEpochRef.current === startedEpoch,
       );
@@ -158,6 +214,8 @@ export function useEisExportAndDrtActions({
       if (projectEpochRef.current === startedEpoch) {
         onNotify(`导出 DRT 失败: ${String(err)}`, 'err');
       }
+    } finally {
+      setBusyText(null);
     }
   };
 
@@ -166,36 +224,40 @@ export function useEisExportAndDrtActions({
     const startedEpoch = projectEpochRef.current;
     try {
       const targetSpectra = liveBatchItems.map((it) => it.spectrum);
-      const expectedSig = buildDrtCacheSignature(
-        targetSpectra,
-        drtPpd,
-        drtLambdaMode,
-        drtManualLambda,
-        drtInductanceMode,
-      );
-      const existingMappedDrt = targetSpectra.map(
-        (sp) => nativeDrtByIdentityRef.current[spectrumDrtIdentity(sp)],
-      );
-      let drtForExport: NativeDrtResult[] =
-        existingMappedDrt.every((d): d is NativeDrtResult => Boolean(d)) &&
-        drtCacheMetaRef.current === expectedSig
-          ? existingMappedDrt
-          : [];
-      if (isTauriRuntime() && drtForExport.length !== targetSpectra.length) {
-        setBusyText(`正在按当前 DRT 设置补算 ${targetSpectra.length} 张谱图以纳入汇总表…`);
-        const lam = resolveManualLambdaOrNull(drtLambdaMode, drtManualLambda);
-        drtForExport = await computeNativeDrt(targetSpectra, lam, drtPpd, true, {
-          inductanceMode: drtInductanceMode,
-          lambdaMode: drtLambdaMode,
+      let drtForExport: NativeDrtResult[] = [];
+      if (batchIncludeDrt) {
+        const expectedSig = buildDrtCacheSignature(targetSpectra, currentOptionTag);
+        const existingMappedDrt = targetSpectra.map((sp) => {
+          const id = spectrumDrtIdentity(sp);
+          return nativeDrtTagByIdentityRef.current[id] === currentOptionTag
+            ? nativeDrtByIdentityRef.current[id]
+            : undefined;
         });
-        if (projectEpochRef.current !== startedEpoch) return;
-        const recorded = recordDrtBatch(targetSpectra, drtForExport);
-        if (!recorded.allTargetsStillLive) {
-          drtCacheMetaRef.current = '';
-          return;
+        drtForExport =
+          existingMappedDrt.every((d): d is NativeDrtResult => Boolean(d)) &&
+          drtCacheMetaRef.current === expectedSig
+            ? existingMappedDrt
+            : [];
+        if (isTauriRuntime() && drtForExport.length !== targetSpectra.length) {
+          const lamCheck = validateDrtLambdaConfig(drtLambdaMode, drtManualLambda);
+          if (!lamCheck.ok) {
+            onNotify(lamCheck.message, 'warn');
+            return;
+          }
+          setBusyText(`正在按当前 DRT 设置补算 ${targetSpectra.length} 张谱图以纳入汇总表…`);
+          drtForExport = await computeNativeDrt(targetSpectra, lamCheck.lambda, drtPpd, true, {
+            inductanceMode: drtInductanceMode,
+            lambdaMode: drtLambdaMode,
+          });
+          if (projectEpochRef.current !== startedEpoch) return;
+          const recorded = recordDrtBatch(targetSpectra, drtForExport, currentOptionTag);
+          if (!recorded.allTargetsStillLive) {
+            drtCacheMetaRef.current = '';
+            return;
+          }
+          drtForExport = recorded.entries.map((e) => e.result);
+          drtCacheMetaRef.current = expectedSig;
         }
-        drtForExport = recorded.entries.map((e) => e.result);
-        drtCacheMetaRef.current = expectedSig;
       }
       setBusyText('正在生成批量阻抗、拟合参数与 DRT 汇总表…');
       const written = await exportEisData(
@@ -233,11 +295,37 @@ export function useEisExportAndDrtActions({
 
     const startedEpoch = projectEpochRef.current;
     const targetFits = targetSpectra.map((sp) => fitsByKey[spectrumKey(sp)] ?? null);
-    const matchingDrt = targetSpectra
-      .map((sp) => nativeDrtByIdentity[spectrumDrtIdentity(sp)])
+    let matchingDrt = targetSpectra
+      .map((sp) => {
+        const id = spectrumDrtIdentity(sp);
+        return nativeDrtTagByIdentityRef.current[id] === currentOptionTag
+          ? nativeDrtByIdentityRef.current[id]
+          : undefined;
+      })
       .filter((x): x is NativeDrtResult => Boolean(x));
 
     try {
+      if (
+        (batchIncludeDrt || nativeDrtEntries.length > 0) &&
+        isTauriRuntime() &&
+        matchingDrt.length < targetSpectra.length
+      ) {
+        const lamCheck = validateDrtLambdaConfig(drtLambdaMode, drtManualLambda);
+        if (!lamCheck.ok) {
+          onNotify(lamCheck.message, 'warn');
+          return;
+        }
+        setBusyText(`正在按当前 DRT 设置同步计算 ${targetSpectra.length} 张谱图以导出 Origin…`);
+        const fresh = await computeNativeDrt(targetSpectra, lamCheck.lambda, drtPpd, true, {
+          inductanceMode: drtInductanceMode,
+          lambdaMode: drtLambdaMode,
+        });
+        if (projectEpochRef.current !== startedEpoch) return;
+        const recorded = recordDrtBatch(targetSpectra, fresh, currentOptionTag);
+        if (!recorded.allTargetsStillLive) return;
+        matchingDrt = recorded.entries.map((e) => e.result);
+      }
+
       setBusyText('正在调用本机 OriginPro 生成 .opju 工程（3D 原位阻抗 + Rct + DRT）…');
       const saved = await exportEisOriginOpju(
         targetSpectra,

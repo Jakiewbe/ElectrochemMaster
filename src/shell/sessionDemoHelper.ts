@@ -3,11 +3,18 @@ import { buildOperandoDemoBundle } from '../eis/metadata';
 import {
   defaultSpectrumSettings,
   mergeSafeFitResults,
+  normalizeIndices,
   serializeSpectrumSettings,
   spectrumContentSignature,
   spectrumKey,
 } from '../eis/spectrumState';
 import type { CCCurve, EisSpectrumSettings, FitOutcome, SpectrumData } from '../eis/types';
+import { UNIFIED_PROJECT_SCHEMA, type UnifiedWorkbenchStateV2 } from '../eis/unifiedProject';
+import {
+  DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
+  type ConductivityArrheniusPanelState,
+} from '../workspaces/crossModal/ConductivityArrheniusSection';
+import { DEFAULT_EIS_DERIVED_STATE, type EisDerivedState } from '../workspaces/eis/EisDerivedViews';
 
 export interface OperandoDemoPrepared {
   spectra: SpectrumData[];
@@ -15,6 +22,13 @@ export interface OperandoDemoPrepared {
   demoSettings: Record<string, EisSpectrumSettings>;
   submittedSignatures: Record<string, string>;
   submittedContentSignatures: Record<string, string>;
+}
+
+export interface LiveDemoMergeState {
+  liveSpectra: SpectrumData[];
+  currentFits: Record<string, FitOutcome>;
+  currentDirty: Record<string, boolean>;
+  currentSettingsByKey: Record<string, EisSpectrumSettings>;
 }
 
 export function prepareOperandoDemoSession(): OperandoDemoPrepared {
@@ -42,18 +56,21 @@ export function prepareOperandoDemoSession(): OperandoDemoPrepared {
 
 export async function runOperandoDemoTauriFit(params: {
   prepared: OperandoDemoPrepared;
-  liveSpectra: SpectrumData[];
-  currentFits: Record<string, FitOutcome>;
-  currentDirty: Record<string, boolean>;
-  currentSettingsByKey: Record<string, EisSpectrumSettings>;
+  getLiveState: () => LiveDemoMergeState;
   isStillValid: () => boolean;
-}): Promise<{ nextFits: Record<string, FitOutcome>; nextDirty: Record<string, boolean> } | null> {
-  const { prepared, isStillValid } = params;
+}): Promise<{
+  nextFits: Record<string, FitOutcome>;
+  nextDirty: Record<string, boolean>;
+  acceptedCount: number;
+} | null> {
+  const { prepared, getLiveState, isStillValid } = params;
   const batch = await fitBatchSpectra(prepared.spectra, 'zview_double_rq_qrwo');
   if (!isStillValid()) return null;
-  const activeKeys = new Set(params.liveSpectra.map(spectrumKey));
+  // Read live refs AFTER await so initial state updates and any mid-flight edits/deletions are honored.
+  const live = getLiveState();
+  const activeKeys = new Set(live.liveSpectra.map(spectrumKey));
   const currentSpectraByKey = Object.fromEntries(
-    params.liveSpectra.map((s) => [spectrumKey(s), s]),
+    live.liveSpectra.map((s) => [spectrumKey(s), s]),
   );
   const incoming = batch.items
     .map((it, idx) => ({
@@ -65,15 +82,102 @@ export async function runOperandoDemoTauriFit(params: {
     .filter((it) => it.key !== '');
   const merged = mergeSafeFitResults({
     activeKeys,
-    currentFits: params.currentFits,
-    currentDirty: params.currentDirty,
+    currentFits: live.currentFits,
+    currentDirty: live.currentDirty,
     currentErrors: {},
-    currentSettingsByKey: params.currentSettingsByKey,
+    currentSettingsByKey: live.currentSettingsByKey,
     submittedSignatures: prepared.submittedSignatures,
     submittedContentSignatures: prepared.submittedContentSignatures,
     currentSpectraByKey,
     preserveExistingFits: true,
     incoming,
   });
-  return { nextFits: merged.nextFits, nextDirty: merged.nextDirty };
+  return {
+    nextFits: merged.nextFits,
+    nextDirty: merged.nextDirty,
+    acceptedCount: merged.acceptedCount,
+  };
+}
+
+export function decodeRestoredUnifiedSettings(workbench: UnifiedWorkbenchStateV2): {
+  restoredSettings: Record<string, EisSpectrumSettings>;
+  restoredDerived: Record<string, EisDerivedState>;
+  restoredConductivity: ConductivityArrheniusPanelState;
+} {
+  const restoredSettings: Record<string, EisSpectrumSettings> = {};
+  if (workbench.eisSettingsByKey) {
+    for (const [k, v] of Object.entries(workbench.eisSettingsByKey)) {
+      restoredSettings[k] = {
+        ...defaultSpectrumSettings(),
+        ...v,
+        excludedIndices: normalizeIndices(v.excludedIndices),
+      };
+    }
+  }
+  for (const [k, ex] of Object.entries(workbench.eisExcludedByKey ?? {})) {
+    const clean = normalizeIndices(ex);
+    if (!restoredSettings[k]) {
+      restoredSettings[k] = { ...defaultSpectrumSettings(), excludedIndices: clean };
+    } else if (restoredSettings[k].excludedIndices.length === 0 && clean.length > 0) {
+      restoredSettings[k] = { ...restoredSettings[k], excludedIndices: clean };
+    }
+  }
+  const restoredDerived: Record<string, EisDerivedState> = {};
+  if (workbench.eisDerivedByKey) {
+    for (const [k, raw] of Object.entries(workbench.eisDerivedByKey)) {
+      if (raw && typeof raw === 'object') {
+        restoredDerived[k] = { ...DEFAULT_EIS_DERIVED_STATE, ...(raw as Partial<EisDerivedState>) };
+      }
+    }
+  }
+  const restoredConductivity = workbench.conductivityArrhenius
+    ? {
+        ...DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
+        ...(workbench.conductivityArrhenius as Partial<ConductivityArrheniusPanelState>),
+      }
+    : DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE;
+  return { restoredSettings, restoredDerived, restoredConductivity };
+}
+
+export function buildUnifiedProjectStateSnapshot(params: {
+  version: string;
+  eisSpectra: SpectrumData[];
+  eisFitsByKey: Record<string, FitOutcome>;
+  eisSettingsByKey: Record<string, EisSpectrumSettings>;
+  eisDirtyByKey: Record<string, boolean>;
+  eisBatchConfig: UnifiedWorkbenchStateV2['eisBatchConfig'];
+  eisLinKkByKey: UnifiedWorkbenchStateV2['eisLinKkByKey'];
+  ccCurves: CCCurve[];
+  ccCurrentMaInput: string;
+  ccActiveMassMgInput: string;
+  voltageOverrides: Record<string, string>;
+  tempOverrides: Record<string, string>;
+  eisDerivedStateByKey: Record<string, EisDerivedState>;
+  conductivityState: ConductivityArrheniusPanelState;
+}): UnifiedWorkbenchStateV2 {
+  const legacyExcluded: Record<string, number[]> = {};
+  for (const [k, s] of Object.entries(params.eisSettingsByKey)) {
+    if (s.excludedIndices.length > 0) legacyExcluded[k] = s.excludedIndices;
+  }
+  return {
+    kind: UNIFIED_PROJECT_SCHEMA,
+    version: params.version,
+    savedAtIso: new Date().toISOString(),
+    eisSpectra: params.eisSpectra,
+    eisFitsByKey: params.eisFitsByKey,
+    eisExcludedByKey: legacyExcluded,
+    eisSettingsByKey: params.eisSettingsByKey,
+    eisDirtyByKey: params.eisDirtyByKey,
+    eisBatchConfig: params.eisBatchConfig,
+    eisLinKkByKey: params.eisLinKkByKey,
+    ccCurves: params.ccCurves,
+    ccParams: { currentMaInput: params.ccCurrentMaInput, activeMassMgInput: params.ccActiveMassMgInput },
+    voltageOverrides: params.voltageOverrides,
+    tempOverrides: params.tempOverrides,
+    eisDerivedByKey:
+      Object.keys(params.eisDerivedStateByKey).length > 0
+        ? (params.eisDerivedStateByKey as unknown as Record<string, Record<string, unknown>>)
+        : undefined,
+    conductivityArrhenius: params.conductivityState as unknown as Record<string, unknown>,
+  };
 }

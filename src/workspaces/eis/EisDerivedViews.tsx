@@ -13,7 +13,8 @@ import {
   areaToCm2, areaToSquareMeters, celsiusToKelvin, computeComplexCapacitanceSpectrum,
   computeIonicConductivity, computeWarburgDiffusion, concentrationToMolPerM3,
   estimateHfRealInterceptOhm, extractBranchEffectiveCapacitance, extractModelBranchesFromFit,
-  lengthToCm, type AreaUnit, type BranchEffectiveCapacitanceResult, type BulkResistanceSource,
+  lengthToCm, resolveTopSeriesInductanceFromFit, resolveTopSeriesRsFromFit,
+  type AreaUnit, type BranchEffectiveCapacitanceResult, type BulkResistanceSource,
   type ComplexCapacitanceMode, type ComplexCapacitanceResult, type ConcentrationUnit,
   type ConductivityGeometryInput, type DerivedQcStatus, type IonicConductivityResult,
   type LengthUnit, type WarburgDiffusivityMode, type WarburgDiffusionResult,
@@ -58,13 +59,11 @@ export function pickLowFreqQuarterMaxHz(spectrum?: SpectrumData | null): string 
 
 export function createDefaultEisDerivedState(
   spectrum?: SpectrumData | null,
-  fit?: FitOutcome | null,
+  _fit?: FitOutcome | null,
 ): EisDerivedState {
   return {
     ...DEFAULT_EIS_DERIVED_STATE,
     warburgFMaxHz: pickLowFreqQuarterMaxHz(spectrum),
-    subRsOhm: fit?.parameters.Rs !== undefined ? String(Number(fit.parameters.Rs.toPrecision(5))) : '',
-    subInductanceH: fit?.parameters.L !== undefined ? String(Number(fit.parameters.L.toPrecision(5))) : '',
   };
 }
 
@@ -117,7 +116,13 @@ export function evaluateEisDerivedBundle(params: {
     concentrationMolPerM3: concRaw !== null && concRaw > 0 ? concentrationToMolPerM3(concRaw, state.concentrationUnit) : null,
   });
 
-  const branches = fit ? extractModelBranchesFromFit(fit.model_key, fit.parameters, resolvedAreaCm2) : [];
+  const branches = fit
+    ? extractModelBranchesFromFit(fit.model_key, fit.parameters, resolvedAreaCm2).map((b) =>
+        isFitDirty && b.qcStatus === 'pass'
+          ? { ...b, qcStatus: 'review' as const, qcMessage: '当前关联拟合参数已过期，建议重新拟合后复核有效电容。' }
+          : b,
+      )
+    : [];
   if (state.customBranchEnabled) {
     const cRp = parseFiniteNum(state.customRpOhm);
     const cQ = parseFiniteNum(state.customQ);
@@ -139,8 +144,10 @@ export function evaluateEisDerivedBundle(params: {
       : { mode: 'cell_constant', cellConstantCmInv: kCellRaw ?? Number.NaN };
 
   const hfInterceptOhm = estimateHfRealInterceptOhm(spectrum.freq_hz, spectrum.z_real_ohm, spectrum.z_imag_ohm, excludedIndices);
+  const fitTopRs = fit ? resolveTopSeriesRsFromFit(fit.model_key, fit.parameters) : null;
+  const fitTopL = fit ? resolveTopSeriesInductanceFromFit(fit.model_key, fit.parameters) : null;
   const resolvedRbOhm =
-    state.rbSource === 'fit_Rs' ? fit?.parameters.Rs ?? null
+    state.rbSource === 'fit_Rs' ? fitTopRs
       : state.rbSource === 'fit_Rsei' ? fit?.parameters.Rsei ?? null
       : state.rbSource === 'fit_Rct' ? fit?.parameters.Rct ?? null
       : state.rbSource === 'hf_real_intercept' ? hfInterceptOhm
@@ -156,8 +163,8 @@ export function evaluateEisDerivedBundle(params: {
   const complexCap = computeComplexCapacitanceSpectrum({
     freqHz: spectrum.freq_hz, zRealOhm: spectrum.z_real_ohm, zImagOhm: spectrum.z_imag_ohm,
     mode: state.capMode,
-    subtractedRsOhm: subRsIn !== null ? subRsIn : fit?.parameters.Rs ?? hfInterceptOhm ?? 0,
-    subtractedInductanceH: subLIn !== null ? subLIn : fit?.parameters.L ?? 0,
+    subtractedRsOhm: subRsIn !== null ? subRsIn : (!isFitDirty ? fitTopRs : null) ?? hfInterceptOhm ?? 0,
+    subtractedInductanceH: subLIn !== null ? subLIn : (!isFitDirty ? fitTopL : null) ?? 0,
     excludedIndices, areaCm2: resolvedAreaCm2, massG: parseFiniteNum(state.activeMassG),
   });
 
@@ -472,14 +479,17 @@ export interface EisDerivedInspectorProps {
   excludedIndices?: ReadonlySet<number>;
   state: EisDerivedState;
   onChangeState: (updater: (prev: EisDerivedState) => EisDerivedState) => void;
+  projectEpoch?: number;
   busyText?: string | null;
   onExportWorkbook?: (sheets: WorkbookSheetInput[]) => void;
   onNotify?: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err') => void;
 }
 
 export function EisDerivedInspector({
-  spectrum, fit, isFitDirty = false, excludedIndices, state, onChangeState, busyText = null, onExportWorkbook, onNotify,
+  spectrum, fit, isFitDirty = false, excludedIndices, state, onChangeState, projectEpoch = 0, busyText = null, onExportWorkbook, onNotify,
 }: EisDerivedInspectorProps) {
+  const projectEpochRef = useRef(projectEpoch);
+  projectEpochRef.current = projectEpoch;
   const [exporting, setExporting] = useState(false);
   const ev = useMemo(
     () => (spectrum ? evaluateEisDerivedBundle({ spectrum, fit, isFitDirty, excludedIndices, state }) : null),
@@ -491,6 +501,7 @@ export function EisDerivedInspector({
 
   const handleExport = async () => {
     if (!spectrum || !ev) return;
+    const startedEpoch = projectEpochRef.current;
     const sheets = buildEisDerivedWorkbookSheets({ spectrum, fit, isFitDirty, excludedIndices, state, evaluation: ev });
     if (onExportWorkbook) {
       onExportWorkbook(sheets);
@@ -499,12 +510,24 @@ export function EisDerivedInspector({
     try {
       setExporting(true);
       const { createXlsxWorkbook } = await import('../../platform/xlsx');
+      if (projectEpochRef.current !== startedEpoch) return;
       const blob = await createXlsxWorkbook(sheets);
+      if (projectEpochRef.current !== startedEpoch) return;
       const base = shortEisName(spectrum.metadata.file_path).replace(/\.[^.]+$/, '');
-      const saved = await saveBlobWithNativeDialog(`${base}_eis_derived.xlsx`, blob, 'Excel Workbook');
+      const saved = await saveBlobWithNativeDialog(
+        `${base}_eis_derived.xlsx`,
+        blob,
+        'Excel Workbook',
+        undefined,
+        undefined,
+        () => projectEpochRef.current === startedEpoch,
+      );
+      if (projectEpochRef.current !== startedEpoch) return;
       if (saved) onNotify?.(`已导出派生量工作簿: ${saved}`, 'ok');
     } catch (err) {
-      onNotify?.(`导出派生量工作簿失败: ${String(err)}`, 'err');
+      if (projectEpochRef.current === startedEpoch) {
+        onNotify?.(`导出派生量工作簿失败: ${String(err)}`, 'err');
+      }
     } finally {
       setExporting(false);
     }

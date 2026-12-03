@@ -510,6 +510,8 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     for (const rel of [
       'crates/eismaster-core/src/fitting/optimizer.rs',
       'crates/eismaster-core/src/fitting/models.rs',
+      'crates/eismaster-core/src/fitting/identifiability.rs',
+      'crates/eismaster-core/src/circuit_expr.rs',
     ]) {
       const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
       expect(content, `${rel} must not depend on rust_xlsxwriter`).not.toContain('rust_xlsxwriter');

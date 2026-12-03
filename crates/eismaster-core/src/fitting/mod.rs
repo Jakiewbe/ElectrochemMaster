@@ -12,6 +12,7 @@ use crate::segmentation::{detect_segments, SegmentDetection};
 
 pub mod batch;
 pub mod export;
+mod identifiability;
 mod models;
 mod optimizer;
 
@@ -27,10 +28,11 @@ pub use export::{
 };
 pub use models::{compute_effective_capacitance_metrics, model_label};
 
+use identifiability::compute_parameter_uncertainty;
 use models::{
-    blocking_bounds, compute_parameter_uncertainty, compute_statistics, double_bounds,
-    guess_blocking, guess_double, guess_double_from_drt, guess_inductive_double, guess_single,
-    inductive_double_bounds, n_params, param_names, perturb_guess, single_bounds,
+    blocking_bounds, compute_statistics, double_bounds, guess_blocking, guess_double,
+    guess_double_from_drt, guess_inductive_double, guess_single, inductive_double_bounds,
+    n_params, param_names, perturb_guess, single_bounds,
 };
 use optimizer::{evaluate_model, optimize_lm, precompute_inv_weights, EvalTarget};
 

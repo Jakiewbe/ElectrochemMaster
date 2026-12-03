@@ -39,6 +39,8 @@ function formatLambdaSourceLabel(src: string): string {
       return 'GCV 自动选参';
     case 'l_curve':
       return 'L-curve 拐角';
+    case 'l_curve_no_corner':
+      return 'L-curve 未检出拐点';
     case 'manual':
       return '手动 λ';
     default:
@@ -210,6 +212,7 @@ export interface EisDrtInspectorProps {
   drtPpd: number;
   drtInductanceMode: number;
   nativeDrtResultsCount: number;
+  nativeDrtGridPointCount?: number | null;
   busyText: string | null;
   matlab: MatlabDrtBridgeState;
   onChangeDrtMode: (mode: DrtEngineMode) => void;
@@ -231,6 +234,7 @@ export function EisDrtInspector({
   drtPpd,
   drtInductanceMode,
   nativeDrtResultsCount,
+  nativeDrtGridPointCount = null,
   busyText,
   matlab,
   onChangeDrtMode,
@@ -328,7 +332,10 @@ export function EisDrtInspector({
               </label>
             </CollapsibleSection>
             <label className="ecm-field">
-              <span>每十倍频时间常数网格密度 ({drtPpd} pts/dec)</span>
+              <span>
+                时间常数网格密度（基础 {drtPpd} pts/dec · 高精度 {Math.min(drtPpd * 2, 160)} pts/dec
+                {nativeDrtGridPointCount ? ` · 实出 ${nativeDrtGridPointCount} 点` : ''}）
+              </span>
               <input
                 type="range"
                 min={10}

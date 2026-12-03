@@ -354,6 +354,31 @@ export function describeAppliedConditions(
  * Compute per-point boolean mask matching Rust `build_effective_mask` rules:
  * finite values -> optional leading inductive Z'' > 0 -> [fMinHz, fMaxHz] -> manual exclusions.
  */
+export function modelHasInductorElement(modelKey: string): boolean {
+  if (modelKey === 'zview_inductive_double_lrqqrwo') return true;
+  if (!modelKey.startsWith('custom:')) return false;
+  const expr = modelKey.slice('custom:'.length);
+  const idents = expr.match(/[A-Za-z][A-Za-z0-9_]*/g) ?? [];
+  for (const ident of idents) {
+    const lower = ident.toLowerCase();
+    if (lower === 'parallel' || lower.startsWith('tlm')) continue;
+    if (!lower.startsWith('l')) continue;
+    const suffix = ident.slice(1);
+    const sufLower = suffix.toLowerCase();
+    if (
+      suffix === '' ||
+      /^[0-9]/.test(suffix) ||
+      (suffix.startsWith('_') && suffix.length > 1) ||
+      sufLower === 's' ||
+      sufLower === 'lead' ||
+      sufLower === 'cab'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function computeActiveFitPointMask(
   spectrum: SpectrumData,
   settings: Pick<
@@ -378,7 +403,7 @@ export function computeActiveFitPointMask(
   }
 
   const effectiveRemoveInductive =
-    settings.removeInductive && settings.modelKey !== 'zview_inductive_double_lrqqrwo';
+    settings.removeInductive && !modelHasInductorElement(settings.modelKey);
   if (effectiveRemoveInductive) {
     for (let i = 0; i < n; i += 1) {
       if (!mask[i]) break;

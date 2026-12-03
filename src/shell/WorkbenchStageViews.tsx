@@ -112,6 +112,7 @@ export function WorkbenchStageViews({
             <CrossModalWorkbench
               eisSpectra={session.eisSpectra}
               eisFitsByKey={session.eisFitsByKey}
+              eisSettingsByKey={session.eisSettingsByKey}
               eisDirtyByKey={session.eisDirtyByKey}
               ccCurves={session.ccCurves}
               pulsePayload={session.pulsePayload}

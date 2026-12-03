@@ -690,37 +690,64 @@ impl CompiledCircuit {
             None
         };
 
-        // Extract (r_val, q_t, q_p) pairs from Parallel nodes containing Q and R / Series(R, ...)
+        // Extract (r_eq, q_t, q_p) pairs from Parallel nodes containing one Q and parallel resistive branches
         let mut pairs: Vec<(f64, f64, f64)> = Vec::new();
-        let find_branch_r = |br: &CircuitNode| -> Option<f64> {
+        let branch_dc_conductance = |br: &CircuitNode| -> Result<f64, ()> {
             match br {
                 CircuitNode::Element(idx) if self.elements[*idx].kind == ElementKind::R => {
-                    params.get(&self.elements[*idx].param_names[0]).copied()
+                    let r = params.get(&self.elements[*idx].param_names[0]).copied().unwrap_or(0.0);
+                    if r.is_finite() && r > 0.0 { Ok(1.0 / r) } else { Err(()) }
                 }
-                CircuitNode::Series(ch) => ch.iter().find_map(|c| match c {
-                    CircuitNode::Element(idx) if self.elements[*idx].kind == ElementKind::R => {
-                        params.get(&self.elements[*idx].param_names[0]).copied()
+                CircuitNode::Series(ch) => {
+                    let mut r_sum = 0.0;
+                    let mut has_r = false;
+                    for c in ch {
+                        match c {
+                            CircuitNode::Element(idx) => match self.elements[*idx].kind {
+                                ElementKind::R => {
+                                    let r = params.get(&self.elements[*idx].param_names[0]).copied().unwrap_or(0.0);
+                                    if !(r.is_finite() && r > 0.0) { return Err(()); }
+                                    r_sum += r;
+                                    has_r = true;
+                                }
+                                ElementKind::W | ElementKind::Wo | ElementKind::Ws => {}
+                                _ => return Err(()),
+                            },
+                            _ => return Err(()),
+                        }
                     }
-                    _ => None,
-                }),
-                _ => None,
+                    if has_r && r_sum > 0.0 { Ok(1.0 / r_sum) } else { Err(()) }
+                }
+                _ => Err(()),
             }
         };
 
         let mut visit_parallels = |branches: &[CircuitNode]| {
-            let q_el = branches.iter().find_map(|b| match b {
-                CircuitNode::Element(idx) if self.elements[*idx].kind == ElementKind::Q => {
-                    Some(&self.elements[*idx])
+            let mut q_els = Vec::new();
+            let mut g_sum = 0.0;
+            let mut has_r_branch = false;
+            for b in branches {
+                match b {
+                    CircuitNode::Element(idx) if self.elements[*idx].kind == ElementKind::Q => {
+                        q_els.push(&self.elements[*idx]);
+                    }
+                    other => match branch_dc_conductance(other) {
+                        Ok(g) => {
+                            g_sum += g;
+                            has_r_branch = true;
+                        }
+                        Err(()) => return,
+                    },
                 }
-                _ => None,
-            });
-            let r_val = branches.iter().find_map(find_branch_r);
-            if let (Some(qe), Some(rv)) = (q_el, r_val) {
+            }
+            if q_els.len() == 1 && has_r_branch && g_sum > 0.0 && g_sum.is_finite() {
+                let qe = q_els[0];
+                let r_eq = 1.0 / g_sum;
                 if let (Some(&qt), Some(&qp)) = (
                     params.get(&qe.param_names[0]),
                     params.get(&qe.param_names[1]),
                 ) {
-                    pairs.push((rv, qt, qp));
+                    pairs.push((r_eq, qt, qp));
                 }
             }
         };

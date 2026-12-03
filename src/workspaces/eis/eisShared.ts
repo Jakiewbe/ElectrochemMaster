@@ -10,6 +10,7 @@ export interface NativeDrtEntry {
   identity: string;
   key: string;
   result: NativeDrtResult;
+  optionTag?: string;
 }
 
 export const fmtEisVal = (v: number | undefined | null, digits = 4): string =>
@@ -21,13 +22,16 @@ export function spectrumDrtIdentity(sp: SpectrumData): string {
   return `${spectrumKey(sp)}#${spectrumContentSignature(sp)}`;
 }
 
-export function buildDrtCacheSignature(
-  targets: readonly SpectrumData[],
+export function buildDrtOptionTag(
   ppd: number,
   lambdaMode: NativeDrtLambdaMode,
   manualLambda: string,
   inductanceMode: number,
 ): string {
   const lamTag = lambdaMode === 'manual' ? `manual:${manualLambda.trim()}` : lambdaMode;
-  return `${targets.map(spectrumDrtIdentity).join('||')}@${ppd}@${lamTag}@L${inductanceMode}`;
+  return `${ppd}@${lamTag}@L${inductanceMode}`;
+}
+
+export function buildDrtCacheSignature(targets: readonly SpectrumData[], optionTag: string): string {
+  return `${targets.map(spectrumDrtIdentity).join('||')}@@${optionTag}`;
 }

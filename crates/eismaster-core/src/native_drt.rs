@@ -416,12 +416,13 @@ pub fn compute_native_drt_configured(
                 sols.push(cand_sol);
             }
 
-            let (chosen_idx, warning) = if is_gcv {
-                select_gcv_candidate(&scan, m_obs)
+            let (chosen_idx, src, warning) = if is_gcv {
+                let (idx, warn) = select_gcv_candidate(&scan, m_obs);
+                (idx, "gcv".to_string(), warn)
             } else {
-                select_l_curve_candidate(&scan, m_obs)
+                let (idx, lc_src, warn) = select_l_curve_candidate(&scan, m_obs);
+                (idx, lc_src.to_string(), warn)
             };
-            let src = if is_gcv { "gcv" } else { "l_curve" }.to_string();
             let chosen_lam = scan[chosen_idx].lambda;
             let chosen_sol = sols.swap_remove(chosen_idx);
             (chosen_lam, src, chosen_sol, scan, warning)
@@ -638,30 +639,21 @@ fn select_gcv_candidate(scan: &[DrtLambdaCandidate], m_obs: f64) -> (usize, Opti
         }
     }
 
+    // Strictly select the global GCV minimizer per Golub-Heath-Wahba (never substitute a worse score).
+    let chosen = global_min;
     let mut warnings = Vec::new();
-    let chosen = match interior_min {
-        Some(idx) if global_min != 0 && global_min != k_len - 1 => idx,
-        Some(idx) => {
+    if chosen == 0 || chosen == k_len - 1 {
+        if let Some(idx) = interior_min {
             warnings.push(format!(
-                "全局最小 GCV 出现在搜索边界端点 (λ={:.2e})，已选取内点局部极小值 (λ={:.2e})，建议人工校核。",
-                scan[global_min].lambda, scan[idx].lambda
+                "全局最小 GCV 落在搜索边界端点 (λ={:.2e})，虽存在内点局部极小值 (λ={:.2e}) 但评分更高，已按 GCV 最小化准则保留全局最优并建议人工校核。",
+                scan[chosen].lambda, scan[idx].lambda
             ));
-            idx
-        }
-        None => {
+        } else {
             warnings.push(format!(
-                "GCV 曲线在搜索区间内单调，最优 λ 落在搜索边界端点 (λ={:.2e})，建议检查噪声水平或手动调整 λ。",
-                scan[global_min].lambda
+                "GCV 曲线在搜索区间内最优值落在边界端点 (λ={:.2e})，建议检查噪声水平或手动核验 λ。",
+                scan[chosen].lambda
             ));
-            global_min
         }
-    };
-
-    if (chosen == 0 || chosen == k_len - 1) && warnings.is_empty() {
-        warnings.push(format!(
-            "最优正则化参数落在搜索网格边界端点 (λ={:.2e})，建议人工校核。",
-            scan[chosen].lambda
-        ));
     }
     if scan[chosen].effective_dof >= 0.75 * m_obs {
         warnings.push(format!(
@@ -683,7 +675,10 @@ fn select_gcv_candidate(scan: &[DrtLambdaCandidate], m_obs: f64) -> (usize, Opti
     (chosen, warn_opt)
 }
 
-fn select_l_curve_candidate(scan: &[DrtLambdaCandidate], m_obs: f64) -> (usize, Option<String>) {
+fn select_l_curve_candidate(
+    scan: &[DrtLambdaCandidate],
+    m_obs: f64,
+) -> (usize, &'static str, Option<String>) {
     let k_len = scan.len();
     let xs: Vec<f64> = scan.iter().map(|c| c.residual_norm.max(1e-30).ln()).collect();
     let ys: Vec<f64> = scan.iter().map(|c| c.roughness_norm.max(1e-30).ln()).collect();
@@ -716,10 +711,13 @@ fn select_l_curve_candidate(scan: &[DrtLambdaCandidate], m_obs: f64) -> (usize, 
     }
 
     let mut warnings = Vec::new();
+    let mut source_tag = "l_curve";
     if !best_kappa.is_finite() || best_kappa <= 0.05 {
+        source_tag = "l_curve_no_corner";
         warnings.push(format!(
-            "L-curve 拐角曲率平坦 (max κ={:.3})，未检测到显著正曲率拐点，建议结合 GCV 或手动核验。",
-            best_kappa.max(0.0)
+            "未检测到拐点：L-curve 曲率平坦 (max κ={:.3})，已回退中间候选 λ={:.2e}，建议改用 GCV 或手动核验。",
+            best_kappa.max(0.0),
+            scan[best_idx].lambda
         ));
     } else if best_idx == 1 || best_idx == k_len - 2 {
         warnings.push(format!(
@@ -739,7 +737,7 @@ fn select_l_curve_candidate(scan: &[DrtLambdaCandidate], m_obs: f64) -> (usize, 
     } else {
         Some(warnings.join(" "))
     };
-    (best_idx, warn_opt)
+    (best_idx, source_tag, warn_opt)
 }
 
 #[inline]
@@ -1550,5 +1548,34 @@ mod tests {
             pearson_r > 0.99,
             "Native Gaussian-RBF DRT vs MATLAB DRTtools Pearson r = {pearson_r:.5} (expected > 0.99)"
         );
+    }
+
+    #[test]
+    fn gcv_retains_global_boundary_minimizer_and_flat_l_curve_reports_no_corner() {
+        // Synthetic GCV scan [1.0, 4.0, 2.0, 3.0]: boundary index 0 is global minimum (1.0),
+        // while interior index 2 is a worse local minimum (2.0). Must select index 0 + warning.
+        let scan = vec![
+            DrtLambdaCandidate { lambda: 1e-6, residual_norm: 0.10, roughness_norm: 10.0, gcv_score: 1.0, effective_dof: 6.0 },
+            DrtLambdaCandidate { lambda: 1e-4, residual_norm: 0.20, roughness_norm: 5.0, gcv_score: 4.0, effective_dof: 4.0 },
+            DrtLambdaCandidate { lambda: 1e-2, residual_norm: 0.30, roughness_norm: 2.0, gcv_score: 2.0, effective_dof: 2.0 },
+            DrtLambdaCandidate { lambda: 1.0, residual_norm: 0.50, roughness_norm: 1.0, gcv_score: 3.0, effective_dof: 1.0 },
+        ];
+        let (chosen_idx, warn) = select_gcv_candidate(&scan, 40.0);
+        assert_eq!(chosen_idx, 0, "GCV must retain global minimizer at boundary index 0");
+        assert!(warn.as_deref().unwrap_or("").contains("全局最小 GCV 落在搜索边界端点"));
+
+        // Flat collinear L-curve (kappa = 0 everywhere) must emit source "l_curve_no_corner" + "未检测到拐点"
+        let flat_scan: Vec<DrtLambdaCandidate> = (0..7)
+            .map(|k| DrtLambdaCandidate {
+                lambda: 10f64.powi(k - 6),
+                residual_norm: (k as f64 + 1.0).exp(),
+                roughness_norm: (-(k as f64 + 1.0)).exp(),
+                gcv_score: 1.0,
+                effective_dof: 2.0,
+            })
+            .collect();
+        let (_lc_idx, lc_src, lc_warn) = select_l_curve_candidate(&flat_scan, 40.0);
+        assert_eq!(lc_src, "l_curve_no_corner");
+        assert!(lc_warn.as_deref().unwrap_or("").contains("未检测到拐点"));
     }
 }

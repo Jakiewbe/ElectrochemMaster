@@ -86,18 +86,29 @@ export function EisFitDiagnosticDetails({
                 </thead>
                 <tbody>
                   {Object.entries(currentFit.parameters).map(([k, val]) => {
-                    const ci = currentFit.confidence_intervals?.[k];
-                    const sePct = currentFit.statistics?.[`se_pct_${k}`];
+                    const isUnidentifiable = currentFit.statistics?.[`unidentifiable_${k}`] === 1;
+                    const ci = !isUnidentifiable ? currentFit.confidence_intervals?.[k] : undefined;
+                    const sePct = !isUnidentifiable ? currentFit.statistics?.[`se_pct_${k}`] : undefined;
                     const isPrimary = ['Rs', 'Rsei', 'Rct', 'R_ion', 'R_ct'].includes(k);
                     return (
                       <tr key={k}>
                         <td style={{ fontWeight: isPrimary ? 700 : 500 }}>{k}</td>
                         <td className="is-num">{fmtEisVal(val, 5)}</td>
                         <td className="is-num">
-                          {sePct !== undefined ? `${fmtEisVal(sePct, 2)}%` : '—'}
+                          {isUnidentifiable
+                            ? '不可辨识'
+                            : sePct !== undefined
+                              ? `${fmtEisVal(sePct, 2)}%`
+                              : '—'}
                         </td>
                         <td className="is-num">
-                          {ci ? `[${fmtEisVal(ci[0], 3)}, ${fmtEisVal(ci[1], 3)}]` : '—'}
+                          {isUnidentifiable ? (
+                            <span className="ecm-mini-pill is-warn">共线/秩亏</span>
+                          ) : ci ? (
+                            `[${fmtEisVal(ci[0], 3)}, ${fmtEisVal(ci[1], 3)}]`
+                          ) : (
+                            '—'
+                          )}
                         </td>
                       </tr>
                     );

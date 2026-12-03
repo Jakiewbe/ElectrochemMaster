@@ -155,7 +155,7 @@ describe('eisDerived pure electrochemical physics oracles', () => {
       expect(strongDisp.qcStatus).toBe('review');
     });
 
-    it('extracts SEI and charge-transfer branches from double-arc fit parameters', () => {
+    it('extracts SEI and charge-transfer branches from double-arc fit parameters and sums custom parallel conductances', () => {
       const branches = extractModelBranchesFromFit(
         'zview_double_rq_qrwo',
         {
@@ -174,6 +174,18 @@ describe('eisDerived pure electrochemical physics oracles', () => {
       expect(branches[0].rsEffOhm).toBe(4.0);
       expect(branches[1].branchId).toBe('ct');
       expect(branches[1].rsEffOhm).toBe(20.0);
+
+      // custom:Rs-parallel(R1,R2,Q1) with R1=R2=100 => R_eq = 50 Ohm
+      const customPar = extractModelBranchesFromFit(
+        'custom:Rs-parallel(R1,R2,Q1)',
+        { Rs: 10, R1: 100, R2: 100, Q1_T: 1e-4, Q1_P: 0.8 },
+        1.0,
+      );
+      expect(customPar).toHaveLength(1);
+      expect(customPar[0].rpOhm).toBeCloseTo(50, 12);
+      expect(customPar[0].rsEffOhm).toBeCloseTo(10, 12);
+      const expectedCHm = Math.pow(1e-4 * Math.pow(50, 0.2), 1 / 0.8);
+      expect(customPar[0].cHsuMansfeldF).toBeCloseTo(expectedCHm, 15);
     });
   });
 
@@ -336,6 +348,49 @@ describe('eisDerived pure electrochemical physics oracles', () => {
       expect(tooFew.qcStatus).toBe('rejected');
       expect(tooFew.qcCodes).toContain('insufficient_points');
       expect(tooFew.diffusivityCm2PerS).toBeNull();
+
+      // Codex regression: pure double-RC without any diffusion element (R1=20, C1=1e-3, R2=100, C2=5e-3)
+      // both on narrow [0.318..0.414 Hz] window and wider [0.05..0.5 Hz] window must be rejected!
+      const evalDoubleRc = (freqs: number[]) => {
+        const zr: number[] = [];
+        const zi: number[] = [];
+        for (const f of freqs) {
+          const w = 2 * Math.PI * f;
+          const d1 = 1 + (w * 20 * 1e-3) ** 2;
+          const d2 = 1 + (w * 100 * 5e-3) ** 2;
+          zr.push(20 / d1 + 100 / d2);
+          zi.push((-w * 400 * 1e-3) / d1 + (-w * 10000 * 5e-3) / d2);
+        }
+        return computeWarburgDiffusion({
+          freqHz: freqs, zRealOhm: zr, zImagOhm: zi,
+          areaCm2: 1.0, electronCount: 1, temperatureK: 298.15, concentrationMolPerM3: 1000,
+        });
+      };
+      const narrowDoubleRc = evalDoubleRc([0.318, 0.348, 0.38, 0.414]);
+      expect(narrowDoubleRc.qcStatus).toBe('rejected');
+      expect(narrowDoubleRc.qcCodes).toContain('insufficient_frequency_span');
+      expect(narrowDoubleRc.diffusivityCm2PerS).toBeNull();
+
+      const wideDoubleRc = evalDoubleRc([0.05, 0.08, 0.13, 0.21, 0.34, 0.5]);
+      expect(wideDoubleRc.qcStatus).toBe('rejected');
+      expect(wideDoubleRc.diffusivityCm2PerS).toBeNull();
+
+      // Codex regression: blocking Rs + (R||C) + C on 4 points [0.10..0.28 Hz] must be rejected!
+      const blkFreqs = [0.10, 0.14, 0.20, 0.28];
+      const blkZr = blkFreqs.map((f) => {
+        const w = 2 * Math.PI * f;
+        return 5 + 100 / (1 + (w * 100 * 1e-2) ** 2);
+      });
+      const blkZi = blkFreqs.map((f) => {
+        const w = 2 * Math.PI * f;
+        return (-w * 10000 * 1e-2) / (1 + (w * 100 * 1e-2) ** 2) - 1 / (w * 2e-2);
+      });
+      const blkShort = computeWarburgDiffusion({
+        freqHz: blkFreqs, zRealOhm: blkZr, zImagOhm: blkZi,
+        areaCm2: 1.0, electronCount: 1, temperatureK: 298.15, concentrationMolPerM3: 1000,
+      });
+      expect(blkShort.qcStatus).toBe('rejected');
+      expect(blkShort.diffusivityCm2PerS).toBeNull();
     });
   });
 

@@ -372,9 +372,47 @@ fn custom_circuit_primitives_inductance_retention_syntax_errors_and_c_brug_guard
     assert!(!m_missing_rs.contains_key("c_brug_f"));
 
     // 4. Collinear redundant series resistors trigger rank-deficiency / low-identifiability warning
+    // AND omit unidentifiable parameters from 95% confidence_intervals (no fake narrow ridge CIs!)
     let out_collinear = fit_spectrum(&spec_no_rs, "custom:R1 + R2 + parallel(R3, Q1)");
     assert_eq!(out_collinear.status, "warn");
     assert_eq!(out_collinear.diagnosis_type, "identifiability");
+    let ci_col = &out_collinear.confidence_intervals;
+    assert!(!ci_col.contains_key("R1"), "collinear R1 must NOT receive fake CI");
+    assert!(!ci_col.contains_key("R2"), "collinear R2 must NOT receive fake CI");
+    assert_eq!(out_collinear.statistics.get("unidentifiable_R1").copied(), Some(1.0));
+    assert_eq!(out_collinear.statistics.get("unidentifiable_R2").copied(), Some(1.0));
+    assert!(!out_collinear.statistics.contains_key("se_pct_R1"));
+    assert!(ci_col.contains_key("R3"), "identifiable parallel R3 should retain valid CI");
+
+    // Pure resistor pair custom:R1-R2: completely collinear, empty confidence_intervals
+    let pure_r_spec = make_spectrum("pure_r.txt", freqs.clone(), vec![20.0; freqs.len()], vec![0.0; freqs.len()]);
+    let out_pure_r = fit_spectrum(&pure_r_spec, "custom:R1-R2");
+    assert_eq!(out_pure_r.status, "warn");
+    assert_eq!(out_pure_r.diagnosis_type, "identifiability");
+    assert!(out_pure_r.confidence_intervals.is_empty());
+    assert_eq!(out_pure_r.statistics.get("unidentifiable_R1").copied(), Some(1.0));
+    assert_eq!(out_pure_r.statistics.get("unidentifiable_R2").copied(), Some(1.0));
+
+    // Parallel resistor conductance summing: custom:Rs-parallel(R1,R2,Q1) with R1=R2=100 => R_eq = 50 Ohm
+    let comp_par_r = CompiledCircuit::parse("custom:Rs-parallel(R1,R2,Q1)").unwrap();
+    let mut par_r_map = HashMap::new();
+    par_r_map.insert("Rs".to_string(), 10.0);
+    par_r_map.insert("R1".to_string(), 100.0);
+    par_r_map.insert("R2".to_string(), 100.0);
+    par_r_map.insert("Q1_T".to_string(), 1.0e-4);
+    par_r_map.insert("Q1_P".to_string(), 0.80);
+    let par_metrics = comp_par_r.effective_capacitance_metrics(&par_r_map);
+    let expected_c_hm = (1.0e-4_f64 * 50.0_f64.powf(0.20)).powf(1.0 / 0.80);
+    let expected_c_brug = (1.0e-4_f64).powf(1.0 / 0.80) * (1.0 / 10.0 + 1.0 / 50.0_f64).powf(-0.20 / 0.80);
+    assert!((par_metrics["c_eff_f"] - expected_c_hm).abs() / expected_c_hm < 1e-12);
+    assert!((par_metrics["tau_eff_s"] - 50.0 * expected_c_hm).abs() / (50.0 * expected_c_hm) < 1e-12);
+    assert!((par_metrics["c_brug_f"] - expected_c_brug).abs() / expected_c_brug < 1e-12);
+
+    // Ambiguous parallel C shunt custom:Rs-parallel(R1,C1,Q1) must not fabricate single R||Q effective C
+    let comp_ambig = CompiledCircuit::parse("custom:Rs-parallel(R1,C1,Q1)").unwrap();
+    let mut ambig_map = par_r_map.clone();
+    ambig_map.insert("C1".to_string(), 1.0e-5);
+    assert!(comp_ambig.effective_capacitance_metrics(&ambig_map).is_empty());
 
     // 5. Illegal syntax, unmatched brackets, unknown elements, duplicate IDs, >16 elements, and DOF shortage
     for bad_expr in [

@@ -5,7 +5,8 @@ import { SlidingIndicator, useSlidingIndicator } from '../components/ui/motionPr
 import { fitArrheniusActivationEnergy, type ArrheniusForm } from '../eis/arrhenius';
 import { arrayMinMax } from '../eis/arrayBounds';
 import { extractSpectrumCoords } from '../eis/metadata';
-import type { CCCurve, FitOutcome, SpectrumData } from '../eis/types';
+import { getSpectrumFitBadgeState, getSpectrumSettings } from '../eis/spectrumState';
+import type { CCCurve, EisSpectrumSettings, FitOutcome, SpectrumData } from '../eis/types';
 import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import { ArrheniusPanel } from './crossModal/ArrheniusPanel';
 import {
@@ -40,6 +41,7 @@ export function mergeUndoOverrides(
 export interface CrossModalWorkbenchProps {
   eisSpectra: SpectrumData[];
   eisFitsByKey: Record<string, FitOutcome>;
+  eisSettingsByKey?: Record<string, EisSpectrumSettings>;
   eisDirtyByKey?: Record<string, boolean>;
   ccCurves: CCCurve[];
   pulsePayload: PulseCrossModalPayload;
@@ -58,6 +60,7 @@ export interface CrossModalWorkbenchProps {
 export function CrossModalWorkbench({
   eisSpectra,
   eisFitsByKey,
+  eisSettingsByKey = {},
   eisDirtyByKey = {},
   ccCurves,
   pulsePayload,
@@ -114,6 +117,11 @@ export function CrossModalWorkbench({
         tempNum !== null && Number.isFinite(tempNum) ? tempNum : auto.temperatureC;
 
       const fit = eisFitsByKey[key] ?? null;
+      const badge = getSpectrumFitBadgeState(
+        fit,
+        getSpectrumSettings(eisSettingsByKey, key),
+        eisDirtyByKey[key],
+      );
       return {
         idx,
         key,
@@ -125,11 +133,11 @@ export function CrossModalWorkbench({
         temperatureC,
         timeMin: auto.timeMin,
         fit,
-        isDirty: Boolean(eisDirtyByKey[key] && fit),
+        isDirty: badge.needsRefit,
         metricVal: fit?.parameters[eisMetric] ?? null,
       };
     });
-  }, [eisSpectra, eisFitsByKey, eisDirtyByKey, eisMetric, voltageOverrides, tempOverrides]);
+  }, [eisSpectra, eisFitsByKey, eisSettingsByKey, eisDirtyByKey, eisMetric, voltageOverrides, tempOverrides]);
 
   const validEisVoltagePts = useMemo(
     () =>
@@ -450,6 +458,7 @@ export function CrossModalWorkbench({
                   eisSpectra={eisSpectra}
                   state={conductivityState}
                   onChangeState={setConductivityState}
+                  projectEpoch={projectEpoch}
                   onNotify={(msg, tone) => onNotify(msg, tone)}
                 />
               ) : (

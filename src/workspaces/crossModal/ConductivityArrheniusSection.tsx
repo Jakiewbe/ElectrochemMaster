@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import { fmtSci, niceTicks } from '../../components/eis/plotAxis';
 import {
@@ -149,13 +149,16 @@ export interface ConductivityArrheniusSectionProps {
   eisSpectra?: readonly SpectrumData[];
   state?: ConductivityArrheniusPanelState;
   onChangeState?: (updater: (prev: ConductivityArrheniusPanelState) => ConductivityArrheniusPanelState) => void;
+  projectEpoch?: number;
   onExportSheet?: (sheet: XlsxSheet) => void;
   onNotify?: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err') => void;
 }
 
 export function ConductivityArrheniusSection({
-  eisPoints, eisSpectra, state: externalState, onChangeState: externalSetState, onExportSheet, onNotify,
+  eisPoints, eisSpectra, state: externalState, onChangeState: externalSetState, projectEpoch = 0, onExportSheet, onNotify,
 }: ConductivityArrheniusSectionProps) {
+  const projectEpochRef = useRef(projectEpoch);
+  projectEpochRef.current = projectEpoch;
   const [internalState, setInternalState] = useState<ConductivityArrheniusPanelState>(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
   const state = externalState ?? internalState;
   const updateState = externalSetState ?? setInternalState;
@@ -199,6 +202,7 @@ export function ConductivityArrheniusSection({
     }));
 
   const handleExport = async () => {
+    const startedEpoch = projectEpochRef.current;
     const sheet = buildConductivityArrheniusSheet(ev);
     if (onExportSheet) {
       onExportSheet(sheet);
@@ -207,11 +211,23 @@ export function ConductivityArrheniusSection({
     try {
       setExporting(true);
       const { createXlsxWorkbook } = await import('../../platform/xlsx');
+      if (projectEpochRef.current !== startedEpoch) return;
       const blob = await createXlsxWorkbook([sheet]);
-      const saved = await saveBlobWithNativeDialog('conductivity_arrhenius.xlsx', blob, 'Excel Workbook');
+      if (projectEpochRef.current !== startedEpoch) return;
+      const saved = await saveBlobWithNativeDialog(
+        'conductivity_arrhenius.xlsx',
+        blob,
+        'Excel Workbook',
+        undefined,
+        undefined,
+        () => projectEpochRef.current === startedEpoch,
+      );
+      if (projectEpochRef.current !== startedEpoch) return;
       if (saved) onNotify?.(`已导出变温电导率工作簿: ${saved}`, 'ok');
     } catch (err) {
-      onNotify?.(`导出失败: ${String(err)}`, 'err');
+      if (projectEpochRef.current === startedEpoch) {
+        onNotify?.(`导出失败: ${String(err)}`, 'err');
+      }
     } finally {
       setExporting(false);
     }

@@ -76,6 +76,7 @@ import { EisSingleCanvas } from './eis/EisSingleCanvas';
 import { EisSingleInspector } from './eis/EisSingleInspector';
 import {
   buildDrtCacheSignature,
+  buildDrtOptionTag,
   fmtEisVal,
   shortEisName,
   spectrumDrtIdentity,
@@ -85,8 +86,8 @@ import {
   type NativeDrtEntry,
 } from './eis/eisShared';
 import {
-  resolveManualLambdaOrNull,
   useEisExportAndDrtActions,
+  validateDrtLambdaConfig,
 } from './eis/useEisExportAndDrtActions';
 import { useMatlabDrtBridge } from './eis/useMatlabDrtBridge';
 
@@ -253,29 +254,34 @@ export function EisWorkbench({
   batchErrorsByKeyRef.current = batchErrorsByKey;
   const nativeDrtByIdentityRef = useRef(nativeDrtByIdentity);
   nativeDrtByIdentityRef.current = nativeDrtByIdentity;
+  const nativeDrtTagByIdentityRef = useRef<Record<string, string>>({});
   const drtCacheMetaRef = useRef<string>('');
   const drtRunSeqRef = useRef(0);
   const lastConsumedAutoFitTokenRef = useRef<number>(0);
 
-  const recordDrtBatch = useCallback((targets: SpectrumData[], results: NativeDrtResult[]) => {
-    drtRunSeqRef.current += 1;
-    const liveIdentities = new Set(spectraRef.current.map(spectrumDrtIdentity));
-    const entries: NativeDrtEntry[] = [];
-    const patch: Record<string, NativeDrtResult> = {};
-    targets.forEach((sp, i) => {
-      const result = results[i];
-      if (!result) return;
-      const identity = spectrumDrtIdentity(sp);
-      if (!liveIdentities.has(identity)) return;
-      entries.push({ identity, key: spectrumKey(sp), result });
-      patch[identity] = result;
-    });
-    setNativeDrtEntries(entries);
-    if (Object.keys(patch).length > 0) {
-      setNativeDrtByIdentity((prev) => ({ ...prev, ...patch }));
-    }
-    return { entries, allTargetsStillLive: entries.length === targets.length };
-  }, []);
+  const recordDrtBatch = useCallback(
+    (targets: SpectrumData[], results: NativeDrtResult[], optionTag: string) => {
+      drtRunSeqRef.current += 1;
+      const liveIdentities = new Set(spectraRef.current.map(spectrumDrtIdentity));
+      const entries: NativeDrtEntry[] = [];
+      const patch: Record<string, NativeDrtResult> = {};
+      targets.forEach((sp, i) => {
+        const result = results[i];
+        if (!result) return;
+        const identity = spectrumDrtIdentity(sp);
+        if (!liveIdentities.has(identity)) return;
+        entries.push({ identity, key: spectrumKey(sp), result, optionTag });
+        patch[identity] = result;
+        nativeDrtTagByIdentityRef.current[identity] = optionTag;
+      });
+      setNativeDrtEntries(entries);
+      if (Object.keys(patch).length > 0) {
+        setNativeDrtByIdentity((prev) => ({ ...prev, ...patch }));
+      }
+      return { entries, allTargetsStillLive: entries.length === targets.length };
+    },
+    [],
+  );
 
   const selectedIdx = useMemo(() => {
     if (spectra.length === 0) return null;
@@ -304,6 +310,7 @@ export function EisWorkbench({
 
   useEffect(() => {
     drtCacheMetaRef.current = '';
+    nativeDrtTagByIdentityRef.current = {};
     drtRunSeqRef.current += 1;
     setNativeDrtEntries([]);
     setNativeDrtByIdentity({});
@@ -1067,6 +1074,7 @@ export function EisWorkbench({
       setBatchErrorsByKey(merged.nextErrors);
 
       let drtComputedCount = 0;
+      let drtWarnNote: string | null = null;
       const liveSpectra = spectraRef.current;
       if (
         batchIncludeDrt &&
@@ -1074,27 +1082,31 @@ export function EisWorkbench({
         targetSpectra.length === liveSpectra.length &&
         liveSpectra.every((sp) => activeKeys.has(spectrumKey(sp)))
       ) {
-        try {
-          setBusyText(`正在同步计算 ${liveSpectra.length} 张谱图的内置 Gaussian-RBF DRT…`);
-          const lam = resolveManualLambdaOrNull(drtLambdaMode, drtManualLambda);
-          const drtRes = await computeNativeDrt(liveSpectra, lam, drtPpd, true, {
-            inductanceMode: drtInductanceMode,
-            lambdaMode: drtLambdaMode,
-          });
-          if (projectEpochRef.current !== startedEpoch) return;
-          const recorded = recordDrtBatch(liveSpectra, drtRes);
-          drtCacheMetaRef.current = recorded.allTargetsStillLive
-            ? buildDrtCacheSignature(
-                liveSpectra,
-                drtPpd,
-                drtLambdaMode,
-                drtManualLambda,
-                drtInductanceMode,
-              )
-            : '';
-          drtComputedCount = recorded.entries.length;
-        } catch {
-          // Non-fatal: circuit fit results remain saved
+        const lamCheck = validateDrtLambdaConfig(drtLambdaMode, drtManualLambda);
+        if (!lamCheck.ok) {
+          drtWarnNote = lamCheck.message;
+        } else {
+          try {
+            setBusyText(`正在同步计算 ${liveSpectra.length} 张谱图的内置 Gaussian-RBF DRT…`);
+            const optTag = buildDrtOptionTag(
+              drtPpd,
+              drtLambdaMode,
+              drtManualLambda,
+              drtInductanceMode,
+            );
+            const drtRes = await computeNativeDrt(liveSpectra, lamCheck.lambda, drtPpd, true, {
+              inductanceMode: drtInductanceMode,
+              lambdaMode: drtLambdaMode,
+            });
+            if (projectEpochRef.current !== startedEpoch) return;
+            const recorded = recordDrtBatch(liveSpectra, drtRes, optTag);
+            drtCacheMetaRef.current = recorded.allTargetsStillLive
+              ? buildDrtCacheSignature(liveSpectra, optTag)
+              : '';
+            drtComputedCount = recorded.entries.length;
+          } catch (drtErr) {
+            drtWarnNote = String(drtErr);
+          }
         }
         if (projectEpochRef.current !== startedEpoch) return;
       }
@@ -1102,8 +1114,8 @@ export function EisWorkbench({
       onNotify(
         `批量拟合完成（${modeLabel}）：正常 ${summary.n_ok} · 需复核 ${summary.n_warn} · 失败 ${summary.n_failed}${
           drtComputedCount > 0 ? ` · 已同步计算 DRT ${drtComputedCount} 组` : ''
-        }`,
-        summary.n_failed > 0 ? 'warn' : 'ok',
+        }${drtWarnNote ? ` · 附带 DRT 未生成（${drtWarnNote}）` : ''}`,
+        summary.n_failed > 0 || Boolean(drtWarnNote) ? 'warn' : 'ok',
       );
     } catch (err) {
       if (projectEpochRef.current === startedEpoch) {
@@ -1165,14 +1177,16 @@ export function EisWorkbench({
     liveBatchItems,
     exportFmt,
     originStylePreset,
+    batchIncludeDrt,
     drtScope,
     drtLambdaMode,
     drtManualLambda,
     drtPpd,
     drtInductanceMode,
+    nativeDrtEntries,
     nativeDrtResults,
-    nativeDrtByIdentity,
     nativeDrtByIdentityRef,
+    nativeDrtTagByIdentityRef,
     drtCacheMetaRef,
     projectEpochRef,
     recordDrtBatch,
@@ -1579,6 +1593,7 @@ export function EisWorkbench({
                   excludedIndices={currentExcludedSet}
                   state={selectedDerivedState}
                   onChangeState={updateSelectedDerivedState}
+                  projectEpoch={projectEpoch}
                   busyText={busyText}
                   onNotify={(msg, tone) => onNotify(msg, tone)}
                 />
@@ -1624,6 +1639,7 @@ export function EisWorkbench({
                   drtPpd={drtPpd}
                   drtInductanceMode={drtInductanceMode}
                   nativeDrtResultsCount={nativeDrtResults.length}
+                  nativeDrtGridPointCount={nativeDrtResults[0]?.tau_s.length ?? null}
                   busyText={busyText}
                   matlab={matlabBridge}
                   onChangeDrtMode={setDrtMode}

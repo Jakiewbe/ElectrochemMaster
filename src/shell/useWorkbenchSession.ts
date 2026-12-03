@@ -11,7 +11,6 @@ import {
   defaultBatchConfig,
   defaultSpectrumSettings,
   mergeUniqueSpectra,
-  normalizeIndices,
   spectrumKey,
 } from '../eis/spectrumState';
 import type {
@@ -23,7 +22,6 @@ import type {
   SpectrumData,
 } from '../eis/types';
 import {
-  UNIFIED_PROJECT_SCHEMA,
   isUnifiedProjectFileName,
   packUnifiedWorkbenchProject,
   unpackUnifiedWorkbenchProject,
@@ -36,14 +34,19 @@ import {
   DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
   type ConductivityArrheniusPanelState,
 } from '../workspaces/crossModal/ConductivityArrheniusSection';
-import { DEFAULT_EIS_DERIVED_STATE, type EisDerivedState } from '../workspaces/eis/EisDerivedViews';
+import type { EisDerivedState } from '../workspaces/eis/EisDerivedViews';
 import type {
   PulseFileBatchHandoff,
   PulseProjectBridge,
   PulseProjectHandoff,
 } from '../workspaces/PulseWorkbench';
 import type { ToastNotice } from './AppOverlays';
-import { prepareOperandoDemoSession, runOperandoDemoTauriFit } from './sessionDemoHelper';
+import {
+  buildUnifiedProjectStateSnapshot,
+  decodeRestoredUnifiedSettings,
+  prepareOperandoDemoSession,
+  runOperandoDemoTauriFit,
+} from './sessionDemoHelper';
 
 interface EcmSessionSnapshotV1 {
   kind: 'electrochemmaster_session_v1';
@@ -222,24 +225,8 @@ export function useWorkbenchSession({
         return;
       }
 
-      const restoredSettings: Record<string, EisSpectrumSettings> = {};
-      if (workbench.eisSettingsByKey) {
-        for (const [k, v] of Object.entries(workbench.eisSettingsByKey)) {
-          restoredSettings[k] = {
-            ...defaultSpectrumSettings(),
-            ...v,
-            excludedIndices: normalizeIndices(v.excludedIndices),
-          };
-        }
-      }
-      for (const [k, ex] of Object.entries(workbench.eisExcludedByKey ?? {})) {
-        const clean = normalizeIndices(ex);
-        if (!restoredSettings[k]) {
-          restoredSettings[k] = { ...defaultSpectrumSettings(), excludedIndices: clean };
-        } else if (restoredSettings[k].excludedIndices.length === 0 && clean.length > 0) {
-          restoredSettings[k] = { ...restoredSettings[k], excludedIndices: clean };
-        }
-      }
+      const { restoredSettings, restoredDerived, restoredConductivity } =
+        decodeRestoredUnifiedSettings(workbench);
 
       const nextEpoch = advanceProjectEpoch();
       setEisAutoFitBatch(null);
@@ -254,23 +241,8 @@ export function useWorkbenchSession({
       setCcActiveMassMgInput(workbench.ccParams?.activeMassMgInput ?? '');
       setVoltageOverrides(workbench.voltageOverrides);
       setTempOverrides(workbench.tempOverrides);
-      const restoredDerived: Record<string, EisDerivedState> = {};
-      if (workbench.eisDerivedByKey) {
-        for (const [k, raw] of Object.entries(workbench.eisDerivedByKey)) {
-          if (raw && typeof raw === 'object') {
-            restoredDerived[k] = { ...DEFAULT_EIS_DERIVED_STATE, ...(raw as Partial<EisDerivedState>) };
-          }
-        }
-      }
       setEisDerivedStateByKey(restoredDerived);
-      setConductivityState(
-        workbench.conductivityArrhenius
-          ? {
-              ...DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
-              ...(workbench.conductivityArrhenius as Partial<ConductivityArrheniusPanelState>),
-            }
-          : DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
-      );
+      setConductivityState(restoredConductivity);
 
       // Always wipe prior project pulse state and pending handoff queues before queueing B
       pulseBridgeRef.current?.resetProject();
@@ -327,6 +299,10 @@ export function useWorkbenchSession({
     unifiedRestoreSeqRef.current += 1;
     const demoEpoch = advanceProjectEpoch();
     setEisAutoFitBatch(null);
+    eisSpectraRef.current = prepared.spectra;
+    eisFitsByKeyRef.current = {};
+    eisSettingsByKeyRef.current = prepared.demoSettings;
+    eisDirtyByKeyRef.current = {};
     setEisSpectra(prepared.spectra);
     setEisFitsByKey({});
     setEisSettingsByKey(prepared.demoSettings);
@@ -344,17 +320,24 @@ export function useWorkbenchSession({
       try {
         const merged = await runOperandoDemoTauriFit({
           prepared,
-          liveSpectra: eisSpectraRef.current,
-          currentFits: eisFitsByKeyRef.current,
-          currentDirty: eisDirtyByKeyRef.current,
-          currentSettingsByKey: eisSettingsByKeyRef.current,
+          getLiveState: () => ({
+            liveSpectra: eisSpectraRef.current,
+            currentFits: eisFitsByKeyRef.current,
+            currentDirty: eisDirtyByKeyRef.current,
+            currentSettingsByKey: eisSettingsByKeyRef.current,
+          }),
           isStillValid: () =>
             projectEpochRef.current === demoEpoch && opSeq >= latestProjectSwitchSeqRef.current,
         });
         if (!merged) return;
         setEisFitsByKey(merged.nextFits);
         setEisDirtyByKey(merged.nextDirty);
-        notify('已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据并完成全谱拟合', 'ok');
+        notify(
+          merged.acceptedCount > 0
+            ? `已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据并完成 ${merged.acceptedCount} 组拟合`
+            : '已加载原位演示数据集',
+          'ok',
+        );
         return;
       } catch {
         // Fall through to raw load
@@ -381,39 +364,25 @@ export function useWorkbenchSession({
     setIsSavingProject(true);
     notify('正在压缩打包工程文件，请稍候…', 'info');
     try {
-      const legacyExcluded: Record<string, number[]> = {};
-      for (const [k, s] of Object.entries(eisSettingsByKey)) {
-        if (s.excludedIndices.length > 0) {
-          legacyExcluded[k] = s.excludedIndices;
-        }
-      }
       const pulseBlob = hasPulse ? await pulseBridgeRef.current!.exportArchiveBlob() : null;
       if (!canContinueSave()) return;
       const archiveBlob = await packUnifiedWorkbenchProject(
-        {
-          kind: UNIFIED_PROJECT_SCHEMA,
+        buildUnifiedProjectStateSnapshot({
           version: APP_VERSION,
-          savedAtIso: new Date().toISOString(),
           eisSpectra,
           eisFitsByKey,
-          eisExcludedByKey: legacyExcluded,
           eisSettingsByKey,
           eisDirtyByKey,
           eisBatchConfig,
           eisLinKkByKey,
           ccCurves,
-          ccParams: {
-            currentMaInput: ccCurrentMaInput,
-            activeMassMgInput: ccActiveMassMgInput,
-          },
+          ccCurrentMaInput,
+          ccActiveMassMgInput,
           voltageOverrides,
           tempOverrides,
-          eisDerivedByKey:
-            Object.keys(eisDerivedStateByKey).length > 0
-              ? (eisDerivedStateByKey as unknown as Record<string, Record<string, unknown>>)
-              : undefined,
-          conductivityArrhenius: conductivityState as unknown as Record<string, unknown>,
-        },
+          eisDerivedStateByKey,
+          conductivityState,
+        }),
         pulseBlob,
       );
       if (!canContinueSave()) return;
