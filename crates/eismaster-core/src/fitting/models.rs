@@ -9,21 +9,60 @@ use crate::segmentation::detect_segments;
 // ---------------------------------------------------------------------------
 
 pub(super) fn single_bounds() -> (Vec<f64>, Vec<f64>) {
-    (vec![1e-9, 1e-12, 0.2, 1e-9, 1e-9, 1e-9, 0.2], vec![1e6, 1e0, 1.0, 1e8, 1e8, 1e6, 1.0])
+    (vec![1e-9, 1e-12, 0.2, 1e-9, 1e-9, 1e-9, 0.2], vec![1e6, 1e0, 1.0, 1e8, 1e8, 1e6, 0.5])
 }
 
 pub(super) fn double_bounds() -> (Vec<f64>, Vec<f64>) {
     (
         vec![1e-9, 1e-12, 0.2, 1e-9, 1e-12, 0.2, 1e-9, 1e-9, 1e-9, 0.2],
-        vec![1e6, 1e0, 1.0, 1e8, 1e0, 1.0, 1e8, 1e8, 1e6, 1.0],
+        vec![1e6, 1e0, 1.0, 1e8, 1e0, 1.0, 1e8, 1e8, 1e6, 0.5],
     )
 }
 
 pub(super) fn inductive_double_bounds() -> (Vec<f64>, Vec<f64>) {
     (
         vec![1e-12, 1e-9, 1e-12, 0.2, 1e-9, 1e-12, 0.2, 1e-9, 1e-9, 1e-9, 0.2],
-        vec![1e-1, 1e6, 1e0, 1.0, 1e8, 1e0, 1.0, 1e8, 1e8, 1e6, 1.0],
+        vec![1e-1, 1e6, 1e0, 1.0, 1e8, 1e0, 1.0, 1e8, 1e8, 1e6, 0.5],
     )
+}
+
+pub(super) fn sorted_descending_view(
+    spectrum: &SpectrumData,
+    manual_splits: Option<&[usize]>,
+) -> (SpectrumData, Option<Vec<usize>>) {
+    let n = spectrum.n_points();
+    if n < 2 || spectrum.freq_hz[0] >= spectrum.freq_hz[n - 1] {
+        return (spectrum.clone(), manual_splits.map(|s| s.to_vec()));
+    }
+    let mut ord: Vec<usize> = (0..n).collect();
+    ord.sort_by(|&a, &b| spectrum.freq_hz[b].total_cmp(&spectrum.freq_hz[a]));
+    let mut inv = vec![0usize; n];
+    for (sorted_pos, &orig_idx) in ord.iter().enumerate() {
+        inv[orig_idx] = sorted_pos;
+    }
+    let mapped_splits = manual_splits.map(|splits| {
+        let mut ms: Vec<usize> = splits
+            .iter()
+            .map(|&idx| if idx < n { inv[idx] } else { idx })
+            .collect();
+        ms.sort_unstable();
+        ms
+    });
+    let sorted_spec = SpectrumData {
+        metadata: spectrum.metadata.clone(),
+        freq_hz: ord.iter().map(|&i| spectrum.freq_hz[i]).collect(),
+        z_real_ohm: ord.iter().map(|&i| spectrum.z_real_ohm[i]).collect(),
+        z_imag_ohm: ord.iter().map(|&i| spectrum.z_imag_ohm[i]).collect(),
+        z_mod_ohm: ord
+            .iter()
+            .map(|&i| spectrum.z_real_ohm[i].hypot(spectrum.z_imag_ohm[i]))
+            .collect(),
+        phase_deg: ord
+            .iter()
+            .map(|&i| spectrum.z_imag_ohm[i].atan2(spectrum.z_real_ohm[i]).to_degrees())
+            .collect(),
+    };
+    (sorted_spec, mapped_splits)
 }
 
 pub(super) fn blocking_bounds() -> (Vec<f64>, Vec<f64>) {
@@ -73,7 +112,10 @@ pub(super) fn estimate_cpe_n(freq: &[f64], z_imag: &[f64], peak_idx: usize) -> f
 }
 
 /// Build initial guess for single-arc R(QRWo) from segmentation.
-pub(super) fn guess_single(spectrum: &SpectrumData, manual_splits: Option<&[usize]>) -> Vec<f64> {
+pub(super) fn guess_single(raw_spectrum: &SpectrumData, manual_splits: Option<&[usize]>) -> Vec<f64> {
+    let (spectrum_buf, mapped_ms) = sorted_descending_view(raw_spectrum, manual_splits);
+    let spectrum = &spectrum_buf;
+    let manual_splits = mapped_ms.as_deref();
     let n = spectrum.n_points();
     let ms1 = manual_splits.and_then(|s| s.first().copied());
     let seg = detect_segments(spectrum, "single", ms1, None, None, None);
@@ -102,7 +144,10 @@ pub(super) fn guess_single(spectrum: &SpectrumData, manual_splits: Option<&[usiz
 }
 
 /// Build initial guess for double-arc R(QR)(Q(RWo)) from segmentation.
-pub(super) fn guess_double(spectrum: &SpectrumData, manual_splits: Option<&[usize]>) -> Vec<f64> {
+pub(super) fn guess_double(raw_spectrum: &SpectrumData, manual_splits: Option<&[usize]>) -> Vec<f64> {
+    let (spectrum_buf, mapped_ms) = sorted_descending_view(raw_spectrum, manual_splits);
+    let spectrum = &spectrum_buf;
+    let manual_splits = mapped_ms.as_deref();
     let n = spectrum.n_points();
     let ms1 = manual_splits.and_then(|s| s.first().copied());
     let ms2 = manual_splits.and_then(|s| s.get(1).copied());
@@ -142,7 +187,9 @@ pub(super) fn guess_double(spectrum: &SpectrumData, manual_splits: Option<&[usiz
 }
 
 /// Build an additional DRT-guided initial guess for double-arc R(QR)(Q(RWo)).
-pub(super) fn guess_double_from_drt(spectrum: &SpectrumData) -> Option<Vec<f64>> {
+pub(super) fn guess_double_from_drt(raw_spectrum: &SpectrumData) -> Option<Vec<f64>> {
+    let (spectrum_buf, _) = sorted_descending_view(raw_spectrum, None);
+    let spectrum = &spectrum_buf;
     let drt = crate::native_drt::compute_native_drt(spectrum, Some(1e-4), 15, false).ok()?;
     let n = spectrum.n_points();
     if n < 10 {
@@ -153,7 +200,7 @@ pub(super) fn guess_double_from_drt(spectrum: &SpectrumData) -> Option<Vec<f64>>
 
     let (tau1, r1, n1, tau2, r2, n2) = if drt.peaks.len() >= 2 {
         let mut by_freq = drt.peaks.clone();
-        by_freq.sort_by(|a, b| a.tau_s.partial_cmp(&b.tau_s).unwrap());
+        by_freq.sort_by(|a, b| a.tau_s.total_cmp(&b.tau_s));
         let r_floor = (rs * 0.02).max(1e-3);
         let filtered: Vec<_> = by_freq.into_iter().filter(|p| p.area_r_ohm >= r_floor).collect();
         let use_list = if filtered.len() >= 2 { filtered } else { drt.peaks.clone() };
@@ -185,10 +232,12 @@ pub(super) fn guess_double_from_drt(spectrum: &SpectrumData) -> Option<Vec<f64>>
 }
 
 pub(super) fn guess_inductive_double(
-    spectrum: &SpectrumData,
+    raw_spectrum: &SpectrumData,
     manual_splits: Option<&[usize]>,
 ) -> Vec<f64> {
-    let dbl = guess_double(spectrum, manual_splits);
+    let (spectrum_buf, mapped_ms) = sorted_descending_view(raw_spectrum, manual_splits);
+    let spectrum = &spectrum_buf;
+    let dbl = guess_double(spectrum, mapped_ms.as_deref());
     let mut l_est = 1e-7f64;
     for i in 0..spectrum.n_points().min(10) {
         let f = spectrum.freq_hz[i];
@@ -207,8 +256,10 @@ pub(super) fn guess_inductive_double(
     out
 }
 
-pub(super) fn guess_blocking(spectrum: &SpectrumData, manual_splits: Option<&[usize]>) -> Vec<f64> {
-    let sgl = guess_single(spectrum, manual_splits);
+pub(super) fn guess_blocking(raw_spectrum: &SpectrumData, manual_splits: Option<&[usize]>) -> Vec<f64> {
+    let (spectrum_buf, mapped_ms) = sorted_descending_view(raw_spectrum, manual_splits);
+    let spectrum = &spectrum_buf;
+    let sgl = guess_single(spectrum, mapped_ms.as_deref());
     let n = spectrum.n_points();
     let f_low = spectrum.freq_hz.get(n.saturating_sub(1)).copied().unwrap_or(0.05).max(1e-4);
     let im_low = (-spectrum.z_imag_ohm.get(n.saturating_sub(1)).copied().unwrap_or(-10.0)).max(1e-2);

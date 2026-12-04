@@ -715,13 +715,16 @@ fn cleanup_staged_origin_files(paths: &[&Path]) {
     }
 }
 
+static ORIGIN_STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 fn build_staged_opju_paths(output_opju: &Path, stamp: u128) -> (PathBuf, PathBuf) {
     let ext = output_opju
         .extension()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("opju");
-    let stage_base = format!("__ecmtmp_{}_{}", std::process::id(), stamp);
+    let seq = ORIGIN_STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stage_base = format!("__ecmtmp_{}_{}_{}", std::process::id(), stamp, seq);
     let staged_opju = output_opju.with_file_name(format!("{stage_base}.{ext}"));
     let staged_py_opju = output_opju.with_file_name(format!("{stage_base}_py.{ext}"));
     (staged_opju, staged_py_opju)

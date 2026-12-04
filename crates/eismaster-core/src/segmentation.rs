@@ -25,7 +25,64 @@ pub fn detect_segments(
     manual_peak2: Option<usize>,
 ) -> SegmentDetection {
     let n = spectrum.n_points();
-    let raw_y: Vec<f64> = spectrum.z_imag_ohm.iter().map(|&v| -v).collect();
+    if n == 0 {
+        let resolved = if mode == "double" { "double" } else { "single" };
+        return SegmentDetection {
+            requested_mode: mode.to_string(),
+            resolved_mode: resolved.to_string(),
+            peak_indices: vec![],
+            split_indices: vec![],
+        };
+    }
+
+    let needs_freq_sort = n >= 2 && spectrum.freq_hz[0] < spectrum.freq_hz[n - 1];
+    let (order, inv_order): (Option<Vec<usize>>, Option<Vec<usize>>) = if needs_freq_sort {
+        let mut ord: Vec<usize> = (0..n).collect();
+        ord.sort_by(|&a, &b| spectrum.freq_hz[b].total_cmp(&spectrum.freq_hz[a]));
+        let mut inv = vec![0usize; n];
+        for (sorted_pos, &orig_idx) in ord.iter().enumerate() {
+            inv[orig_idx] = sorted_pos;
+        }
+        (Some(ord), Some(inv))
+    } else {
+        (None, None)
+    };
+
+    let map_in = |opt: Option<usize>| -> Option<usize> {
+        let idx = opt?;
+        if idx >= n {
+            return Some(idx);
+        }
+        Some(inv_order.as_ref().map_or(idx, |inv| inv[idx]))
+    };
+    let map_out = |idx: usize| -> usize {
+        order
+            .as_ref()
+            .and_then(|ord| ord.get(idx).copied())
+            .unwrap_or(idx)
+    };
+
+    let mut ms1_mapped = map_in(manual_split1);
+    let mut ms2_mapped = map_in(manual_split2);
+    if let (Some(s1), Some(s2)) = (ms1_mapped, ms2_mapped) {
+        if s1 > s2 {
+            ms1_mapped = Some(s2);
+            ms2_mapped = Some(s1);
+        }
+    }
+    let mut mp1_mapped = map_in(manual_peak1);
+    let mut mp2_mapped = map_in(manual_peak2);
+    if let (Some(p1), Some(p2)) = (mp1_mapped, mp2_mapped) {
+        if p1 > p2 {
+            mp1_mapped = Some(p2);
+            mp2_mapped = Some(p1);
+        }
+    }
+
+    let raw_y: Vec<f64> = match &order {
+        Some(ord) => ord.iter().map(|&i| -spectrum.z_imag_ohm[i]).collect(),
+        None => spectrum.z_imag_ohm[..n].iter().map(|&v| -v).collect(),
+    };
     let y = smooth_trace(&raw_y);
     let mut peaks = significant_peaks(&y);
 
@@ -64,12 +121,12 @@ pub fn detect_segments(
             peaks[0]
         };
         let mut split1 = valley_after(&y, peak, n.saturating_sub(4));
-        if let Some(mp) = manual_peak1 {
+        if let Some(mp) = mp1_mapped {
             if mp < n {
                 peak = mp;
             }
         }
-        if let Some(ms) = manual_split1 {
+        if let Some(ms) = ms1_mapped {
             if ms >= 1 && ms < n.saturating_sub(3) {
                 split1 = ms;
             }
@@ -78,8 +135,8 @@ pub fn detect_segments(
         return SegmentDetection {
             requested_mode: mode.to_string(),
             resolved_mode: "single".to_string(),
-            peak_indices: vec![peak],
-            split_indices: vec![split1],
+            peak_indices: vec![map_out(peak)],
+            split_indices: vec![map_out(split1)],
         };
     }
 
@@ -88,22 +145,22 @@ pub fn detect_segments(
     let mut peak2 = peaks[1];
     let mut split1 = valley_between(&y, peak1, peak2);
     let mut split2 = valley_after(&y, peak2, n.saturating_sub(4));
-    if let Some(mp) = manual_peak1 {
+    if let Some(mp) = mp1_mapped {
         if mp < n {
             peak1 = mp;
         }
     }
-    if let Some(mp) = manual_peak2 {
+    if let Some(mp) = mp2_mapped {
         if mp < n {
             peak2 = mp;
         }
     }
-    if let Some(ms) = manual_split1 {
+    if let Some(ms) = ms1_mapped {
         if ms >= 1 && ms < n.saturating_sub(2) {
             split1 = ms;
         }
     }
-    if let Some(ms) = manual_split2 {
+    if let Some(ms) = ms2_mapped {
         if ms >= 1 && ms < n.saturating_sub(1) {
             split2 = ms;
         }
@@ -112,8 +169,8 @@ pub fn detect_segments(
     SegmentDetection {
         requested_mode: mode.to_string(),
         resolved_mode: "double".to_string(),
-        peak_indices: vec![peak1, peak2],
-        split_indices: vec![split1, split2],
+        peak_indices: vec![map_out(peak1), map_out(peak2)],
+        split_indices: vec![map_out(split1), map_out(split2)],
     }
 }
 
@@ -302,7 +359,7 @@ fn fallback_double_peaks(y: &[f64]) -> Vec<usize> {
     }
 
     // Rank by y value descending
-    candidates.sort_by(|&a, &b| y[b].partial_cmp(&y[a]).unwrap());
+    candidates.sort_by(|&a, &b| y[b].total_cmp(&y[a]));
     let mut selected: Vec<usize> = Vec::new();
     for idx in candidates {
         if selected.is_empty() {

@@ -50,7 +50,7 @@ impl Default for MatlabDrtConfig {
             drttools_dir: String::new(),
             matlab_bridge_dir: String::new(),
             method_tag: "simple".to_string(),
-            drt_type: 2,
+            drt_type: 1,
             lambda_value: 1e-3,
             coeff_value: 0.5,
             derivative_order: "1st-order".to_string(),
@@ -323,6 +323,28 @@ pub fn run_matlab_process(
 pub fn run_matlab_process_streaming<F>(
     matlab_exe: &str,
     batch_string: &str,
+    on_stdout_line: F,
+) -> Result<(Option<i32>, String, String), String>
+where
+    F: FnMut(&str),
+{
+    let timeout_secs = std::env::var("ECM_MATLAB_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(900);
+    run_matlab_process_with_timeout(
+        matlab_exe,
+        batch_string,
+        std::time::Duration::from_secs(timeout_secs),
+        on_stdout_line,
+    )
+}
+
+pub(crate) fn run_matlab_process_with_timeout<F>(
+    matlab_exe: &str,
+    batch_string: &str,
+    timeout: std::time::Duration,
     mut on_stdout_line: F,
 ) -> Result<(Option<i32>, String, String), String>
 where
@@ -330,6 +352,9 @@ where
 {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let timeout_secs = timeout.as_secs_f64();
 
     let command = build_matlab_command(matlab_exe, batch_string);
 
@@ -347,6 +372,20 @@ where
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to execute '{}': {e}", matlab_exe))?;
+    let pid = child.id();
+
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let out_pipe = child.stdout.take();
+    let stdout_handle = std::thread::spawn(move || {
+        if let Some(pipe) = out_pipe {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        }
+    });
 
     let stderr_pipe = child.stderr.take();
     let stderr_handle = std::thread::spawn(move || {
@@ -358,21 +397,49 @@ where
     });
 
     let mut stdout_acc = String::new();
-    if let Some(out_pipe) = child.stdout.take() {
-        let reader = BufReader::new(out_pipe);
-        for line in reader.lines().map_while(Result::ok) {
+    let start = Instant::now();
+    loop {
+        while let Ok(line) = rx.try_recv() {
             on_stdout_line(&line);
             stdout_acc.push_str(&line);
             stdout_acc.push('\n');
         }
+        match child
+            .try_wait()
+            .map_err(|e| format!("failed while waiting for '{}': {e}", matlab_exe))?
+        {
+            Some(status) => {
+                let _ = stdout_handle.join();
+                while let Ok(line) = rx.try_recv() {
+                    on_stdout_line(&line);
+                    stdout_acc.push_str(&line);
+                    stdout_acc.push('\n');
+                }
+                let stderr_acc = stderr_handle.join().unwrap_or_default();
+                return Ok((status.code(), stdout_acc, stderr_acc));
+            }
+            None => {
+                if start.elapsed() >= timeout {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        let _ = std::process::Command::new("taskkill")
+                            .args(["/F", "/T", "/PID", &pid.to_string()])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .creation_flags(0x0800_0000)
+                            .status();
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "MATLAB DRT 进程执行超时（超过 {timeout_secs:.1} 秒），已安全终止。"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
     }
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("failed while waiting for '{}': {e}", matlab_exe))?;
-    let stderr_acc = stderr_handle.join().unwrap_or_default();
-
-    Ok((status.code(), stdout_acc, stderr_acc))
 }
 
 // ---------------------------------------------------------------------------
@@ -462,7 +529,7 @@ where
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let seq = MATLAB_RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let run_dir = output_dir.join(format!("run_{ts_ms}_{seq}"));
+    let run_dir = output_dir.join(format!("run_{ts_ms}_{}_{seq}", std::process::id()));
     std::fs::create_dir_all(&run_dir)
         .map_err(|e| format!("failed to create MATLAB run dir: {e}"))?;
 
@@ -504,10 +571,10 @@ where
         }
     }
 
-    // Export workbook and parse curve previews only for this run's isolated DRT files
+    // Export workbook and parse curve previews only when MATLAB exited cleanly (code 0)
     let mut workbook_path: Option<String> = None;
     let mut curves: Vec<MatlabDrtCurvePreview> = Vec::new();
-    if !labeled_files.is_empty() {
+    if return_code == Some(0) && !labeled_files.is_empty() {
         for (path, label) in &labeled_files {
             if let Ok(parsed) = crate::drt::parse_drt_file(path, label.clone()) {
                 curves.push(MatlabDrtCurvePreview {

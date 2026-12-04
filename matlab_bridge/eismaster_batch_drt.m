@@ -124,10 +124,11 @@ fid = fopen(fullFileName, 'wt');
 
     switch lower(handles.method_tag)
         case 'simple'
-            col_freq = handles.freq_fine(:);
-            col_tau  = 1./col_freq;
+            col_inv_tau = handles.freq_fine(:);
+            col_tau  = 1./col_inv_tau;
+            col_freq_hz = col_inv_tau ./ (2*pi);
             col_gamma = handles.gamma_ridge_fine(:);
-            col_g = col_gamma .* col_freq;
+            col_g = col_gamma .* col_inv_tau;
             fprintf(fid, '%s\t%e\n', 'L', handles.x_ridge(1));
             fprintf(fid, '%s\t%e\n', 'R', handles.x_ridge(2));
         switch get(handles.DRT_type, 'Value')
@@ -136,17 +137,18 @@ fid = fopen(fullFileName, 'wt');
                 fprintf(fid, '%e\t%e\n', [col_tau, col_gamma]');
             case 2
                 fprintf(fid, 'freq\tgamma(freq)\n');
-                fprintf(fid, '%e\t%e\n', [col_freq, col_gamma]');
+                fprintf(fid, '%e\t%e\n', [col_freq_hz, col_gamma]');
             case 3
                 fprintf(fid, 'tau\tg(tau)\n');
                 fprintf(fid, '%e\t%e\n', [col_tau, col_g]');
             case 4
                 fprintf(fid, 'freq\tg(freq)\n');
-                fprintf(fid, '%e\t%e\n', [col_freq, col_g]');
+                fprintf(fid, '%e\t%e\n', [col_freq_hz, col_g]');
         end
     case 'credit'
-        col_freq = handles.freq_fine(:);
-        col_tau = 1./col_freq;
+        col_inv_tau = handles.freq_fine(:);
+        col_tau = 1./col_inv_tau;
+        col_freq_hz = col_inv_tau ./ (2*pi);
         col_gamma = handles.gamma_ridge_fine(:);
         col_mean = handles.gamma_mean_fine(:);
         col_upper = handles.upper_bound_fine(:);
@@ -159,17 +161,18 @@ fid = fopen(fullFileName, 'wt');
                 fprintf(fid, '%e\t%e\t%e\t%e\t%e\n', [col_tau(:), col_gamma(:), col_mean(:), col_upper(:), col_lower(:)]');
             case 2
                 fprintf(fid, 'freq\tMAP gamma\tMean gamma\tUpperbound gamma\tLowerbound gamma\n');
-                fprintf(fid, '%e\t%e\t%e\t%e\t%e\n', [col_freq(:), col_gamma(:), col_mean(:), col_upper(:), col_lower(:)]');
+                fprintf(fid, '%e\t%e\t%e\t%e\t%e\n', [col_freq_hz(:), col_gamma(:), col_mean(:), col_upper(:), col_lower(:)]');
             case 3
                 fprintf(fid, 'tau\tMAP g\tMean g\tUpperbound g\tLowerbound g\n');
-                fprintf(fid, '%e\t%e\t%e\t%e\t%e\n', [col_tau(:), (col_gamma(:).*col_freq(:)), (col_mean(:).*col_freq(:)), (col_upper(:).*col_freq(:)), (col_lower(:).*col_freq(:))]');
+                fprintf(fid, '%e\t%e\t%e\t%e\t%e\n', [col_tau(:), (col_gamma(:).*col_inv_tau(:)), (col_mean(:).*col_inv_tau(:)), (col_upper(:).*col_inv_tau(:)), (col_lower(:).*col_inv_tau(:))]');
             case 4
                 fprintf(fid, 'freq\tMAP g\tMean g\tUpperbound g\tLowerbound g\n');
-                fprintf(fid, '%e\t%e\t%e\t%e\t%e\n', [col_freq(:), (col_gamma(:).*col_freq(:)), (col_mean(:).*col_freq(:)), (col_upper(:).*col_freq(:)), (col_lower(:).*col_freq(:))]');
+                fprintf(fid, '%e\t%e\t%e\t%e\t%e\n', [col_freq_hz(:), (col_gamma(:).*col_inv_tau(:)), (col_mean(:).*col_inv_tau(:)), (col_upper(:).*col_inv_tau(:)), (col_lower(:).*col_inv_tau(:))]');
         end
     case 'bht'
-        col_freq = handles.freq_fine(:);
-        col_tau = 1./col_freq;
+        col_inv_tau = handles.freq_fine(:);
+        col_tau = 1./col_inv_tau;
+        col_freq_hz = col_inv_tau ./ (2*pi);
         col_re = handles.gamma_mean_fine_re(:);
         col_im = handles.gamma_mean_fine_im(:);
         fprintf(fid, '%s\t%e\n', 'L', handles.mu_L_0);
@@ -180,13 +183,13 @@ fid = fopen(fullFileName, 'wt');
                 fprintf(fid, '%e\t%e\t%e\n', [col_tau(:), col_re(:), col_im(:)]');
             case 2
                 fprintf(fid, 'freq\tgamma_Re\tgamma_Im\n');
-                fprintf(fid, '%e\t%e\t%e\n', [col_freq(:), col_re(:), col_im(:)]');
+                fprintf(fid, '%e\t%e\t%e\n', [col_freq_hz(:), col_re(:), col_im(:)]');
             case 3
                 fprintf(fid, 'tau\tg_Re\tg_Im\n');
-                fprintf(fid, '%e\t%e\t%e\n', [col_tau(:), (col_re(:).*col_freq(:)), (col_im(:).*col_freq(:))]');
+                fprintf(fid, '%e\t%e\t%e\n', [col_tau(:), (col_re(:).*col_inv_tau(:)), (col_im(:).*col_inv_tau(:))]');
             case 4
                 fprintf(fid, 'freq\tg_Re\tg_Im\n');
-                fprintf(fid, '%e\t%e\t%e\n', [col_freq(:), (col_re(:).*col_freq(:)), (col_im(:).*col_freq(:))]');
+                fprintf(fid, '%e\t%e\t%e\n', [col_freq_hz(:), (col_re(:).*col_inv_tau(:)), (col_im(:).*col_inv_tau(:))]');
         end
     case 'peak'
         p_fit = handles.p_result;

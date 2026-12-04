@@ -44,9 +44,18 @@ pub fn assess_spectrum_quality(spectrum: &SpectrumData) -> QualityReport {
         });
     }
 
-    let has_non_finite = spectrum.freq_hz.iter().any(|v| !v.is_finite())
-        || spectrum.z_real_ohm.iter().any(|v| !v.is_finite())
-        || spectrum.z_imag_ohm.iter().any(|v| !v.is_finite());
+    let length_mismatch = spectrum.freq_hz.len() != spectrum.z_real_ohm.len()
+        || spectrum.freq_hz.len() != spectrum.z_imag_ohm.len();
+    if length_mismatch {
+        issues.push(QualityIssue {
+            severity: "error".to_string(),
+            message: "阻抗谱频率、实部与虚部数组长度不一致。".to_string(),
+        });
+    }
+
+    let has_non_finite = spectrum.freq_hz[..n].iter().any(|v| !v.is_finite())
+        || spectrum.z_real_ohm[..n].iter().any(|v| !v.is_finite())
+        || spectrum.z_imag_ohm[..n].iter().any(|v| !v.is_finite());
     if has_non_finite {
         issues.push(QualityIssue {
             severity: "error".to_string(),
@@ -54,35 +63,35 @@ pub fn assess_spectrum_quality(spectrum: &SpectrumData) -> QualityReport {
         });
     }
 
-    if spectrum.freq_hz.iter().any(|&v| v <= 0.0) {
+    if spectrum.freq_hz[..n].iter().any(|&v| v <= 0.0) {
         issues.push(QualityIssue {
             severity: "error".to_string(),
             message: "频率必须为正值。".to_string(),
         });
     }
 
-    if n >= 2 && spectrum.freq_hz.windows(2).any(|w| w[0] <= w[1]) {
+    if n >= 2 && spectrum.freq_hz[..n].windows(2).any(|w| w[0] <= w[1]) {
         issues.push(QualityIssue {
             severity: "warning".to_string(),
             message: "频率序列不是严格降序。".to_string(),
         });
     }
 
-    if has_duplicate_freqs(&spectrum.freq_hz) {
+    if has_duplicate_freqs(&spectrum.freq_hz[..n]) {
         issues.push(QualityIssue {
             severity: "warning".to_string(),
             message: "检测到重复频点。".to_string(),
         });
     }
 
-    if spectrum.z_real_ohm.iter().any(|&v| v < 0.0) {
+    if spectrum.z_real_ohm[..n].iter().any(|&v| v < 0.0) {
         issues.push(QualityIssue {
             severity: "warning".to_string(),
             message: "检测到负实部阻抗。".to_string(),
         });
     }
 
-    if let Some(&first_zi) = spectrum.z_imag_ohm.first() {
+    if let Some(&first_zi) = spectrum.z_imag_ohm[..n].first() {
         if first_zi > 0.0 {
             issues.push(QualityIssue {
                 severity: "info".to_string(),
@@ -91,7 +100,11 @@ pub fn assess_spectrum_quality(spectrum: &SpectrumData) -> QualityReport {
         }
     }
 
-    let outlier_indices = detect_outlier_indices(spectrum);
+    let outlier_indices = if has_non_finite {
+        Vec::new()
+    } else {
+        detect_outlier_indices(spectrum)
+    };
     if !outlier_indices.is_empty() {
         issues.push(QualityIssue {
             severity: "warning".to_string(),
@@ -126,6 +139,12 @@ pub fn detect_outlier_indices(spectrum: &SpectrumData) -> Vec<usize> {
     if n < 7 {
         return Vec::new();
     }
+    if spectrum.freq_hz[..n].iter().any(|v| !v.is_finite())
+        || spectrum.z_real_ohm[..n].iter().any(|v| !v.is_finite())
+        || spectrum.z_imag_ohm[..n].iter().any(|v| !v.is_finite())
+    {
+        return Vec::new();
+    }
 
     let curvature_scale = 6.0;
     let slope_scale = 6.0;
@@ -133,7 +152,7 @@ pub fn detect_outlier_indices(spectrum: &SpectrumData) -> Vec<usize> {
     let vote_threshold = 2;
 
     // y = -z_imag
-    let y: Vec<f64> = spectrum.z_imag_ohm.iter().map(|&v| -v).collect();
+    let y: Vec<f64> = spectrum.z_imag_ohm[..n].iter().map(|&v| -v).collect();
 
     // Curvature: |y[i-1] - 2*y[i] + y[i+1]|
     let mut curv = vec![0.0; n];
@@ -165,8 +184,7 @@ pub fn detect_outlier_indices(spectrum: &SpectrumData) -> Vec<usize> {
 
     // Log-frequency gradient smoothness
     // Python: log_grad = np.gradient(y, log_f), smooth_jump[1:-1] = |diff(log_grad, 2)|
-    let log_f: Vec<f64> = spectrum
-        .freq_hz
+    let log_f: Vec<f64> = spectrum.freq_hz[..n]
         .iter()
         .map(|&v| v.max(1e-30).log10())
         .collect();
@@ -212,8 +230,8 @@ pub fn detect_outlier_indices(spectrum: &SpectrumData) -> Vec<usize> {
 
 /// Median of a slice.
 fn median(values: &[f64]) -> f64 {
-    let mut sorted: Vec<f64> = values.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(|a, b| a.total_cmp(b));
     let n = sorted.len();
     if n == 0 {
         return 0.0;
@@ -228,7 +246,11 @@ fn median(values: &[f64]) -> f64 {
 /// Scaled MAD: 1.4826 * median(|x - median(x)|).
 fn scaled_mad(values: &[f64]) -> f64 {
     let med = median(values);
-    let abs_dev: Vec<f64> = values.iter().map(|&v| (v - med).abs()).collect();
+    let abs_dev: Vec<f64> = values
+        .iter()
+        .filter(|v| v.is_finite())
+        .map(|&v| (v - med).abs())
+        .collect();
     1.4826 * median(&abs_dev)
 }
 
@@ -237,8 +259,16 @@ fn has_duplicate_freqs(freq: &[f64]) -> bool {
     if freq.len() < 2 {
         return false;
     }
-    let mut rounded: Vec<i64> = freq.iter().map(|&v| (v * 1e12).round() as i64).collect();
-    rounded.sort();
+    let mut rounded: Vec<i64> = freq
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .map(|v| (v * 1e12).round().clamp(i64::MIN as f64, i64::MAX as f64) as i64)
+        .collect();
+    if rounded.len() < 2 {
+        return false;
+    }
+    rounded.sort_unstable();
     rounded.windows(2).any(|w| w[0] == w[1])
 }
 
@@ -307,16 +337,25 @@ pub fn run_lin_kk_filtered(
     }
 
     let omega: Vec<f64> = freq.iter().map(|&f| 2.0 * std::f64::consts::PI * f).collect();
+    if omega.iter().any(|w| !w.is_finite() || *w <= 0.0)
+        || (0..n).any(|i| !zr[i].hypot(zi[i]).is_finite())
+    {
+        return Err("阻抗模值或角频率超出有限浮点数范围，无法执行线性 Kramers–Kronig 校验。".to_string());
+    }
     let w_max = omega.iter().copied().fold(0.0f64, f64::max);
     let w_min = omega.iter().copied().fold(f64::INFINITY, f64::min);
     let tau_min = 1.0 / w_max;
     let tau_max = 1.0 / w_min;
+    if !tau_min.is_finite() || !tau_max.is_finite() || tau_min <= 0.0 || tau_max <= 0.0 {
+        return Err("特征弛豫时间尺度溢出，无法执行线性 Kramers–Kronig 校验。".to_string());
+    }
 
     let max_m = n.min(48).max(4);
     let mut chosen_m = 4usize;
     let mut chosen_mu = 1.0f64;
     let mut chosen_res_re = vec![0.0; n];
     let mut chosen_res_im = vec![0.0; n];
+    let mut has_valid_candidate = false;
 
     for m in 4..=max_m {
         let mut taus = Vec::with_capacity(m);
@@ -327,24 +366,35 @@ pub fn run_lin_kk_filtered(
             taus.push(t);
         }
 
-        // Columns: R_0..R_{m-1}, R_ohm, L_ind -> p = m + 2
-        let p = m + 2;
+        // Columns: R_0..R_{m-1}, R_ohm, X_L(w_max*L), X_C(1/(w_min*C_ser)) -> p = m + 3
+        let p = m + 3;
         let mut ata = vec![vec![0.0f64; p]; p];
         let mut atb = vec![0.0f64; p];
 
         for i in 0..n {
             let mag = zr[i].hypot(zi[i]).max(1e-6);
+            if !mag.is_finite() {
+                continue;
+            }
             let w = omega[i];
+            let w_norm_hi = w / w_max.max(1e-30);
+            let w_norm_lo = w_min / w.max(1e-30);
             let mut row_re = vec![0.0; p];
             let mut row_im = vec![0.0; p];
             for k in 0..m {
                 let wt = w * taus[k];
                 let d = 1.0 + wt * wt;
-                row_re[k] = (1.0 / d) / mag;
-                row_im[k] = (-wt / d) / mag;
+                if !d.is_finite() {
+                    row_re[k] = 0.0;
+                    row_im[k] = (-1.0 / wt.max(1e-30)) / mag;
+                } else {
+                    row_re[k] = (1.0 / d) / mag;
+                    row_im[k] = (-wt / d) / mag;
+                }
             }
             row_re[m] = 1.0 / mag; // R_ohm
-            row_im[m + 1] = w / mag; // j * omega * L
+            row_im[m + 1] = w_norm_hi / mag; // j * (omega / omega_max) * X_L
+            row_im[m + 2] = -w_norm_lo / mag; // -j * (omega_min / omega) * X_C
 
             let b_re = zr[i] / mag;
             let b_im = zi[i] / mag;
@@ -355,6 +405,11 @@ pub fn run_lin_kk_filtered(
                     ata[c1][c2] += row_re[c1] * row_re[c2] + row_im[c1] * row_im[c2];
                 }
             }
+        }
+        if ata.iter().any(|r| r.iter().any(|v| !v.is_finite()))
+            || atb.iter().any(|v| !v.is_finite())
+        {
+            continue;
         }
         for c1 in 0..p {
             for c2 in 0..c1 {
@@ -380,7 +435,7 @@ pub fn run_lin_kk_filtered(
         let mu = if pos_sum > 1e-15 {
             1.0 - (neg_sum / pos_sum)
         } else {
-            1.0
+            0.0
         };
 
         let mut res_re = Vec::with_capacity(n);
@@ -388,18 +443,28 @@ pub fn run_lin_kk_filtered(
         for i in 0..n {
             let mag = zr[i].hypot(zi[i]).max(1e-6);
             let w = omega[i];
+            let w_norm_hi = w / w_max.max(1e-30);
+            let w_norm_lo = w_min / w.max(1e-30);
             let mut fit_re = coeffs[m];
-            let mut fit_im = w * coeffs[m + 1];
+            let mut fit_im = w_norm_hi * coeffs[m + 1] - w_norm_lo * coeffs[m + 2];
             for k in 0..m {
                 let wt = w * taus[k];
                 let d = 1.0 + wt * wt;
-                fit_re += coeffs[k] / d;
-                fit_im += -coeffs[k] * wt / d;
+                if !d.is_finite() {
+                    fit_im += -coeffs[k] / wt.max(1e-30);
+                } else {
+                    fit_re += coeffs[k] / d;
+                    fit_im += -coeffs[k] * wt / d;
+                }
             }
             res_re.push(((zr[i] - fit_re) / mag) * 100.0);
             res_im.push(((zi[i] - fit_im) / mag) * 100.0);
         }
+        if res_re.iter().any(|v| !v.is_finite()) || res_im.iter().any(|v| !v.is_finite()) {
+            continue;
+        }
 
+        has_valid_candidate = true;
         chosen_m = m;
         chosen_mu = mu;
         chosen_res_re = res_re;
@@ -408,6 +473,10 @@ pub fn run_lin_kk_filtered(
         if mu <= 0.85 {
             break;
         }
+    }
+
+    if !has_valid_candidate {
+        return Err("线性 Kramers–Kronig 法方程求解数值溢出，无法得到有效残差评估。".to_string());
     }
 
     let mut sq = 0.0f64;

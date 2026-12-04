@@ -2,7 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { saveExportBlob } from '../platform/fileExport';
 import { isTauriRuntime } from '../platform/tauriRuntime';
-import { buildBrowserCcExportSheets, buildBrowserEisExportSheets } from './fallbackExporters';
+import {
+  buildBrowserCcExportSheets,
+  buildBrowserEisExportSheets,
+  serializeSheetsDelimited,
+} from './fallbackExporters';
 import { parseCcBytesFallback, parseEisBytesFallback } from './fallbackParsers';
 import type {
   BatchSpectrumSpec,
@@ -205,6 +209,14 @@ export async function exportEisData(
   }
 
   const sheets = buildBrowserEisExportSheets(spectra, fits, auditMeta?.drtResults ?? []);
+  if (fmt === 'csv' || fmt === 'txt') {
+    const text = serializeSheetsDelimited(sheets, fmt);
+    const mime = fmt === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8';
+    const blob = new Blob([text], { type: mime });
+    if (shouldContinue && !shouldContinue()) return null;
+    await saveExportBlob(`${suggestedStem}.${fmt}`, blob);
+    return `${suggestedStem}.${fmt}`;
+  }
   const { createXlsxWorkbook } = await import('../platform/xlsx');
   if (shouldContinue && !shouldContinue()) return null;
   const blob = await createXlsxWorkbook(sheets);
@@ -351,6 +363,14 @@ export async function exportCcCurves(
   }
 
   const sheets = buildBrowserCcExportSheets(curves);
+  if (fmt === 'csv' || fmt === 'txt') {
+    const text = serializeSheetsDelimited(sheets, fmt);
+    const mime = fmt === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8';
+    const blob = new Blob([text], { type: mime });
+    if (shouldContinue && !shouldContinue()) return null;
+    await saveExportBlob(`${suggestedStem}.${fmt}`, blob);
+    return `${suggestedStem}.${fmt}`;
+  }
   const { createXlsxWorkbook } = await import('../platform/xlsx');
   if (shouldContinue && !shouldContinue()) return null;
   const blob = await createXlsxWorkbook(sheets);

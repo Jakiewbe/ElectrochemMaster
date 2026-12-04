@@ -469,5 +469,29 @@ describe('eisDerived pure electrochemical physics oracles', () => {
       );
       expect(hfIntercept).toBeCloseTo(4.1, 12);
     });
+
+    it('ignores low-frequency inductive loops when HF starts capacitive (B9) and supports Faradaic TLM R_ct & AST bounds (B11)', () => {
+      // Capacitive at 100 kHz (R_b ~ 2.1 Ohm, Z'' < 0) with a low-frequency inductive loop at 0.1 Hz (Z' = 150 Ohm, Z'' = +5 Ohm)
+      const lfLoopIntercept = estimateHfRealInterceptOhm(
+        [1e5, 1e3, 10, 0.1],
+        [2.1, 18.0, 95.0, 150.0],
+        [-0.2, -25.0, -8.0, 5.0],
+      );
+      expect(lfLoopIntercept).toBeCloseTo(2.1, 12);
+
+      // Faradaic TLM (`R_ct` + `Q_dl` + `n_dl`) extracts valid C_eff & Brug C_eff
+      const tlmBranches = extractModelBranchesFromFit(
+        'zview_tlm_faradaic',
+        { Rs: 3.0, R_ion: 15.0, R_ct: 40.0, Q_dl: 2e-4, n_dl: 0.9 },
+        1.0,
+      );
+      expect(tlmBranches).toHaveLength(1);
+      expect(tlmBranches[0].cHsuMansfeldF).toBeGreaterThan(1e-5);
+      expect(tlmBranches[0].cBrugF).toBeGreaterThan(1e-5);
+
+      // Deeply nested custom AST (> 32 levels) rejects cleanly without stack overflow
+      const deepKey = `custom:${'('.repeat(40)}R0${')'.repeat(40)}`;
+      expect(extractModelBranchesFromFit(deepKey, { R0: 5.0 })).toEqual([]);
+    });
   });
 });

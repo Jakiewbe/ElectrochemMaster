@@ -137,5 +137,28 @@ describe('unified .ecproject archive', () => {
     await expect(
       unpackUnifiedWorkbenchProject(new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4])])),
     ).rejects.toThrow();
+
+    // 4. Mismatched parallel spectrum arrays in persisted JSON are sanitized to common length (B11)
+    const mismatchedState: UnifiedWorkbenchStateV2 = {
+      ...state,
+      eisSpectra: [
+        {
+          ...demo.spectra[0],
+          freq_hz: [1000, 100, 10, 1],
+          z_real_ohm: [5, 10],
+          z_imag_ohm: [-1, -2, -3],
+          z_mod_ohm: [],
+          phase_deg: [],
+        },
+      ],
+    };
+    const mmBlob = await packUnifiedWorkbenchProject(mismatchedState, null);
+    const mmUnpacked = await unpackUnifiedWorkbenchProject(mmBlob);
+    const sp0 = mmUnpacked.workbench.eisSpectra[0];
+    expect(sp0.freq_hz).toHaveLength(2);
+    expect(sp0.z_real_ohm).toHaveLength(2);
+    expect(sp0.z_imag_ohm).toHaveLength(2);
+    expect(sp0.z_mod_ohm).toHaveLength(2);
+    expect(sp0.phase_deg).toHaveLength(2);
   });
 });

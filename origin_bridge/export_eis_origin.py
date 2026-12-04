@@ -48,11 +48,21 @@ from origin_styles import (
 )
 
 
+def _to_float(v: Any) -> float:
+    """Safely convert JSON scalars (including serde_json `null` from Rust NaN/Inf) to float."""
+    if v is None or isinstance(v, bool):
+        return float("nan")
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
 def _percentile(values: Sequence[float], q: float) -> float:
     """Linear-interpolated percentile matching numpy.percentile(..., q, method='linear')."""
-    if not values:
+    s = sorted(fv for fv in (_to_float(v) for v in values) if math.isfinite(fv))
+    if not s:
         return 0.0
-    s = sorted(float(v) for v in values)
     n = len(s)
     if n == 1:
         return s[0]
@@ -64,17 +74,30 @@ def _percentile(values: Sequence[float], q: float) -> float:
 
 
 def _interp_linear(xs: Sequence[float], xp: Sequence[float], fp: Sequence[float]) -> List[float]:
-    """1D piecewise linear interpolation matching numpy.interp(xs, xp, fp, left=fp[0], right=fp[-1])."""
+    """1D piecewise linear interpolation returning NaN outside [min(xp), max(xp)]."""
     if not xp or not fp:
         return [float("nan") for _ in xs]
-    pairs = sorted(zip((float(x) for x in xp), (float(y) for y in fp)), key=lambda kv: kv[0])
+    raw_pairs = [(_to_float(rx), _to_float(ry)) for rx, ry in zip(xp, fp)]
+    pairs = sorted(
+        ((fx, fy) for fx, fy in raw_pairs if math.isfinite(fx) and math.isfinite(fy)),
+        key=lambda kv: kv[0],
+    )
+    if not pairs:
+        return [float("nan") for _ in xs]
     sx = [p[0] for p in pairs]
     sy = [p[1] for p in pairs]
     n = len(sx)
+    tol = 1e-9
     out: List[float] = []
     for raw_x in xs:
-        x = float(raw_x)
-        if x <= sx[0] or n == 1:
+        x = _to_float(raw_x)
+        if not math.isfinite(x):
+            out.append(float("nan"))
+        elif n == 1:
+            out.append(sy[0] if abs(x - sx[0]) <= tol else float("nan"))
+        elif x < sx[0] - tol or x > sx[-1] + tol:
+            out.append(float("nan"))
+        elif x <= sx[0]:
             out.append(sy[0])
         elif x >= sx[-1]:
             out.append(sy[-1])
@@ -106,8 +129,8 @@ def _robust_eis_axis_limit(spectra: List[Dict[str, Any]], indices: List[int]) ->
     per_spec_max: List[float] = []
     for idx in indices:
         sp = spectra[idx]
-        zr = [float(v) for v in sp.get("z_real_ohm", []) if math.isfinite(float(v)) and float(v) >= 0]
-        nzi = [-float(v) for v in sp.get("z_imag_ohm", []) if math.isfinite(float(v)) and -float(v) >= 0]
+        zr = [fv for fv in (_to_float(v) for v in sp.get("z_real_ohm", [])) if math.isfinite(fv) and fv >= 0]
+        nzi = [-fv for fv in (_to_float(v) for v in sp.get("z_imag_ohm", [])) if math.isfinite(fv) and -fv >= 0]
         comb = zr + nzi
         if comb:
             all_pts.extend(comb)
@@ -122,6 +145,25 @@ def _robust_eis_axis_limit(spectra: List[Dict[str, Any]], indices: List[int]) ->
     else:
         target = abs_max * 1.08
     return nice_upper(target, 100.0)
+
+
+def _eis_inductive_ymin(spectra: List[Dict[str, Any]], indices: List[int], axis_max: float) -> float:
+    """Return 0.0 for purely capacitive spectra, or a negative `-Z''` lower bound when inductive points exist."""
+    min_nzi = 0.0
+    for idx in indices:
+        sp = spectra[idx]
+        for v in sp.get("z_imag_ohm", []) or []:
+            fv = _to_float(v)
+            if math.isfinite(fv) and -fv < min_nzi:
+                min_nzi = -fv
+        fit = sp.get("fit") or {}
+        for v in fit.get("predicted_imag_ohm") or []:
+            fv = _to_float(v)
+            if math.isfinite(fv) and -fv < min_nzi:
+                min_nzi = -fv
+    if min_nzi >= -1e-6:
+        return 0.0
+    return -min(abs(min_nzi) * 1.12, max(axis_max * 0.35, abs(min_nzi)))
 
 
 def _parse_discharge_time_min(raw: str) -> Optional[float]:
@@ -187,8 +229,8 @@ def _build_3d_section(
     n_spec = len(spectra)
     wks.cols = max(n_spec * 2, 24)
     for k, sp in enumerate(spectra):
-        zr = [float(v) for v in sp.get("z_real_ohm", [])]
-        nzi = [-float(v) for v in sp.get("z_imag_ohm", [])]
+        zr = [_to_float(v) for v in sp.get("z_real_ohm", [])]
+        nzi = [-_to_float(v) for v in sp.get("z_imag_ohm", [])]
         lbl = short_label(sp.get("label") or sp.get("file_name") or f"S{k+1:02d}", 16)
         wks.from_list(k * 2, zr, lname="Z' (Ω)", comments=lbl, axis="X")
         wks.from_list(k * 2 + 1, nzi, lname=lbl, comments=lbl, axis="Y")
@@ -197,6 +239,7 @@ def _build_3d_section(
         wks.from_list(slot * 2 + 1, [], axis="Y")
 
     lim_xy = _robust_eis_axis_limit(spectra, list(range(n_spec)))
+    ymin_3d = _eis_inductive_ymin(spectra, list(range(n_spec)), lim_xy)
     tick_step = nice_tick_step(lim_xy, 4)
     first_lbl = short_label(spectra[0].get("label") or "Start", 12)
     last_lbl = short_label(spectra[-1].get("label") or f"S{n_spec}", 12)
@@ -221,7 +264,7 @@ def _build_3d_section(
             except Exception:
                 pass
         gl.set_xlim(0.0, lim_xy)
-        gl.set_ylim(0.0, lim_xy)
+        gl.set_ylim(ymin_3d, lim_xy)
         gl.zlim = z_tuple
         for cmd in (
             f"layer.x.inc = {tick_step:.6g};",
@@ -287,12 +330,12 @@ def _build_nyquist_and_rct_section(
 
     for k, sp in enumerate(spectra):
         lbl = short_label(sp.get("label") or sp.get("file_name") or f"S{k+1:02d}", 16)
-        freq = [float(v) for v in sp.get("freq_hz", [])]
-        zr = [float(v) for v in sp.get("z_real_ohm", [])]
-        nzi = [-float(v) for v in sp.get("z_imag_ohm", [])]
+        freq = [_to_float(v) for v in sp.get("freq_hz", [])]
+        zr = [_to_float(v) for v in sp.get("z_real_ohm", [])]
+        nzi = [-_to_float(v) for v in sp.get("z_imag_ohm", [])]
         fit = sp.get("fit") or {}
-        f_zr = [float(v) for v in (fit.get("predicted_real_ohm") or [])]
-        f_nzi = [-float(v) for v in (fit.get("predicted_imag_ohm") or [])]
+        f_zr = [_to_float(v) for v in (fit.get("predicted_real_ohm") or [])]
+        f_nzi = [-_to_float(v) for v in (fit.get("predicted_imag_ohm") or [])]
 
         base = k * cols_per_spec
         wks_fit.from_list(base + 0, freq, lname=f"Freq_{lbl}", axis="N")
@@ -327,15 +370,17 @@ def _build_nyquist_and_rct_section(
         stats = (sp.get("fit") or {}).get("statistics") or {}
         seq_vals.append(k + 1)
         lbl_vals.append(lbl)
-        rs_vals.append(float(params["Rs"]) if "Rs" in params else float("nan"))
-        if "Rsei" in params and math.isfinite(float(params["Rsei"])):
+        rs_vals.append(_to_float(params.get("Rs")))
+        rsei_candidate = _to_float(params.get("Rsei"))
+        if math.isfinite(rsei_candidate):
             has_rsei = True
-            rsei_vals.append(float(params["Rsei"]))
+            rsei_vals.append(rsei_candidate)
         else:
             rsei_vals.append(float("nan"))
-        rct_vals.append(float(params["Rct"]) if "Rct" in params else float("nan"))
-        wor_vals.append(float(params["Wo_R"]) if "Wo_R" in params else float("nan"))
-        chi2_vals.append(float(stats["chi2_reduced"]) if "chi2_reduced" in stats else float("nan"))
+        raw_rct = params.get("Rct") if params.get("Rct") is not None else params.get("R_ct")
+        rct_vals.append(_to_float(raw_rct))
+        wor_vals.append(_to_float(params.get("Wo_R")))
+        chi2_vals.append(_to_float(stats.get("chi2_reduced")))
 
     parsed_times = [_parse_discharge_time_min(lbl) for lbl in lbl_vals]
     valid_time_count = sum(1 for t in parsed_times if t is not None)
@@ -403,10 +448,11 @@ def _build_nyquist_and_rct_section(
             p_fit.set_cmd(nyq_line_w)
 
     axis_max = _robust_eis_axis_limit(spectra, list(range(n_spec)))
+    ymin_nyq = _eis_inductive_ymin(spectra, list(range(n_spec)), axis_max)
     nyq_step = nice_tick_step(axis_max, 4)
     gl_nyq.rescale()
     gl_nyq.set_xlim(0.0, axis_max)
-    gl_nyq.set_ylim(0.0, axis_max)
+    gl_nyq.set_ylim(ymin_nyq, axis_max)
     style_2d_layer(gl_nyq, preset, "Z' (Ω)", "-Z'' (Ω)", x_inc=nyq_step, y_inc=nyq_step)
     if n_spec > 6:
         nyq_leg_txt = compact_gradient_legend_text(
@@ -513,9 +559,29 @@ def _append_drt_section(
     """Create partitioned DRT Line Graphs (Full + HF + MF + LF, ALL N curves plotted)
     and partitioned DRT 2D Contour Heatmaps (Full + HF + MF + LF, ALL N spectra)."""
     n_drt = len(drt_curves)
-    log_tau = [float(v) for v in drt_curves[0].get("log10_tau", [])]
-    if not log_tau:
+    all_finite_taus: List[float] = []
+    for cur in drt_curves:
+        for v in cur.get("log10_tau") or []:
+            ft = _to_float(v)
+            if math.isfinite(ft):
+                all_finite_taus.append(ft)
+    if not all_finite_taus:
         return
+    x0, x1 = float(min(all_finite_taus)), float(max(all_finite_taus))
+    first_taus = [ft for ft in (_to_float(v) for v in (drt_curves[0].get("log10_tau") or [])) if math.isfinite(ft)]
+    max_cols = max((len(cur.get("log10_tau") or []) for cur in drt_curves), default=0)
+    n_grid = max(max_cols, len(first_taus), 2)
+    uniform_tau = _linspace(x0, x1, n_grid) if x1 > x0 else [x0] * n_grid
+    if (
+        len(first_taus) == n_grid
+        and x1 > x0
+        and abs(first_taus[0] - x0) < 1e-6
+        and abs(first_taus[-1] - x1) < 1e-6
+        and all(abs(a - b) < 1e-5 for a, b in zip(first_taus, uniform_tau))
+    ):
+        log_tau = first_taus
+    else:
+        log_tau = uniform_tau
 
     wb_drt = op.new_book("w", lname="DRT_Curves_Data")
     wb_drt.name = "DrtData"
@@ -525,13 +591,16 @@ def _append_drt_section(
     wks_d.from_list(0, log_tau, lname="log(τ / s)", axis="X")
 
     grid_rows: List[List[float]] = []
+    contour_rows: List[List[float]] = []
     labels: List[str] = []
     for k, cur in enumerate(drt_curves):
         lbl = short_label(cur.get("file_label") or f"S{k+1:02d}", 16)
         labels.append(lbl)
-        cur_tau = [float(v) for v in cur.get("log10_tau", [])]
-        cur_gam = [float(v) for v in cur.get("gamma_ohm", [])]
-        if len(cur_tau) == len(log_tau) and all(abs(a - b) < 1e-6 for a, b in zip(cur_tau, log_tau)):
+        cur_tau = [_to_float(v) for v in (cur.get("log10_tau") or [])]
+        cur_gam = [_to_float(v) for v in (cur.get("gamma_ohm") or [])]
+        if len(cur_tau) == len(log_tau) and all(
+            math.isfinite(a) and abs(a - b) < 1e-6 for a, b in zip(cur_tau, log_tau)
+        ):
             aligned = cur_gam
         elif cur_tau and cur_gam:
             aligned = _interp_linear(log_tau, cur_tau, cur_gam)
@@ -539,8 +608,13 @@ def _append_drt_section(
             aligned = [float("nan")] * len(log_tau)
         wks_d.from_list(k + 1, aligned, lname=lbl, comments=lbl, axis="Y")
         grid_rows.append(aligned)
+        if log_tau is uniform_tau:
+            contour_rows.append(aligned)
+        elif cur_tau and cur_gam:
+            contour_rows.append(_interp_linear(uniform_tau, cur_tau, cur_gam))
+        else:
+            contour_rows.append([float("nan")] * len(uniform_tau))
 
-    x0, x1 = float(min(log_tau)), float(max(log_tau))
     regions = _partition_drt_regions(x0, x1)
 
     lw_many = int(round(max(1.5, preset.line_width_pt * 0.75) * 1000))
@@ -616,10 +690,10 @@ def _append_drt_section(
         ms = mb[0]
         ms.lname = "DRT (Ohm)"
         ms.depth = 1
-        ms.shape = (len(grid_rows), len(log_tau))
+        ms.shape = (len(contour_rows), len(uniform_tau))
         mo = ms.obj.MatrixObjects(0)
         mo.DataFormat = op.po.DF_DOUBLE
-        if not mo.SetData(grid_rows):
+        if not mo.SetData(contour_rows):
             raise RuntimeError("Failed to populate DRT matrix sheet via MatrixObject.SetData")
         ms.xymap = (x0, x1, 1.0, float(n_drt))
 

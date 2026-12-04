@@ -40,7 +40,10 @@ pub struct SpectrumData {
 
 impl SpectrumData {
     pub fn n_points(&self) -> usize {
-        self.freq_hz.len()
+        self.freq_hz
+            .len()
+            .min(self.z_real_ohm.len())
+            .min(self.z_imag_ohm.len())
     }
 
     pub fn display_name(&self) -> &str {

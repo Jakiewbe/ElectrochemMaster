@@ -73,6 +73,41 @@ function computeCrc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+function sanitizePersistedSpectrum(raw: SpectrumData): SpectrumData {
+  const freq = Array.isArray(raw?.freq_hz) ? raw.freq_hz : [];
+  const zr = Array.isArray(raw?.z_real_ohm) ? raw.z_real_ohm : [];
+  const zi = Array.isArray(raw?.z_imag_ohm) ? raw.z_imag_ohm : [];
+  const zm = Array.isArray(raw?.z_mod_ohm) ? raw.z_mod_ohm : [];
+  const ph = Array.isArray(raw?.phase_deg) ? raw.phase_deg : [];
+  const n = Math.min(freq.length, zr.length, zi.length);
+  if (
+    freq.length === n &&
+    zr.length === n &&
+    zi.length === n &&
+    zm.length === n &&
+    ph.length === n
+  ) {
+    return raw;
+  }
+  const z_mod_ohm: number[] = new Array(n);
+  const phase_deg: number[] = new Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const r = Number(zr[i]);
+    const im = Number(zi[i]);
+    z_mod_ohm[i] = i < zm.length && Number.isFinite(zm[i]) ? zm[i] : Math.hypot(r, im);
+    phase_deg[i] =
+      i < ph.length && Number.isFinite(ph[i]) ? ph[i] : (Math.atan2(im, r) * 180) / Math.PI;
+  }
+  return {
+    ...raw,
+    freq_hz: freq.slice(0, n),
+    z_real_ohm: zr.slice(0, n),
+    z_imag_ohm: zi.slice(0, n),
+    z_mod_ohm,
+    phase_deg,
+  };
+}
+
 function normalizeWorkbenchState(parsed: Partial<UnifiedWorkbenchStateV2>): UnifiedWorkbenchStateV2 {
   if (parsed.kind !== UNIFIED_PROJECT_SCHEMA) {
     throw new Error('unified_project_invalid_schema');
@@ -81,7 +116,9 @@ function normalizeWorkbenchState(parsed: Partial<UnifiedWorkbenchStateV2>): Unif
     kind: UNIFIED_PROJECT_SCHEMA,
     version: typeof parsed.version === 'string' ? parsed.version : '0.4.0',
     savedAtIso: typeof parsed.savedAtIso === 'string' ? parsed.savedAtIso : new Date().toISOString(),
-    eisSpectra: Array.isArray(parsed.eisSpectra) ? parsed.eisSpectra : [],
+    eisSpectra: Array.isArray(parsed.eisSpectra)
+      ? parsed.eisSpectra.map(sanitizePersistedSpectrum)
+      : [],
     eisFitsByKey:
       parsed.eisFitsByKey && typeof parsed.eisFitsByKey === 'object' ? parsed.eisFitsByKey : {},
     eisExcludedByKey:

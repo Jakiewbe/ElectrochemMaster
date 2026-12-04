@@ -282,7 +282,58 @@ fn parse_istep(source_path: &Path, raw: &[u8]) -> Result<CCSegment, String> {
     })
 }
 
+/// Extract full `<prefix>` before `_CC_T...M` or `_CC_...V` from a CC filename or stem.
+fn extract_cc_full_prefix(source_name: &str) -> Option<String> {
+    let stem = Path::new(source_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(source_name);
+    let upper = stem.to_ascii_uppercase();
+    if let Some(idx) = upper.rfind("_CC_T") {
+        let prefix = &stem[..idx];
+        if !prefix.is_empty() {
+            return Some(prefix.to_string());
+        }
+    }
+    if let Some(idx) = upper.rfind("_CC_") {
+        let prefix = &stem[..idx];
+        if !prefix.is_empty() {
+            return Some(prefix.to_string());
+        }
+    }
+    None
+}
+
+/// Keep short `sample_id` (`"S01"`) when its full prefix is unique across the batch,
+/// and upgrade colliding short `sample_id`s to their full prefix (`"LFP_S01"` vs `"NCM_S01"`).
+pub fn disambiguate_cc_sample_ids(segments: &mut [CCSegment]) {
+    let mut prefix_sets: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut full_prefixes: Vec<Option<String>> = Vec::with_capacity(segments.len());
+    for seg in segments.iter() {
+        let full = extract_cc_full_prefix(&seg.source_name);
+        if let Some(ref p) = full {
+            prefix_sets
+                .entry(seg.sample_id.clone())
+                .or_default()
+                .insert(p.to_ascii_lowercase());
+        }
+        full_prefixes.push(full);
+    }
+    for (seg, full) in segments.iter_mut().zip(full_prefixes.into_iter()) {
+        if let Some(full_prefix) = full {
+            if prefix_sets
+                .get(&seg.sample_id)
+                .map(|s| s.len() > 1)
+                .unwrap_or(false)
+            {
+                seg.sample_id = full_prefix;
+            }
+        }
+    }
+}
+
 pub fn normalize_istep_modes(mut segments: Vec<CCSegment>) -> Vec<CCSegment> {
+    disambiguate_cc_sample_ids(&mut segments);
     let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, seg) in segments.iter().enumerate() {
         if seg.sequence_key.is_some() {
@@ -298,7 +349,7 @@ pub fn normalize_istep_modes(mut segments: Vec<CCSegment>) -> Vec<CCSegment> {
         ordered.sort_by(|&a, &b| {
             let ka = segments[a].sequence_key.unwrap_or(0.0);
             let kb = segments[b].sequence_key.unwrap_or(0.0);
-            ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+            ka.total_cmp(&kb)
         });
         let first_seg = &segments[ordered[0]];
         let last_seg = &segments[*ordered.last().unwrap()];
@@ -440,15 +491,17 @@ pub fn load_cc_segments_from_payloads(payloads: &[(String, Vec<u8>)]) -> Result<
 }
 
 pub fn merge_cc_segments(segments: &[CCSegment]) -> Result<Vec<CCCurve>, String> {
+    let mut normalized = segments.to_vec();
+    disambiguate_cc_sample_ids(&mut normalized);
     let mut grouped: BTreeMap<(String, String), Vec<CCSegment>> = BTreeMap::new();
-    for seg in segments {
+    for seg in normalized {
         if seg.mode != "charge" && seg.mode != "discharge" {
             return Err(format!("Unsupported CC mode: {}", seg.mode));
         }
         grouped
             .entry((seg.sample_id.clone(), seg.mode.clone()))
             .or_default()
-            .push(seg.clone());
+            .push(seg);
     }
 
     let mut curves = Vec::with_capacity(grouped.len());
@@ -457,16 +510,16 @@ pub fn merge_cc_segments(segments: &[CCSegment]) -> Result<Vec<CCCurve>, String>
             group.sort_by(|a, b| {
                 let ka = a.sequence_key.unwrap_or(f64::INFINITY);
                 let kb = b.sequence_key.unwrap_or(f64::INFINITY);
-                ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+                ka.total_cmp(&kb)
             });
         } else {
             group.sort_by(|a, b| {
                 let va = a.target_voltage_v.unwrap_or(0.0);
                 let vb = b.target_voltage_v.unwrap_or(0.0);
                 if mode == "discharge" {
-                    vb.partial_cmp(&va).unwrap_or(std::cmp::Ordering::Equal)
+                    vb.total_cmp(&va)
                 } else {
-                    va.partial_cmp(&vb).unwrap_or(std::cmp::Ordering::Equal)
+                    va.total_cmp(&vb)
                 }
             });
         }

@@ -101,7 +101,7 @@ pub fn parse_chi_txt_str(path: &Path, text: &str) -> Result<SpectrumData, String
         .ok_or_else(|| format!("unable to find 'Freq/Hz' data header in {}", path.display()))?;
 
     let mut rows: Vec<(f64, f64, f64, Option<f64>, Option<f64>)> = Vec::new();
-    for line in &lines[data_start..] {
+    for line in lines.get(data_start..).unwrap_or(&[]) {
         let stripped = line.trim();
         if stripped.is_empty() {
             continue;
@@ -111,24 +111,24 @@ pub fn parse_chi_txt_str(path: &Path, text: &str) -> Result<SpectrumData, String
             continue;
         }
         let freq = match parts[0].parse::<f64>() {
-            Ok(v) => v,
-            Err(_) => continue,
+            Ok(v) if v.is_finite() && v > 0.0 => v,
+            _ => continue,
         };
         let z_real = match parts[1].parse::<f64>() {
-            Ok(v) => v,
-            Err(_) => continue,
+            Ok(v) if v.is_finite() => v,
+            _ => continue,
         };
         let z_imag = match parts[2].parse::<f64>() {
-            Ok(v) => v,
-            Err(_) => continue,
+            Ok(v) if v.is_finite() => v,
+            _ => continue,
         };
         let z_mod = if parts.len() > 3 && !parts[3].is_empty() {
-            parts[3].parse::<f64>().ok()
+            parts[3].parse::<f64>().ok().filter(|v| v.is_finite())
         } else {
             None
         };
         let phase = if parts.len() > 4 && !parts[4].is_empty() {
-            parts[4].parse::<f64>().ok()
+            parts[4].parse::<f64>().ok().filter(|v| v.is_finite())
         } else {
             None
         };
@@ -209,58 +209,385 @@ fn parse_datetime_line(text: &str) -> Option<NaiveDateTime> {
     None
 }
 
-fn looks_like_tabular_numeric_eis(lines: &[&str]) -> bool {
-    let mut non_empty = 0usize;
-    let mut numeric = 0usize;
-    let mut first_row_non_numeric = false;
-    for line in lines.iter().filter(|l| !l.trim().is_empty()).take(12) {
-        let parts = split_numeric_line(line);
-        if parts.len() < 3 {
-            return false;
-        }
-        let is_num = parts[0].parse::<f64>().is_ok()
-            && parts[1].parse::<f64>().is_ok()
-            && parts[2].parse::<f64>().is_ok();
-        if is_num {
-            numeric += 1;
-        } else if non_empty == 0 {
-            first_row_non_numeric = true;
-        } else {
-            return false;
-        }
-        non_empty += 1;
-    }
-    if first_row_non_numeric {
-        numeric >= 1 && numeric + 1 == non_empty
-    } else {
-        numeric > 0 && numeric == non_empty
+fn parse_finite_f64(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+struct TabularHeaderMapping {
+    delimiter: BiologicDelimiter,
+    freq_col: usize,
+    freq_scale: f64,
+    re_col: usize,
+    re_scale: f64,
+    im_col: usize,
+    im_scale: f64,
+    negate_imag: bool,
+    mod_col: Option<usize>,
+    mod_scale: f64,
+    phase_col: Option<usize>,
+    negate_phase: bool,
+}
+
+fn is_unit_boundary_char(c: char) -> bool {
+    matches!(c, '/' | '(' | '[' | '{' | '_' | '-' | ':' | ' ' | '\t')
+}
+
+fn si_prefix_scale(prefix: char) -> Option<f64> {
+    match prefix {
+        'G' => Some(1e9),
+        'M' => Some(1e6),
+        'k' | 'K' => Some(1e3),
+        'm' => Some(1e-3),
+        'u' | '\u{00b5}' | '\u{03bc}' => Some(1e-6),
+        _ => None,
     }
 }
 
-fn parse_numeric_text_rows(lines: &[&str]) -> Vec<(f64, f64, f64, Option<f64>, Option<f64>)> {
-    let mut rows = Vec::new();
-    for line in lines {
-        let parts = split_numeric_line(line);
-        if parts.len() < 3 {
+/// Extract SI scale for Ohm/Ω/Ω unit tokens while strictly preserving `'M'` (`1e6`) vs `'m'` (`1e-3`).
+fn impedance_unit_scale_raw(raw_header: &str) -> f64 {
+    let compact: Vec<char> = raw_header
+        .trim_start_matches('\u{feff}')
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let n = compact.len();
+    for i in 0..n {
+        let ch = compact[i];
+        let root_len = if ch == '\u{03a9}' || ch == '\u{2126}' || ch == '\u{03c9}' {
+            1usize
+        } else if i + 3 <= n
+            && compact[i].eq_ignore_ascii_case(&'o')
+            && compact[i + 1].eq_ignore_ascii_case(&'h')
+            && compact[i + 2].eq_ignore_ascii_case(&'m')
+        {
+            if i + 4 <= n && compact[i + 3].eq_ignore_ascii_case(&'s') {
+                4usize
+            } else {
+                3usize
+            }
+        } else {
+            0usize
+        };
+        if root_len == 0 {
             continue;
         }
-        let (Ok(freq), Ok(zr), Ok(zi)) = (
-            parts[0].parse::<f64>(),
-            parts[1].parse::<f64>(),
-            parts[2].parse::<f64>(),
+        let end = i + root_len;
+        let valid_end = end == n || matches!(compact[end], ')' | ']' | '}' | '.' | '\u{00b7}' | '*');
+        if !valid_end {
+            continue;
+        }
+        if i == 0 || is_unit_boundary_char(compact[i - 1]) {
+            return 1.0;
+        }
+        if let Some(scale) = si_prefix_scale(compact[i - 1]) {
+            if i == 1 || is_unit_boundary_char(compact[i - 2]) {
+                return scale;
+            }
+        }
+    }
+    1.0
+}
+
+/// Extract SI scale for Hz unit tokens while preserving `'M'` (`MHz -> 1e6`) vs `'m'` (`mHz -> 1e-3`).
+fn freq_unit_scale_raw(raw_header: &str) -> f64 {
+    let compact: Vec<char> = raw_header
+        .trim_start_matches('\u{feff}')
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let n = compact.len();
+    for i in 0..n.saturating_sub(1) {
+        if !(compact[i].eq_ignore_ascii_case(&'h') && compact[i + 1].eq_ignore_ascii_case(&'z')) {
+            continue;
+        }
+        let end = i + 2;
+        if !(end == n || matches!(compact[end], ')' | ']' | '}')) {
+            continue;
+        }
+        if i == 0 || is_unit_boundary_char(compact[i - 1]) {
+            return 1.0;
+        }
+        if let Some(scale) = si_prefix_scale(compact[i - 1]) {
+            if i == 1 || is_unit_boundary_char(compact[i - 2]) {
+                return scale;
+            }
+        }
+    }
+    1.0
+}
+
+fn parse_tabular_header_mapping(header_line: &str) -> Option<TabularHeaderMapping> {
+    let clean = header_line.trim_start_matches('\u{feff}').trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let delimiter = detect_biologic_delimiter(clean);
+    let cells = split_biologic_line(clean, delimiter);
+    if cells.len() < 3 {
+        return None;
+    }
+
+    let mut freq_col: Option<usize> = None;
+    let mut freq_scale = 1.0;
+    let mut re_col: Option<usize> = None;
+    let mut re_scale = 1.0;
+    let mut im_col: Option<usize> = None;
+    let mut im_scale = 1.0;
+    let mut negate_imag = false;
+    let mut mod_col: Option<usize> = None;
+    let mut mod_scale = 1.0;
+    let mut phase_col: Option<usize> = None;
+    let mut negate_phase = false;
+
+    for (idx, raw_cell) in cells.iter().enumerate() {
+        let c: String = raw_cell
+            .trim_start_matches('\u{feff}')
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+            .to_lowercase();
+        if c.is_empty() {
+            continue;
+        }
+        let is_im = c.contains("z''")
+            || c.contains("z\"")
+            || c.contains("z\u{2033}")
+            || c.contains("z\u{2032}\u{2032}")
+            || c.contains("zimag")
+            || c.contains("z_imag")
+            || c.contains("zim")
+            || c.contains("z_im")
+            || c.contains("im(z)")
+            || c.contains("imag(z)")
+            || c.contains("imz")
+            || c.contains("imag_pos")
+            || c == "zi"
+            || c == "-zi"
+            || c.starts_with("zi(")
+            || c.starts_with("-zi(")
+            || c.starts_with("zi/")
+            || c.starts_with("-zi/")
+            || c.starts_with("zi[")
+            || c.starts_with("-zi[")
+            || c.starts_with("zi_")
+            || c.starts_with("-zi_");
+        if is_im {
+            let is_neg = c.starts_with('-')
+                || c.contains("-z''")
+                || c.contains("-z\"")
+                || c.contains("-z\u{2033}")
+                || c.contains("-zim")
+                || c.contains("-z_im")
+                || c.contains("-im")
+                || c.contains("imag_pos");
+            if im_col.is_none() || (is_neg && !negate_imag) {
+                im_col = Some(idx);
+                im_scale = impedance_unit_scale_raw(raw_cell);
+                negate_imag = is_neg;
+            }
+            continue;
+        }
+
+        let is_re = c.contains("z'")
+            || c.contains("z\u{2032}")
+            || c.contains("zreal")
+            || c.contains("z_real")
+            || c.contains("zre")
+            || c.contains("z_re")
+            || c.contains("re(z)")
+            || c.contains("real(z)")
+            || c.contains("rez")
+            || c == "zr"
+            || c.starts_with("zr(")
+            || c.starts_with("zr/")
+            || c.starts_with("zr[")
+            || c.starts_with("zr_");
+        if re_col.is_none() && is_re {
+            re_col = Some(idx);
+            re_scale = impedance_unit_scale_raw(raw_cell);
+            continue;
+        }
+
+        let is_freq = c.contains("freq")
+            || c == "f"
+            || c == "hz"
+            || c.starts_with("f(")
+            || c.starts_with("f/")
+            || c.starts_with("f[")
+            || c.starts_with("f_");
+        if freq_col.is_none() && is_freq {
+            freq_col = Some(idx);
+            freq_scale = freq_unit_scale_raw(raw_cell);
+            continue;
+        }
+
+        let is_mod = c.contains("|z|") || c.contains("zmod") || c.contains("z_mod") || c.contains("modulus");
+        if mod_col.is_none() && is_mod {
+            mod_col = Some(idx);
+            mod_scale = impedance_unit_scale_raw(raw_cell);
+            continue;
+        }
+
+        let is_phase = c.contains("phase") || c.contains("zphz") || c.contains("phi");
+        if phase_col.is_none() && is_phase {
+            phase_col = Some(idx);
+            negate_phase = c.starts_with('-') || c.contains("-phase") || c.contains("-phi");
+        }
+    }
+
+    let freq_idx = freq_col.unwrap_or(0);
+    let re_idx = re_col.unwrap_or(1);
+    let im_idx = im_col.unwrap_or(2);
+    if freq_idx == re_idx || freq_idx == im_idx || re_idx == im_idx {
+        return None;
+    }
+    if freq_col.is_none() {
+        freq_scale = freq_unit_scale_raw(cells[freq_idx]);
+    }
+    if re_col.is_none() {
+        re_scale = impedance_unit_scale_raw(cells[re_idx]);
+    }
+    if im_col.is_none() {
+        im_scale = impedance_unit_scale_raw(cells[im_idx]);
+        negate_imag = cells[im_idx].trim().starts_with('-');
+    }
+
+    Some(TabularHeaderMapping {
+        delimiter,
+        freq_col: freq_idx,
+        freq_scale,
+        re_col: re_idx,
+        re_scale,
+        im_col: im_idx,
+        im_scale,
+        negate_imag,
+        mod_col,
+        mod_scale,
+        phase_col,
+        negate_phase,
+    })
+}
+
+fn looks_like_tabular_numeric_eis(lines: &[&str]) -> bool {
+    let non_empty_lines: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| !l.trim().is_empty())
+        .take(12)
+        .collect();
+    if non_empty_lines.is_empty() {
+        return false;
+    }
+
+    let first_parts = split_numeric_line(non_empty_lines[0]);
+    let first_is_numeric = first_parts.len() >= 3
+        && parse_finite_f64(&first_parts[0]).is_some()
+        && parse_finite_f64(&first_parts[1]).is_some()
+        && parse_finite_f64(&first_parts[2]).is_some();
+
+    if first_is_numeric {
+        for line in &non_empty_lines[1..] {
+            let parts = split_numeric_line(line);
+            if parts.len() < 3
+                || parse_finite_f64(&parts[0]).is_none()
+                || parse_finite_f64(&parts[1]).is_none()
+                || parse_finite_f64(&parts[2]).is_none()
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if non_empty_lines.len() < 2 {
+        return false;
+    }
+    let Some(mapping) = parse_tabular_header_mapping(non_empty_lines[0]) else {
+        return false;
+    };
+    let max_req = mapping.freq_col.max(mapping.re_col).max(mapping.im_col);
+    for line in &non_empty_lines[1..] {
+        let parts = split_biologic_line(line, mapping.delimiter);
+        if parts.len() <= max_req
+            || parse_finite_f64(parts[mapping.freq_col]).is_none()
+            || parse_finite_f64(parts[mapping.re_col]).is_none()
+            || parse_finite_f64(parts[mapping.im_col]).is_none()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_numeric_text_rows(lines: &[&str]) -> Vec<(f64, f64, f64, Option<f64>, Option<f64>)> {
+    let mut non_empty = lines.iter().copied().filter(|l| !l.trim().is_empty());
+    let Some(first_line) = non_empty.next() else {
+        return Vec::new();
+    };
+    let first_parts = split_numeric_line(first_line);
+    let headerless = first_parts.len() >= 3
+        && parse_finite_f64(&first_parts[0]).is_some()
+        && parse_finite_f64(&first_parts[1]).is_some()
+        && parse_finite_f64(&first_parts[2]).is_some();
+
+    let mut rows = Vec::new();
+    if headerless {
+        for line in lines {
+            let parts = split_numeric_line(line);
+            if parts.len() < 3 {
+                continue;
+            }
+            let (Some(freq), Some(zr), Some(zi)) = (
+                parse_finite_f64(&parts[0]).filter(|&f| f > 0.0),
+                parse_finite_f64(&parts[1]),
+                parse_finite_f64(&parts[2]),
+            ) else {
+                continue;
+            };
+            let z_mod = parts.get(3).and_then(|s| parse_finite_f64(s));
+            let phase = parts.get(4).and_then(|s| parse_finite_f64(s));
+            rows.push((freq, zr, zi, z_mod, phase));
+        }
+        return rows;
+    }
+
+    let Some(mapping) = parse_tabular_header_mapping(first_line) else {
+        return rows;
+    };
+    let max_req = mapping.freq_col.max(mapping.re_col).max(mapping.im_col);
+    for line in non_empty {
+        let parts = split_biologic_line(line, mapping.delimiter);
+        if parts.len() <= max_req {
+            continue;
+        }
+        let (Some(f_raw), Some(zr_raw), Some(zi_raw)) = (
+            parse_finite_f64(parts[mapping.freq_col]),
+            parse_finite_f64(parts[mapping.re_col]),
+            parse_finite_f64(parts[mapping.im_col]),
         ) else {
             continue;
         };
-        let z_mod = if parts.len() > 3 {
-            parts[3].parse::<f64>().ok()
+        let freq = f_raw * mapping.freq_scale;
+        if !freq.is_finite() || freq <= 0.0 {
+            continue;
+        }
+        let zr = zr_raw * mapping.re_scale;
+        let zi_scaled = zi_raw * mapping.im_scale;
+        let zi = if mapping.negate_imag && zi_scaled != 0.0 {
+            -zi_scaled
         } else {
-            None
+            zi_scaled
         };
-        let phase = if parts.len() > 4 {
-            parts[4].parse::<f64>().ok()
-        } else {
-            None
-        };
+        let z_mod = mapping
+            .mod_col
+            .and_then(|idx| parts.get(idx))
+            .and_then(|s| parse_finite_f64(s))
+            .map(|v| v * mapping.mod_scale);
+        let phase = mapping
+            .phase_col
+            .and_then(|idx| parts.get(idx))
+            .and_then(|s| parse_finite_f64(s))
+            .map(|v| if mapping.negate_phase && v != 0.0 { -v } else { v });
         rows.push((freq, zr, zi, z_mod, phase));
     }
     rows
@@ -274,8 +601,12 @@ fn split_numeric_line(line: &str) -> Vec<String> {
 }
 
 fn is_biologic_eis_header_line(line: &str) -> bool {
-    let lower = line.trim_start_matches('\u{feff}').to_ascii_lowercase();
-    lower.contains("freq/hz") && (lower.contains("re(z)") || lower.contains("im(z)"))
+    let lower = line
+        .trim_start_matches('\u{feff}')
+        .to_ascii_lowercase()
+        .replace(' ', "");
+    (lower.contains("freq/hz") || lower.contains("freq/khz") || lower.contains("freq/mhz"))
+        && (lower.contains("re(z)") || lower.contains("im(z)"))
 }
 
 #[derive(Copy, Clone)]
@@ -320,16 +651,6 @@ fn parse_mpt_f64(raw: &str) -> Option<f64> {
     match parsed {
         Ok(v) if v.is_finite() => Some(v),
         _ => None,
-    }
-}
-
-fn impedance_unit_scale(normalized_header: &str) -> f64 {
-    if normalized_header.ends_with("/mohm") {
-        1e-3
-    } else if normalized_header.ends_with("/kohm") {
-        1e3
-    } else {
-        1.0
     }
 }
 
@@ -387,8 +708,9 @@ fn parse_biologic_mpt_eis(path: &Path, lines: &[&str]) -> Result<SpectrumData, S
     }
 
     let delimiter = detect_biologic_delimiter(lines[header_idx]);
-    let col_headers: Vec<String> = split_biologic_line(lines[header_idx], delimiter)
-        .into_iter()
+    let raw_col_headers: Vec<&str> = split_biologic_line(lines[header_idx], delimiter);
+    let col_headers: Vec<String> = raw_col_headers
+        .iter()
         .map(|cell| {
             cell.trim_start_matches('\u{feff}')
                 .trim()
@@ -398,6 +720,7 @@ fn parse_biologic_mpt_eis(path: &Path, lines: &[&str]) -> Result<SpectrumData, S
         .collect();
 
     let mut freq_col: Option<usize> = None;
+    let mut freq_scale = 1.0;
     let mut re_col: Option<usize> = None;
     let mut re_scale = 1.0;
     let mut im_col: Option<usize> = None;
@@ -408,22 +731,29 @@ fn parse_biologic_mpt_eis(path: &Path, lines: &[&str]) -> Result<SpectrumData, S
     let mut phase_col: Option<usize> = None;
 
     for (idx, h) in col_headers.iter().enumerate() {
-        if freq_col.is_none() && (h == "freq/hz" || h.starts_with("freq/hz")) {
+        let raw_h = raw_col_headers[idx];
+        if freq_col.is_none()
+            && (h == "freq/hz"
+                || h.starts_with("freq/hz")
+                || h.starts_with("freq/khz")
+                || h.starts_with("freq/mhz"))
+        {
             freq_col = Some(idx);
+            freq_scale = freq_unit_scale_raw(raw_h);
         } else if re_col.is_none() && h.contains("re(z)") {
             re_col = Some(idx);
-            re_scale = impedance_unit_scale(h);
+            re_scale = impedance_unit_scale_raw(raw_h);
         } else if h.contains("-im(z)") {
             im_col = Some(idx);
-            im_scale = impedance_unit_scale(h);
+            im_scale = impedance_unit_scale_raw(raw_h);
             negate_imag = true;
         } else if im_col.is_none() && h.contains("im(z)") {
             im_col = Some(idx);
-            im_scale = impedance_unit_scale(h);
+            im_scale = impedance_unit_scale_raw(raw_h);
             negate_imag = false;
         } else if mod_col.is_none() && h.contains("|z|") {
             mod_col = Some(idx);
-            mod_scale = impedance_unit_scale(h);
+            mod_scale = impedance_unit_scale_raw(raw_h);
         } else if phase_col.is_none() && h.contains("phase(z)") {
             phase_col = Some(idx);
         }
@@ -442,9 +772,13 @@ fn parse_biologic_mpt_eis(path: &Path, lines: &[&str]) -> Result<SpectrumData, S
             continue;
         }
         let parts = split_biologic_line(line, delimiter);
-        let Some(freq) = parts.get(freq_idx).and_then(|s| parse_mpt_f64(s)) else {
+        let Some(freq_raw) = parts.get(freq_idx).and_then(|s| parse_mpt_f64(s)) else {
             continue;
         };
+        let freq = freq_raw * freq_scale;
+        if !freq.is_finite() || freq <= 0.0 {
+            continue;
+        }
         let Some(zr_raw) = parts.get(re_idx).and_then(|s| parse_mpt_f64(s)) else {
             continue;
         };

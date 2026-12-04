@@ -34,16 +34,44 @@ pub fn parse_drt_file(path: &Path, label: String) -> Result<DrtCurve, String> {
 // Parsing
 // ---------------------------------------------------------------------------
 
+fn header_indicates_g_density(header_line: &str) -> bool {
+    let trimmed = header_line.trim();
+    let cols: Vec<&str> = if trimmed.contains('\t') {
+        trimmed.split('\t').map(str::trim).collect()
+    } else if trimmed.contains(',') {
+        trimmed.split(',').map(str::trim).collect()
+    } else {
+        trimmed.split_whitespace().collect()
+    };
+    let Some(col2) = cols.get(1) else {
+        return false;
+    };
+    let c2 = col2.trim().to_ascii_lowercase();
+    c2 == "g" || c2.starts_with("g(") || c2.starts_with("g_") || c2.ends_with(" g")
+}
+
+fn convert_g_to_gamma(mut raw: RawDrt) -> RawDrt {
+    for (t, g) in raw.tau.iter().zip(raw.gamma.iter_mut()) {
+        if t.is_finite() && *t > 0.0 && g.is_finite() {
+            *g *= *t;
+        }
+    }
+    raw
+}
+
 fn parse_drt_lines(lines: &[&str]) -> Result<RawDrt, String> {
     // Look for continuous headers: "tau" or "freq"
     for (i, line) in lines.iter().enumerate() {
         let lower = line.trim().to_lowercase();
         if lower.starts_with("freq") {
-            let raw = parse_continuous_data(&lines[i + 1..]);
-            return Ok(convert_freq_to_tau(raw));
+            let is_g = header_indicates_g_density(line);
+            let raw = convert_freq_to_tau(parse_continuous_data(&lines[i + 1..]));
+            return Ok(if is_g { convert_g_to_gamma(raw) } else { raw });
         }
         if lower.starts_with("tau") {
-            return Ok(parse_continuous_data(&lines[i + 1..]));
+            let is_g = header_indicates_g_density(line);
+            let raw = parse_continuous_data(&lines[i + 1..]);
+            return Ok(if is_g { convert_g_to_gamma(raw) } else { raw });
         }
     }
     // Fallback: peak-fit format
@@ -54,7 +82,10 @@ fn parse_continuous_data(lines: &[&str]) -> RawDrt {
     let mut tau = Vec::new();
     let mut gamma = Vec::new();
     for line in lines {
-        let parts: Vec<&str> = line.split_whitespace().collect();
+        let parts: Vec<&str> = line
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() < 2 {
             continue;
         }
@@ -166,7 +197,7 @@ fn build_curve(label: String, raw: RawDrt) -> Result<DrtCurve, String> {
     }
 
     // Sort by logtau ascending
-    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let n = pairs.len();
     let logtau: Vec<f64> = pairs.iter().map(|(t, _)| t.log10()).collect();

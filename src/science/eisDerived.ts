@@ -482,11 +482,21 @@ function stripCustomPrefix(modelKey: string): string | null {
   return null;
 }
 
+const MAX_CUSTOM_AST_DEPTH = 32;
+const MAX_CUSTOM_AST_NODES = 64;
+
 function parseSimpleCustomAst(rawBody: string): SimpleCustomAst | null {
   const tokens = rawBody.match(/parallel|shared|\|\||[@+\-(),]|[A-Za-z][A-Za-z0-9_]*/gi);
   if (!tokens || tokens.length === 0) return null;
   let pos = 0;
+  let depth = 0;
+  let nodeCount = 0;
+  const bumpNode = (): boolean => {
+    nodeCount += 1;
+    return nodeCount <= MAX_CUSTOM_AST_NODES;
+  };
   const parseSeries = (): SimpleCustomAst | null => {
+    if (depth > MAX_CUSTOM_AST_DEPTH) return null;
     const first = parseParallel();
     if (!first) return null;
     const items = [first];
@@ -496,7 +506,9 @@ function parseSimpleCustomAst(rawBody: string): SimpleCustomAst | null {
       if (!next) return null;
       items.push(next);
     }
-    return items.length === 1 ? items[0] : { kind: 'series', items };
+    if (items.length === 1) return items[0];
+    if (!bumpNode()) return null;
+    return { kind: 'series', items };
   };
   const parseParallel = (): SimpleCustomAst | null => {
     const first = parsePrimary();
@@ -508,13 +520,17 @@ function parseSimpleCustomAst(rawBody: string): SimpleCustomAst | null {
       if (!next) return null;
       branches.push(next);
     }
-    return branches.length === 1 ? branches[0] : { kind: 'parallel', branches };
+    if (branches.length === 1) return branches[0];
+    if (!bumpNode()) return null;
+    return { kind: 'parallel', branches };
   };
   const parsePrimary = (): SimpleCustomAst | null => {
     const tok = tokens[pos];
     if (!tok) return null;
     if (tok.toLowerCase() === 'parallel' && tokens[pos + 1] === '(') {
       pos += 2;
+      depth += 1;
+      if (depth > MAX_CUSTOM_AST_DEPTH) return null;
       const branches: SimpleCustomAst[] = [];
       const b0 = parseSeries();
       if (!b0) return null;
@@ -525,33 +541,37 @@ function parseSimpleCustomAst(rawBody: string): SimpleCustomAst | null {
         if (!bi) return null;
         branches.push(bi);
       }
-      if (tokens[pos] !== ')' || branches.length < 2) return null;
+      depth -= 1;
+      if (tokens[pos] !== ')' || branches.length < 2 || !bumpNode()) return null;
       pos += 1;
       return { kind: 'parallel', branches };
     }
     if (tok.toLowerCase() === 'shared' && tokens[pos + 1] === '(') {
       const id = tokens[pos + 2];
       const kind = id ? classifyCustomElementToken(id) : null;
-      if (!id || !kind || tokens[pos + 3] !== ')') return null;
+      if (!id || !kind || tokens[pos + 3] !== ')' || !bumpNode()) return null;
       pos += 4;
       return { kind: 'elem', elemKind: kind, id };
     }
     if (tok === '@') {
       const id = tokens[pos + 1];
       const kind = id ? classifyCustomElementToken(id) : null;
-      if (!id || !kind) return null;
+      if (!id || !kind || !bumpNode()) return null;
       pos += 2;
       return { kind: 'elem', elemKind: kind, id };
     }
     if (tok === '(') {
       pos += 1;
+      depth += 1;
+      if (depth > MAX_CUSTOM_AST_DEPTH) return null;
       const inner = parseSeries();
+      depth -= 1;
       if (!inner || tokens[pos] !== ')') return null;
       pos += 1;
       return inner;
     }
     const kind = classifyCustomElementToken(tok);
-    if (!kind) return null;
+    if (!kind || !bumpNode()) return null;
     pos += 1;
     return { kind: 'elem', elemKind: kind, id: tok };
   };
@@ -621,13 +641,19 @@ export function extractModelBranchesFromFit(
     out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '电荷转移支路 (Rct∥CPE)', rsEffOhm: rs, rsEffSource: 'fit_Rs', rpOhm: parameters.Rct, qValue: parameters.CPE_T, alpha: parameters.CPE_P, areaCm2 }));
   } else if (modelKey === 'zview_blocking_rq_q' && parameters.Rct !== undefined && parameters.Q1 !== undefined && parameters.n1 !== undefined) {
     out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '主极化支路 (Rct∥Q1)', rsEffOhm: rs, rsEffSource: 'fit_Rs', rpOhm: parameters.Rct, qValue: parameters.Q1, alpha: parameters.n1, areaCm2 }));
+  } else if (modelKey === 'zview_tlm_faradaic') {
+    const rctVal = parameters.Rct ?? parameters.R_ct;
+    if (rctVal !== undefined && parameters.Q_dl !== undefined && parameters.n_dl !== undefined) {
+      out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '孔壁法拉第支路 (R_ct∥Q_dl)', rsEffOhm: rs, rsEffSource: 'fit_Rs', rpOhm: rctVal, qValue: parameters.Q_dl, alpha: parameters.n_dl, areaCm2 }));
+    }
   } else if (modelKey === 'zview_double_rq_qrwo' || modelKey === 'zview_inductive_double_lrqqrwo') {
     if (parameters.Rsei !== undefined && parameters.Q1 !== undefined && parameters.n1 !== undefined) {
       out.push(extractBranchEffectiveCapacitance({ branchId: 'sei', branchLabel: '高频界面膜支路 (Rsei∥Q1)', rsEffOhm: rs, rsEffSource: 'fit_Rs', rpOhm: parameters.Rsei, qValue: parameters.Q1, alpha: parameters.n1, areaCm2 }));
     }
-    if (parameters.Rct !== undefined && parameters.Q2 !== undefined && parameters.n2 !== undefined) {
+    const rctDbl = parameters.Rct ?? parameters.R_ct;
+    if (rctDbl !== undefined && parameters.Q2 !== undefined && parameters.n2 !== undefined) {
       const rsPlusRsei = rs !== null && rs > 0 && Number.isFinite(parameters.Rsei) && parameters.Rsei >= 0 ? rs + parameters.Rsei : rs;
-      out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '中频电荷转移支路 (Rct∥Q2)', rsEffOhm: rsPlusRsei, rsEffSource: rs !== null && Number.isFinite(parameters.Rsei) ? 'fit_Rs+Rsei' : 'fit_Rs', rpOhm: parameters.Rct, qValue: parameters.Q2, alpha: parameters.n2, areaCm2 }));
+      out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '中频电荷转移支路 (Rct∥Q2)', rsEffOhm: rsPlusRsei, rsEffSource: rs !== null && Number.isFinite(parameters.Rsei) ? 'fit_Rs+Rsei' : 'fit_Rs', rpOhm: rctDbl, qValue: parameters.Q2, alpha: parameters.n2, areaCm2 }));
     }
   } else if (customBody !== null) {
     const ast = parseSimpleCustomAst(customBody);
@@ -933,9 +959,25 @@ export function computeIonicConductivity(input: IonicConductivityInput): IonicCo
   const cellConstantMInv = cellConstantCmInv * 100;
   const sigmaSPerCm = cellConstantCmInv / input.rbOhm;
   const sigmaSPerM = cellConstantMInv / input.rbOhm;
+  const sigmaMsPerCm = conductivitySmToMsCm(sigmaSPerM);
+  if (
+    !Number.isFinite(cellConstantMInv) ||
+    !Number.isFinite(sigmaSPerCm) ||
+    sigmaSPerCm <= 0 ||
+    !Number.isFinite(sigmaSPerM) ||
+    sigmaSPerM <= 0 ||
+    !Number.isFinite(sigmaMsPerCm)
+  ) {
+    return {
+      rbOhm: input.rbOhm, rbSource: input.rbSource, cellConstantCmInv,
+      cellConstantMInv: Number.isFinite(cellConstantMInv) ? cellConstantMInv : null,
+      sigmaSPerCm: null, sigmaSPerM: null, sigmaMsPerCm: null, stale, qcStatus: 'rejected',
+      qcCode: 'invalid_resistance', qcMessage: '离子电导率换算超出有效数值范围。',
+    };
+  }
   return {
     rbOhm: input.rbOhm, rbSource: input.rbSource, cellConstantCmInv, cellConstantMInv,
-    sigmaSPerCm, sigmaSPerM, sigmaMsPerCm: conductivitySmToMsCm(sigmaSPerM),
+    sigmaSPerCm, sigmaSPerM, sigmaMsPerCm,
     stale, qcStatus: stale ? 'review' : 'pass',
     qcCode: stale ? 'fit_dirty_stale' : null,
     qcMessage: stale ? '拟合参数处于待重算状态，当前电导率基于旧拟合结果。' : null,
@@ -961,13 +1003,19 @@ export function estimateHfRealInterceptOhm(
   }
   if (valid.length === 0) return null;
   valid.sort((a, b) => b.f - a.f);
-  for (let k = 0; k < valid.length - 1; k += 1) {
-    const a = valid[k];
-    const b = valid[k + 1];
-    if ((a.zi >= 0 && b.zi <= 0) || (a.zi <= 0 && b.zi >= 0)) {
-      const denom = b.zi - a.zi;
-      const zrZero = Math.abs(denom) > 1e-18 ? a.zr + ((0 - a.zi) / denom) * (b.zr - a.zr) : a.zr;
-      if (zrZero > 0) return zrZero;
+  // Only interpolate an inductive-to-capacitive crossing when the high-frequency tail
+  // actually begins in the inductive half-plane (`zi >= 0`), stopping once capacitive
+  // so low-frequency inductive loops (`R_s + R_ct`) never masquerade as `R_b`.
+  if (valid[0].zi >= 0) {
+    for (let k = 0; k < valid.length - 1; k += 1) {
+      const a = valid[k];
+      const b = valid[k + 1];
+      if (a.zi >= 0 && b.zi <= 0) {
+        const denom = b.zi - a.zi;
+        const zrZero = Math.abs(denom) > 1e-18 ? a.zr + ((0 - a.zi) / denom) * (b.zr - a.zr) : a.zr;
+        if (zrZero > 0) return zrZero;
+      }
+      if (b.zi < 0) break;
     }
   }
   return valid[0].zr > 0 ? valid[0].zr : null;

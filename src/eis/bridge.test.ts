@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadCcFromFiles, parseEisBytes } from './bridge';
+import { buildBrowserEisExportSheets, serializeSheetsDelimited } from './fallbackExporters';
 import { classifyFileHeader } from '../platform/fileClassification';
 
 describe('ElectrochemMaster unified smart file router & fallback parsers', () => {
@@ -111,5 +112,92 @@ describe('ElectrochemMaster unified smart file router & fallback parsers', () =>
     expect(curves[0].mode).toBe('charge');
     expect(curves[0].voltage_v[0]).toBeCloseTo(3.6, 4);
     expect(curves[0].voltage_v[3]).toBeCloseTo(4.2, 4);
+  });
+
+  it('preserves MOhm vs mOhm prefixes (B1), negates -Z\'\' in 1-header CSVs (B2), normalizes ISTEP & colliding CC prefixes (B10), and exports TLM R_ct (B11)', async () => {
+    const megaMpt = [
+      'EC-Lab ASCII FILE',
+      'freq/kHz\tRe(Z)/MOhm\t-Im(Z)/MOhm',
+      '2.0\t1.5\t0.4',
+    ].join('\n');
+    const spMega = await parseEisBytes('sse.mpt', new TextEncoder().encode(megaMpt));
+    expect(spMega.freq_hz[0]).toBeCloseTo(2000, 6);
+    expect(spMega.z_real_ohm[0]).toBeCloseTo(1.5e6, 1);
+    expect(spMega.z_imag_ohm[0]).toBeCloseTo(-0.4e6, 1);
+
+    const milliMpt = 'EC-Lab ASCII FILE\nfreq/Hz\tRe(Z)/mΩ\t-Im(Z)/mΩ\n100\t15.0\t2.5\n';
+    const spMilli = await parseEisBytes('cell_milli.mpt', new TextEncoder().encode(milliMpt));
+    expect(spMilli.z_real_ohm[0]).toBeCloseTo(0.015, 9);
+    expect(spMilli.z_imag_ohm[0]).toBeCloseTo(-0.0025, 9);
+
+    const zviewCsv = 'Frequency (kHz), Z\' (kOhm), -Z\'\' (kOhm)\n1.0, 0.025, 0.012\n';
+    const spCsv = await parseEisBytes('zview.csv', new TextEncoder().encode(zviewCsv));
+    expect(spCsv.freq_hz[0]).toBeCloseTo(1000, 6);
+    expect(spCsv.z_real_ohm[0]).toBeCloseTo(25.0, 6);
+    expect(spCsv.z_imag_ohm[0]).toBeCloseTo(-12.0, 6);
+
+    const makeIstep = (voltages: number[]) => {
+      const buf = new Uint8Array(0x699 + voltages.length * 4);
+      const enc = new TextEncoder();
+      buf.set(enc.encode('ISTEP'), 8);
+      buf.set(enc.encode('Multi-Current Steps'), 20);
+      const dv = new DataView(buf.buffer);
+      voltages.forEach((v, i) => dv.setFloat32(0x699 + i * 4, v, true));
+      return buf;
+    };
+    const istepCurves = await loadCcFromFiles([
+      { name: 'CFx_S02_CC_T20M.bin', bytes: makeIstep([3.1, 2.9, 2.7]) },
+      { name: 'CFx_S02_CC_T40M.bin', bytes: makeIstep([2.7, 2.75, 2.6]) },
+    ]);
+    expect(istepCurves).toHaveLength(1);
+    expect(istepCurves[0].mode).toBe('discharge');
+
+    const makeCp = (voltages: number[], sign: number) => {
+      const buf = new Uint8Array(0x696 + voltages.length * 4);
+      const enc = new TextEncoder();
+      buf.set(enc.encode('CP'), 8);
+      buf.set(enc.encode('Chronopotentiometry'), 16);
+      const dv = new DataView(buf.buffer);
+      dv.setUint16(0x262, voltages.length, true);
+      dv.setFloat32(0x45e, 1.0, true);
+      dv.setInt16(0x4c4, sign, true);
+      voltages.forEach((v, i) => dv.setFloat32(0x696 + i * 4, v, true));
+      return buf;
+    };
+    const collided = await loadCcFromFiles([
+      { name: 'LFP_S01_CC_4p00V.bin', bytes: makeCp([3.3, 3.5], -1) },
+      { name: 'NCM_S01_CC_4p10V.bin', bytes: makeCp([3.7, 4.1], -1) },
+    ]);
+    expect(collided).toHaveLength(2);
+    expect(collided.map((c) => c.sample_id).sort()).toEqual(['LFP_S01', 'NCM_S01']);
+
+    const sheets = buildBrowserEisExportSheets(
+      [spCsv],
+      [
+        {
+          model_key: 'zview_tlm_faradaic',
+          model_label: 'Porous TLM Faradaic',
+          status: 'ok',
+          message: 'ok',
+          parameters: { Rs: 2.5, R_ion: 10.0, R_ct: 42.0 },
+          statistics: {},
+          predicted_real_ohm: [25.0],
+          predicted_imag_ohm: [-12.0],
+          masked_points: 0,
+          preprocess_actions: [],
+          fallback_from: null,
+          diagnosis_type: 'none',
+          diagnosis_severity: 'info',
+          diagnosis_explanation: '',
+          diagnosis_suggestions: [],
+          confidence_intervals: {},
+          correlation_matrix_max: 0.2,
+        },
+      ],
+      [],
+    );
+    expect(sheets.map((s) => s.name)).toEqual(['raw_plot', 'rs_rct', 'fit_overlay']);
+    expect(sheets[1].rows[0].Rct).toBe(42.0);
+    expect(serializeSheetsDelimited(sheets, 'csv')).toContain('42');
   });
 });

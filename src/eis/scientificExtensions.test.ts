@@ -62,4 +62,48 @@ describe('CC specific capacity & dQ/dV analysis', () => {
     expect(dqdv!.voltageV.length).toBeGreaterThan(10);
     expect(dqdv!.dQdV.every((v) => v < 0)).toBe(true); // discharge dq/dV < 0
   });
+
+  it('returns NaN when activeMassMg is missing for mAh_g (I8) and avoids rebound charge spikes in dQ/dV (B10)', () => {
+    expect(Number.isNaN(convertTimeSecondsToCcAxis(3600, 'mAh_g', 1.8, null))).toBe(true);
+    expect(Number.isNaN(convertTimeSecondsToCcAxis(3600, 'mAh_g', 1.8, 0))).toBe(true);
+
+    // Constant slope -1.0 mAh/V (1.0 mA * 36 s / 3600 = 0.01 mAh per -0.01 V step => dQ/dV = -1.0 mAh/V):
+    // Seg 1: 3.00 -> 2.70 V, then Seg 2 starts after OCV rebound at 2.76 V and discharges 2.76 -> 2.50 V
+    const times: number[] = [];
+    const volts: number[] = [];
+    const segIdx: number[] = [];
+    let t = 0;
+    for (let i = 0; i <= 30; i += 1) {
+      times.push(t);
+      volts.push(3.0 - i * 0.01);
+      segIdx.push(1);
+      t += 36;
+    }
+    for (let j = 0; j <= 26; j += 1) {
+      times.push(t);
+      volts.push(2.76 - j * 0.01);
+      segIdx.push(2);
+      t += 36;
+    }
+    const reboundCurve: CCCurve = {
+      sample_id: 'S01',
+      mode: 'discharge',
+      segments: [],
+      total_time_s: times,
+      segment_time_s: times,
+      voltage_v: volts,
+      segment_index: segIdx,
+      source_file: segIdx.map((s) => `seg${s}.bin`),
+    };
+    const res = computeDifferentialCapacityCurve(reboundCurve, 1.0, null, 0.005);
+    expect(res).not.toBeNull();
+    // Every point recovers exact -1.0 mAh/V instead of a -7.0 mAh/V rebound-dumping spike!
+    for (const val of res!.dQdV) {
+      expect(val).toBeCloseTo(-1.0, 9);
+    }
+    // Strictly descending voltageV on discharge
+    for (let k = 1; k < res!.voltageV.length; k += 1) {
+      expect(res!.voltageV[k]).toBeLessThan(res!.voltageV[k - 1]);
+    }
+  });
 });

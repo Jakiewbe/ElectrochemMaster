@@ -41,9 +41,11 @@ export function convertTimeSecondsToCcAxis(
     case 'mAh':
       return (timeS * Math.max(0, currentMa)) / 3600;
     case 'mAh_g': {
+      if (activeMassMg === null || !Number.isFinite(activeMassMg) || activeMassMg <= 0) {
+        return Number.NaN;
+      }
       const qMah = (timeS * Math.max(0, currentMa)) / 3600;
-      const massG = activeMassMg && activeMassMg > 0 ? activeMassMg / 1000 : 1e-3;
-      return qMah / massG;
+      return qMah / (activeMassMg / 1000);
     }
   }
 }
@@ -51,7 +53,9 @@ export function convertTimeSecondsToCcAxis(
 /**
  * Compute noise-regulated differential capacity `dQ/dV` (or `dq/dV` when `activeMassMg > 0`)
  * using a minimum potential step `minDeltaV` (default 5 mV) so flat conversion plateaus
- * do not suffer from ADC quantization division-by-zero spikes.
+ * do not suffer from ADC quantization division-by-zero spikes, while resetting local reference
+ * anchors across inter-segment OCV relaxations and voltage rebounds so excursion charge is
+ * never dumped into a single 5 mV step.
  */
 export function computeDifferentialCapacityCurve(
   curve: CCCurve,
@@ -62,50 +66,96 @@ export function computeDifferentialCapacityCurve(
   if (!(Number.isFinite(currentMa) && currentMa > 0) || curve.voltage_v.length < 4) {
     return null;
   }
+  const stepMinV = Math.max(minDeltaV, 1e-4);
+  const reboundTolV = Math.max(stepMinV, 0.005);
   const useSpecific = activeMassMg !== null && Number.isFinite(activeMassMg) && activeMassMg > 0;
   const unitMode: CcXAxisUnit = useSpecific ? 'mAh_g' : 'mAh';
   const unitLabel = useSpecific ? 'dq/dV / mAh·g⁻¹·V⁻¹' : 'dQ/dV / mAh·V⁻¹';
 
   const n = Math.min(curve.total_time_s.length, curve.voltage_v.length);
+  const hasSegIdx = curve.segment_index.length >= n;
   const sign = curve.mode === 'discharge' ? -1 : 1;
 
-  const anchorV: number[] = [];
-  const anchorQ: number[] = [];
+  const midV: number[] = [];
+  const rawDqDv: number[] = [];
+
+  let initialized = false;
+  let frontierV = 0;
+  let refV = 0;
+  let refQ = 0;
+  let prevSeg = 0;
+  let prevRawV = 0;
 
   for (let i = 0; i < n; i += 1) {
     const v = curve.voltage_v[i];
     const t = curve.total_time_s[i];
     if (!Number.isFinite(v) || !Number.isFinite(t)) continue;
     const q = convertTimeSecondsToCcAxis(t, unitMode, currentMa, activeMassMg);
-    if (anchorV.length === 0) {
-      anchorV.push(v);
-      anchorQ.push(q);
+    if (!Number.isFinite(q)) continue;
+    const seg = hasSegIdx ? curve.segment_index[i] : 1;
+
+    if (!initialized) {
+      initialized = true;
+      frontierV = v;
+      refV = v;
+      refQ = q;
+      prevSeg = seg;
+      prevRawV = v;
       continue;
     }
-    const dv = v - anchorV[anchorV.length - 1];
-    // Require monotonic step in expected charge/discharge direction >= minDeltaV
-    if (dv * sign >= minDeltaV) {
-      anchorV.push(v);
-      anchorQ.push(q);
+
+    const segChanged = seg !== prevSeg;
+    prevSeg = seg;
+    const stepFromPrevRaw = v - prevRawV;
+    prevRawV = v;
+
+    // Inter-segment OCV relaxation jump or missing-segment voltage discontinuity:
+    // re-anchor local `(refV, refQ)` without differentiating across open-circuit rest.
+    if (segChanged && Math.abs(stepFromPrevRaw) > stepMinV) {
+      refV = v;
+      refQ = q;
+      if ((v - frontierV) * sign > 0) {
+        frontierV = v;
+      }
+      continue;
+    }
+
+    const deltaFromRef = (v - refV) * sign;
+    const deltaFromFrontier = (v - frontierV) * sign;
+
+    // Genuine voltage rebound/reversal exceeding ADC quantization hysteresis:
+    // move local `(refV, refQ)` to the rebound peak while preserving `frontierV`.
+    if (deltaFromRef <= -reboundTolV) {
+      refV = v;
+      refQ = q;
+      continue;
+    }
+
+    // While re-traversing previously visited potentials (`deltaFromFrontier <= 0`),
+    // advance `(refV, refQ)` monotonically toward `frontierV` so capacity accumulated
+    // during the rebound recovery is not dumped at `frontierV`.
+    if (deltaFromFrontier <= 0) {
+      if (deltaFromRef > 0) {
+        refV = v;
+        refQ = q;
+      }
+      continue;
+    }
+
+    if (deltaFromFrontier >= stepMinV) {
+      const dv = v - refV;
+      const dq = q - refQ;
+      if (dv * sign >= stepMinV * 0.5 && dq >= 0) {
+        midV.push(0.5 * (v + refV));
+        rawDqDv.push(dq / dv);
+      }
+      frontierV = v;
+      refV = v;
+      refQ = q;
     }
   }
 
-  if (anchorV.length < 3) return null;
-
-  const midV: number[] = [];
-  const rawDqDv: number[] = [];
-  for (let k = 1; k < anchorV.length; k += 1) {
-    const dv = anchorV[k] - anchorV[k - 1];
-    const dq = anchorQ[k] - anchorQ[k - 1];
-    if (Math.abs(dv) >= minDeltaV * 0.5) {
-      midV.push(0.5 * (anchorV[k] + anchorV[k - 1]));
-      // Keep discharge dQ/dV negative or signed by dv? Standard electrochemistry plots |dQ/dV| or signed;
-      // using signed `dq / dv` makes charge positive and discharge negative, or `Math.abs(dq / dv)` for magnitude comparison.
-      // Signed `dq / dv` (positive for charge, negative for discharge) is standard when comparing charge+discharge,
-      // while single discharge curves are clearest as `dq / Math.abs(dv) * sign`: wait — `dq > 0` and `dv < 0` gives negative `dq/dv`!
-      rawDqDv.push(dq / dv);
-    }
-  }
+  if (rawDqDv.length < 2) return null;
 
   // Light 3-point Savitzky-Golay / triangular smoothing [0.25, 0.5, 0.25]
   const smoothed = rawDqDv.map((val, idx) => {

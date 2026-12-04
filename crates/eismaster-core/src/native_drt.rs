@@ -211,7 +211,7 @@ pub fn compute_native_drt_configured(
         pts.push((f, r, im));
     }
 
-    pts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    pts.sort_by(|a, b| b.0.total_cmp(&a.0));
 
     let mut freq: Vec<f64> = Vec::with_capacity(pts.len());
     let mut zr: Vec<f64> = Vec::with_capacity(pts.len());
@@ -241,12 +241,15 @@ pub fn compute_native_drt_configured(
     let ln_tau_coll: Vec<f64> = freq.iter().map(|&f| (1.0 / f).ln()).collect();
     let diffs: Vec<f64> = ln_tau_coll.windows(2).map(|w| w[1] - w[0]).collect();
     let mean_diff = diffs.iter().sum::<f64>() / (diffs.len() as f64);
-    let var_diff = if diffs.len() > 1 {
-        diffs.iter().map(|&d| (d - mean_diff).powi(2)).sum::<f64>() / ((diffs.len() - 1) as f64)
+    let max_rel_step_dev = if mean_diff.abs() > 1e-15 {
+        diffs
+            .iter()
+            .map(|&d| ((d - mean_diff) / mean_diff).abs())
+            .fold(0.0f64, f64::max)
     } else {
-        0.0
+        f64::INFINITY
     };
-    let toeplitz_trick = mean_diff > 0.0 && (var_diff.sqrt() / mean_diff) < 0.01;
+    let toeplitz_trick = mean_diff > 0.0 && max_rel_step_dev < 1e-5;
     let gaussian_fwhm = 2.0 * (2.0_f64.ln()).sqrt();
     let epsilon = coeff * gaussian_fwhm / mean_diff.abs().max(1e-12);
 
@@ -546,7 +549,7 @@ pub fn compute_native_drt_configured(
     }
     let rms_rel_residual_pct = (sq_sum / (n as f64)).sqrt() * 100.0;
 
-    let peaks = find_drt_peaks(&tau_s, &log10_tau, &gamma_ohm, 0.05);
+    let peaks = find_drt_peaks(&tau_s, &log10_tau, &gamma_ohm, 0.05, epsilon);
 
     let stem = spectrum
         .metadata
@@ -600,7 +603,8 @@ fn compute_active_effective_dof(
                 val += lambda * m1_rbf[(orig_r - extra_cols) * n_rbf + (orig_c - extra_cols)];
             }
             if ri == ci {
-                val += 1e-13;
+                // Matches `h[i * cols + i] += 1e-13` on `H = 2*G + 2*lambda*M_1`.
+                val += 0.5e-13;
             }
             p_act[ri * k + ci] = val;
         }
@@ -701,13 +705,19 @@ fn select_l_curve_candidate(
     let mut best_kappa = f64::NEG_INFINITY;
 
     for k in 1..(k_len - 1) {
-        if scan[k].roughness_norm <= 1e-12 {
+        if scan[k - 1].roughness_norm <= 1e-12
+            || scan[k].roughness_norm <= 1e-12
+            || scan[k + 1].roughness_norm <= 1e-12
+        {
             continue;
         }
         let dx1 = xs[k] - xs[k - 1];
         let dy1 = ys[k] - ys[k - 1];
         let dx2 = xs[k + 1] - xs[k];
         let dy2 = ys[k + 1] - ys[k];
+        if dx1 < -1e-6 || dx2 < -1e-6 || dy1 > 1e-6 || dy2 > 1e-6 {
+            continue;
+        }
         let dx3 = xs[k + 1] - xs[k - 1];
         let dy3 = ys[k + 1] - ys[k - 1];
         let d1 = dx1.hypot(dy1);
@@ -861,7 +871,8 @@ fn nnls_lawson_hanson(h: &[f64], c: &[f64], cols: usize) -> Vec<f64> {
     let mut passive = vec![false; cols];
     let mut skipped = vec![false; cols];
     let max_iter = cols * 4 + 80;
-    let tol = 1e-11;
+    let c_inf = c.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let tol = 1e-11 * c_inf.max(1.0);
 
     let mut p_indices = Vec::with_capacity(cols);
     let mut sub_h = Vec::with_capacity(cols * cols);
@@ -1086,6 +1097,7 @@ fn find_drt_peaks(
     log10_tau: &[f64],
     gamma: &[f64],
     min_prominence_pct: f64,
+    epsilon: f64,
 ) -> Vec<NativeDrtPeak> {
     if gamma.len() < 5 {
         return Vec::new();
@@ -1155,23 +1167,45 @@ fn find_drt_peaks(
 
         let half_h = 0.5 * gamma[p_idx];
         let mut left_x = log10_tau[left_idx];
+        let mut left_crossed = false;
         for k in (left_idx..p_idx).rev() {
             if gamma[k] <= half_h && gamma[k + 1] >= half_h {
                 let frac = (half_h - gamma[k]) / (gamma[k + 1] - gamma[k]).max(1e-15);
                 left_x = log10_tau[k] + frac * (log10_tau[k + 1] - log10_tau[k]);
+                left_crossed = true;
                 break;
             }
         }
         let mut right_x = log10_tau[right_idx];
+        let mut right_crossed = false;
         for k in p_idx..right_idx {
             if gamma[k] >= half_h && gamma[k + 1] <= half_h {
                 let frac = (gamma[k] - half_h) / (gamma[k] - gamma[k + 1]).max(1e-15);
                 right_x = log10_tau[k] + frac * (log10_tau[k + 1] - log10_tau[k]);
+                right_crossed = true;
                 break;
             }
         }
-        let fwhm_decades = (right_x - left_x).max(1e-3);
-        let cpe_n_est = solve_cpe_n_from_fwhm(fwhm_decades);
+        let peak_lt = log10_tau[p_idx];
+        let raw_fwhm_decades = match (left_crossed, right_crossed) {
+            (true, true) => (right_x - left_x).max(0.0),
+            (true, false) => (2.0 * (peak_lt - left_x)).max(right_x - left_x).max(0.0),
+            (false, true) => (2.0 * (right_x - peak_lt)).max(right_x - left_x).max(0.0),
+            (false, false) => (2.0 * (right_x - left_x)).max(0.0),
+        };
+        let w_rbf_decades = if epsilon.is_finite() && epsilon > 0.0 {
+            2.0 * (2.0_f64.ln()).sqrt() / (epsilon * std::f64::consts::LN_10)
+        } else {
+            0.0
+        };
+        let eff_fwhm_decades =
+            (raw_fwhm_decades * raw_fwhm_decades - w_rbf_decades * w_rbf_decades)
+                .max(0.0)
+                .sqrt();
+        let mut cpe_n_est = solve_cpe_n_from_fwhm(eff_fwhm_decades);
+        if !left_crossed && !right_crossed {
+            cpe_n_est = cpe_n_est.min(0.95);
+        }
 
         // Sub-grid quadratic vertex refinement on log10_tau
         let mut refined_lt = log10_tau[p_idx];
@@ -1200,29 +1234,43 @@ fn find_drt_peaks(
         });
     }
 
-    peaks.sort_by(|a, b| a.tau_s.partial_cmp(&b.tau_s).unwrap());
+    peaks.sort_by(|a, b| a.tau_s.total_cmp(&b.tau_s));
     peaks
 }
 
-fn cole_cole_fwhm_decades(n_value: f64) -> f64 {
-    let angle = PI * n_value / 2.0;
-    let num = 1.0 + angle.sin();
-    let den = angle.cos().max(1e-12);
-    2.0 * (num / den).ln() / 10f64.ln()
+/// Exact Cole-Cole / ZARC DRT full-width at half-maximum in `log10(tau)` decades:
+/// `W_10(n) = 2 * acosh(2 + cos(pi * n)) / (n * ln(10))`, with `W_10(1) = 0`.
+pub(crate) fn cole_cole_fwhm_decades(n_value: f64) -> f64 {
+    let n = n_value.clamp(1e-4, 1.0);
+    if n >= 1.0 - 1e-12 {
+        return 0.0;
+    }
+    let arg = (2.0 + (PI * n).cos()).max(1.0);
+    2.0 * arg.acosh() / (n * std::f64::consts::LN_10)
 }
 
-fn solve_cpe_n_from_fwhm(fwhm_decades: f64) -> f64 {
-    let mut best_n = 0.85;
-    let mut best_err = f64::INFINITY;
-    for i in 0..=300 {
-        let n = 0.4 + 0.6 * (i as f64) / 300.0;
-        let err = (cole_cole_fwhm_decades(n) - fwhm_decades).abs();
-        if err < best_err {
-            best_err = err;
-            best_n = n;
+pub(crate) fn solve_cpe_n_from_fwhm(fwhm_decades: f64) -> f64 {
+    if !fwhm_decades.is_finite() {
+        return 0.85;
+    }
+    if fwhm_decades <= 0.0 {
+        return 1.0;
+    }
+    let max_w = cole_cole_fwhm_decades(0.4);
+    if fwhm_decades >= max_w {
+        return 0.4;
+    }
+    let mut lo = 0.4f64;
+    let mut hi = 1.0f64;
+    for _ in 0..48 {
+        let mid = 0.5 * (lo + hi);
+        if cole_cole_fwhm_decades(mid) > fwhm_decades {
+            lo = mid;
+        } else {
+            hi = mid;
         }
     }
-    best_n
+    0.5 * (lo + hi)
 }
 
 pub fn export_native_drt_workbook(
@@ -1453,7 +1501,7 @@ mod tests {
         let main_peak = drt
             .peaks
             .iter()
-            .max_by(|a, b| a.area_r_ohm.partial_cmp(&b.area_r_ohm).unwrap())
+            .max_by(|a, b| a.area_r_ohm.total_cmp(&b.area_r_ohm))
             .unwrap();
         assert!(
             (main_peak.log10_tau - (-2.0)).abs() < 0.05,

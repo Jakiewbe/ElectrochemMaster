@@ -94,23 +94,45 @@ pub(super) fn compute_jacobian_weighted<M: CircuitEval + ?Sized>(
     z_exp: &[Complex64],
     inv_weights: &[f64],
     params: &[f64],
+    bounds_low: &[f64],
+    bounds_high: &[f64],
     model: &M,
     residuals_at_p: &[f64],
 ) -> Vec<Vec<f64>> {
     let n_res = residuals_at_p.len();
     let n_par = params.len();
     let mut jac = vec![vec![0.0; n_par]; n_res];
-    let eps_base = 1e-8;
-    let mut p_plus = params.to_vec();
+    let rel_eps = 1e-7;
+    let mut p_pert = params.to_vec();
     for j in 0..n_par {
         let orig = params[j];
-        let step = (orig.abs() * eps_base).max(eps_base);
-        p_plus[j] = orig + step;
-        let r_plus = compute_residuals_weighted(freq, z_exp, inv_weights, &p_plus, model);
-        p_plus[j] = orig;
+        let lo = bounds_low.get(j).copied().unwrap_or(f64::NEG_INFINITY);
+        let hi = bounds_high.get(j).copied().unwrap_or(f64::INFINITY);
+        let lo_scale = if lo.is_finite() { lo.abs() } else { 0.0 };
+        let scale = orig.abs().max(lo_scale).max(1e-20);
+        let step_mag = (scale * rel_eps).max(1e-20);
+        let step = if orig + step_mag <= hi {
+            step_mag
+        } else if orig - step_mag >= lo {
+            -step_mag
+        } else {
+            let span = (hi - lo).max(0.0);
+            if span > 0.0 {
+                if orig + 0.25 * span <= hi {
+                    0.25 * span
+                } else {
+                    -0.25 * span
+                }
+            } else {
+                step_mag
+            }
+        };
+        p_pert[j] = orig + step;
+        let r_pert = compute_residuals_weighted(freq, z_exp, inv_weights, &p_pert, model);
+        p_pert[j] = orig;
         let inv_step = 1.0 / step;
         for i in 0..n_res {
-            jac[i][j] = (r_plus[i] - residuals_at_p[i]) * inv_step;
+            jac[i][j] = (r_pert[i] - residuals_at_p[i]) * inv_step;
         }
     }
     jac
@@ -182,7 +204,16 @@ pub(super) fn optimize_lm<M: CircuitEval + ?Sized>(
 
     for _iter in 0..max_iter {
         if need_jacobian {
-            let jac = compute_jacobian_weighted(freq, z_exp, inv_weights, &params, model, &residuals);
+            let jac = compute_jacobian_weighted(
+                freq,
+                z_exp,
+                inv_weights,
+                &params,
+                bounds_low,
+                bounds_high,
+                model,
+                &residuals,
+            );
             n_fev += n_par;
             let n_res = jac.len();
             for j in 0..n_par {
@@ -214,7 +245,8 @@ pub(super) fn optimize_lm<M: CircuitEval + ?Sized>(
         let mut max_rel_step = 0.0f64;
         for j in 0..n_par {
             let candidate = (params[j] - delta[j]).clamp(bounds_low[j], bounds_high[j]);
-            max_rel_step = max_rel_step.max((candidate - params[j]).abs() / params[j].abs().max(1e-12));
+            let scale_j = params[j].abs().max(bounds_low[j].abs()).max(1e-20);
+            max_rel_step = max_rel_step.max((candidate - params[j]).abs() / scale_j);
             new_params[j] = candidate;
         }
         if max_rel_step == 0.0 {

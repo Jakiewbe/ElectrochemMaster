@@ -19,6 +19,10 @@ use crate::segmentation::detect_segments;
 
 /// Maximum number of distinct circuit elements allowed in a custom expression.
 pub const MAX_CUSTOM_ELEMENTS: usize = 16;
+/// Maximum parenthesis / `parallel(...)` nesting depth allowed in a custom expression.
+pub const MAX_AST_DEPTH: usize = 32;
+/// Maximum total AST leaf/group nodes allowed in a custom expression (including `@shared` refs).
+pub const MAX_AST_NODES: usize = 64;
 
 /// Supported electrochemical element primitives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +130,8 @@ fn element_param_spec(id: &str, kind: ElementKind) -> (Vec<String>, Vec<f64>, Ve
         ElementKind::L => (vec![id.to_string()], vec![1e-12], vec![1e0]),
         ElementKind::Q => (vec![format!("{id}_T"), format!("{id}_P")], vec![1e-12, 0.2], vec![1e2, 1.0]),
         ElementKind::W => (vec![format!("{id}_sigma")], vec![1e-9], vec![1e7]),
-        ElementKind::Wo | ElementKind::Ws => (vec![format!("{id}_R"), format!("{id}_T"), format!("{id}_P")], vec![1e-9, 1e-9, 0.2], vec![1e8, 1e6, 1.0]),
+        ElementKind::Wo => (vec![format!("{id}_R"), format!("{id}_T"), format!("{id}_P")], vec![1e-9, 1e-9, 0.2], vec![1e8, 1e6, 0.5]),
+        ElementKind::Ws => (vec![format!("{id}_R"), format!("{id}_T"), format!("{id}_P")], vec![1e-9, 1e-9, 0.2], vec![1e8, 1e6, 1.0]),
         ElementKind::Tlm | ElementKind::Tlms => (vec![format!("{id}_Rion"), format!("{id}_Q"), format!("{id}_n")], vec![1e-9, 1e-12, 0.201], vec![1e8, 1e3, 1.0]),
         ElementKind::Tlmf | ElementKind::Tlmsf => (
             vec![format!("{id}_Rion"), format!("{id}_Rct"), format!("{id}_Q"), format!("{id}_n")],
@@ -139,6 +144,8 @@ fn element_param_spec(id: &str, kind: ElementKind) -> (Vec<String>, Vec<f64>, Ve
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    depth: usize,
+    node_count: usize,
     elements: Vec<ElementDef>,
     param_names: Vec<String>,
     bounds_low: Vec<f64>,
@@ -146,6 +153,15 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    fn bump_node(&mut self) -> Result<(), String> {
+        self.node_count += 1;
+        if self.node_count > MAX_AST_NODES {
+            return Err(format!(
+                "自定义电路语法树节点数超过上限（最多允许 {MAX_AST_NODES} 个节点）"
+            ));
+        }
+        Ok(())
+    }
     fn peek(&self) -> Option<&'a Token> {
         self.tokens.get(self.pos)
     }
@@ -193,6 +209,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_series(&mut self) -> Result<CircuitNode, String> {
+        if self.depth > MAX_AST_DEPTH {
+            return Err(format!(
+                "自定义电路括号嵌套深度超过上限（最多允许 {MAX_AST_DEPTH} 层）"
+            ));
+        }
         let first = self.parse_parallel()?;
         let mut items = vec![first];
         while matches!(self.peek(), Some(Token::Plus | Token::Minus)) {
@@ -203,6 +224,7 @@ impl<'a> Parser<'a> {
         if items.len() == 1 {
             Ok(items.pop().unwrap())
         } else {
+            self.bump_node()?;
             Ok(CircuitNode::Series(items))
         }
     }
@@ -218,6 +240,7 @@ impl<'a> Parser<'a> {
         if branches.len() == 1 {
             Ok(branches.pop().unwrap())
         } else {
+            self.bump_node()?;
             Ok(CircuitNode::Parallel(branches))
         }
     }
@@ -229,14 +252,24 @@ impl<'a> Parser<'a> {
                 if matches!(self.peek(), Some(Token::RParen)) {
                     return Err("自定义电路语法错误：空括号 '()' 无效。".to_string());
                 }
+                self.depth += 1;
+                if self.depth > MAX_AST_DEPTH {
+                    return Err(format!(
+                        "自定义电路括号嵌套深度超过上限（最多允许 {MAX_AST_DEPTH} 层）"
+                    ));
+                }
                 let inner = self.parse_series()?;
+                self.depth -= 1;
                 match self.next() {
                     Some(Token::RParen) => Ok(inner),
                     _ => Err("括号不匹配：缺少闭合右括号 ')'。".to_string()),
                 }
             }
             Some(Token::At) => match self.next() {
-                Some(Token::Ident(id)) => Ok(CircuitNode::Element(self.resolve_shared_element(id)?)),
+                Some(Token::Ident(id)) => {
+                    self.bump_node()?;
+                    Ok(CircuitNode::Element(self.resolve_shared_element(id)?))
+                }
                 _ => Err("语法错误：'@' 后必须紧跟已定义的元件名称。".to_string()),
             },
             Some(Token::Ident(name)) if name.eq_ignore_ascii_case("parallel") => {
@@ -246,17 +279,25 @@ impl<'a> Parser<'a> {
                 if matches!(self.peek(), Some(Token::RParen)) {
                     return Err("语法错误：parallel() 内部不能为空，至少需要 2 条支路。".to_string());
                 }
+                self.depth += 1;
+                if self.depth > MAX_AST_DEPTH {
+                    return Err(format!(
+                        "自定义电路括号嵌套深度超过上限（最多允许 {MAX_AST_DEPTH} 层）"
+                    ));
+                }
                 let mut branches = vec![self.parse_series()?];
                 while matches!(self.peek(), Some(Token::Comma)) {
                     self.next();
                     branches.push(self.parse_series()?);
                 }
+                self.depth -= 1;
                 if !matches!(self.next(), Some(Token::RParen)) {
                     return Err("括号不匹配：parallel(...) 缺少闭合右括号 ')'。".to_string());
                 }
                 if branches.len() < 2 {
                     return Err("语法错误：parallel(...) 至少需要 2 条逗号分隔的并联支路。".to_string());
                 }
+                self.bump_node()?;
                 Ok(CircuitNode::Parallel(branches))
             }
             Some(Token::Ident(name)) if name.eq_ignore_ascii_case("shared") => {
@@ -270,9 +311,11 @@ impl<'a> Parser<'a> {
                 if !matches!(self.next(), Some(Token::RParen)) {
                     return Err("括号不匹配：shared(...) 缺少闭合右括号 ')'。".to_string());
                 }
+                self.bump_node()?;
                 Ok(CircuitNode::Element(self.resolve_shared_element(id)?))
             }
             Some(Token::Ident(name)) => {
+                self.bump_node()?;
                 let idx = self.register_new_element(name)?;
                 Ok(CircuitNode::Element(idx))
             }
@@ -339,6 +382,8 @@ impl CompiledCircuit {
         let mut parser = Parser {
             tokens: &tokens,
             pos: 0,
+            depth: 0,
+            node_count: 0,
             elements: Vec::new(),
             param_names: Vec::new(),
             bounds_low: Vec::new(),

@@ -211,41 +211,64 @@ fn summarize_batch_items(model_key: &str, items: Vec<BatchItemResult>) -> BatchS
     }
 }
 
-/// Fit a circuit model to a list of spectrum file paths in parallel while preserving input order.
-pub fn fit_batch_paths(paths: &[PathBuf], model_key: &str) -> Result<BatchSummary, String> {
-    if paths.is_empty() {
-        return Err("没有提供谱图路径".to_string());
+fn run_parallel_batch<T: Sync>(
+    inputs: &[T],
+    fallback_identity: impl Fn(&T) -> (String, String) + Sync,
+    worker_fn: impl Fn(&T) -> BatchItemResult + Sync,
+) -> Vec<BatchItemResult> {
+    let run_one = |item: &T| match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        worker_fn(item)
+    })) {
+        Ok(res) => res,
+        Err(_) => {
+            let (file, label) = fallback_identity(item);
+            BatchItemResult {
+                file,
+                label,
+                quality: None,
+                fit: None,
+                error: Some("拟合任务发生内部异常，已安全隔离该谱图。".to_string()),
+                potential_v: None,
+                potential_source: String::new(),
+                needs_refit: false,
+                z_real_ohm: vec![],
+                z_imag_ohm: vec![],
+            }
+        }
+    };
+    if inputs.len() == 1 {
+        return vec![run_one(&inputs[0])];
     }
-    if paths.len() == 1 {
-        return Ok(summarize_batch_items(
-            model_key,
-            vec![fit_single_batch_path(&paths[0], model_key)],
-        ));
-    }
-
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
-        .min(paths.len());
-    let chunk_size = paths.len().div_ceil(workers);
-    let items: Vec<BatchItemResult> = std::thread::scope(|scope| {
-        let handles: Vec<_> = paths
+        .min(inputs.len());
+    let chunk_size = inputs.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = inputs
             .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|p| fit_single_batch_path(p, model_key))
-                        .collect::<Vec<_>>()
-                })
-            })
+            .map(|chunk| scope.spawn(|| chunk.iter().map(run_one).collect::<Vec<_>>()))
             .collect();
         handles
             .into_iter()
             .flat_map(|h| h.join().unwrap_or_default())
             .collect()
-    });
+    })
+}
 
+/// Fit a circuit model to a list of spectrum file paths in parallel while preserving input order.
+pub fn fit_batch_paths(paths: &[PathBuf], model_key: &str) -> Result<BatchSummary, String> {
+    if paths.is_empty() {
+        return Err("没有提供谱图路径".to_string());
+    }
+    let items = run_parallel_batch(
+        paths,
+        |p| {
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
+            (stem.to_string(), batch_label_from_stem(stem))
+        },
+        |p| fit_single_batch_path(p, model_key),
+    );
     Ok(summarize_batch_items(model_key, items))
 }
 
@@ -257,36 +280,20 @@ pub fn fit_batch_spectra_with_specs(
     if specs.is_empty() {
         return Err("当前队列中没有可拟合的谱图。".to_string());
     }
-    if specs.len() == 1 {
-        return Ok(summarize_batch_items(
-            summary_model_key,
-            vec![fit_single_batch_spec(&specs[0])],
-        ));
-    }
-
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(specs.len());
-    let chunk_size = specs.len().div_ceil(workers);
-    let items: Vec<BatchItemResult> = std::thread::scope(|scope| {
-        let handles: Vec<_> = specs
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(fit_single_batch_spec)
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
-
+    let items = run_parallel_batch(
+        specs,
+        |s| {
+            let stem = s
+                .spectrum
+                .metadata
+                .file_path
+                .file_stem()
+                .and_then(|x| x.to_str())
+                .unwrap_or("unknown");
+            (stem.to_string(), batch_label_from_stem(stem))
+        },
+        fit_single_batch_spec,
+    );
     Ok(summarize_batch_items(summary_model_key, items))
 }
 

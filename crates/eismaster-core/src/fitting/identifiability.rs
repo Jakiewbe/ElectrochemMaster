@@ -6,14 +6,122 @@ use super::optimizer::{
     compute_jacobian_weighted, compute_residuals_weighted, solve_linear_system, CircuitEval,
 };
 
-fn check_scaled_gram_rank_deficient(jtj: &[Vec<f64>], params: &[f64]) -> bool {
+fn param_scale(param: f64, bound_low: Option<f64>) -> f64 {
+    let lo = bound_low.filter(|v| v.is_finite()).map_or(0.0, f64::abs);
+    param.abs().max(lo).max(1e-20)
+}
+
+/// Two-sided 95% Student-t critical value `t_{0.975, dof}` (exact table for small dof,
+/// 4-term Cornish-Fisher expansion for `dof > 20`).
+fn student_t_975(dof: usize) -> f64 {
+    const TABLE: [f64; 20] = [
+        12.706_204_736_4,
+        4.302_652_729_9,
+        3.182_446_305_3,
+        2.776_445_105_2,
+        2.570_581_835_6,
+        2.446_911_851_1,
+        2.364_624_251_6,
+        2.306_004_135_2,
+        2.262_157_162_8,
+        2.228_138_852_0,
+        2.200_985_160_1,
+        2.178_812_829_7,
+        2.160_368_656_5,
+        2.144_786_687_9,
+        2.131_449_545_6,
+        2.119_905_299_2,
+        2.109_815_577_8,
+        2.100_922_040_2,
+        2.093_024_054_4,
+        2.085_963_447_3,
+    ];
+    let nu = dof.max(1);
+    if nu <= 20 {
+        return TABLE[nu - 1];
+    }
+    let z = 1.959_963_984_540_054_f64;
+    let v = nu as f64;
+    let z2 = z * z;
+    let z3 = z2 * z;
+    let z5 = z3 * z2;
+    let z7 = z5 * z2;
+    z + (z3 + z) / (4.0 * v)
+        + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * v * v)
+        + (3.0 * z7 + 19.0 * z5 + 17.0 * z3 - 15.0 * z) / (384.0 * v * v * v)
+}
+
+fn compute_jacobian_central_weighted<M: CircuitEval + ?Sized>(
+    freq: &[f64],
+    z_exp: &[Complex64],
+    inv_weights: &[f64],
+    params: &[f64],
+    bounds_low: &[f64],
+    bounds_high: &[f64],
+    model: &M,
+    residuals_at_p: &[f64],
+) -> Vec<Vec<f64>> {
+    let n_res = residuals_at_p.len();
+    let n_par = params.len();
+    let mut jac = vec![vec![0.0; n_par]; n_res];
+    let rel_eps = 1e-7;
+    let mut p_work = params.to_vec();
+    for j in 0..n_par {
+        let orig = params[j];
+        let lo = bounds_low.get(j).copied().unwrap_or(f64::NEG_INFINITY);
+        let hi = bounds_high.get(j).copied().unwrap_or(f64::INFINITY);
+        let step_mag = (param_scale(orig, Some(lo)) * rel_eps).max(1e-20);
+        let p_hi = (orig + step_mag).min(hi);
+        let p_lo = (orig - step_mag).max(lo);
+        let denom = p_hi - p_lo;
+        if denom <= 0.0 {
+            let fallback = compute_jacobian_weighted(
+                freq,
+                z_exp,
+                inv_weights,
+                params,
+                bounds_low,
+                bounds_high,
+                model,
+                residuals_at_p,
+            );
+            for i in 0..n_res {
+                jac[i][j] = fallback[i][j];
+            }
+            continue;
+        }
+        let r_hi = if (p_hi - orig).abs() == 0.0 {
+            residuals_at_p.to_vec()
+        } else {
+            p_work[j] = p_hi;
+            let r = compute_residuals_weighted(freq, z_exp, inv_weights, &p_work, model);
+            p_work[j] = orig;
+            r
+        };
+        let r_lo = if (p_lo - orig).abs() == 0.0 {
+            residuals_at_p.to_vec()
+        } else {
+            p_work[j] = p_lo;
+            let r = compute_residuals_weighted(freq, z_exp, inv_weights, &p_work, model);
+            p_work[j] = orig;
+            r
+        };
+        let inv_h = 1.0 / denom;
+        for i in 0..n_res {
+            jac[i][j] = (r_hi[i] - r_lo[i]) * inv_h;
+        }
+    }
+    jac
+}
+
+fn check_scaled_gram_rank_deficient(jtj: &[Vec<f64>], params: &[f64], bounds_low: &[f64]) -> bool {
     let n = jtj.len();
     if n == 0 {
         return false;
     }
     let scaled_diag: Vec<f64> = (0..n)
         .map(|i| {
-            let s = params[i].abs().max(1e-12);
+            let s = param_scale(params[i], bounds_low.get(i).copied());
             jtj[i][i] * s * s
         })
         .collect();
@@ -50,11 +158,13 @@ fn check_scaled_gram_rank_deficient(jtj: &[Vec<f64>], params: &[f64]) -> bool {
 }
 
 /// Identify parameters that are locally insensitive or collinear (`1 - R_j^2 < 1e-6`, VIF > 1e6).
-fn find_unidentifiable_params(jtj: &[Vec<f64>], params: &[f64]) -> Vec<bool> {
+fn find_unidentifiable_params(jtj: &[Vec<f64>], params: &[f64], bounds_low: &[f64]) -> Vec<bool> {
     let n = params.len();
     let mut unident = vec![false; n];
     let scales: Vec<f64> = (0..n)
-        .map(|j| jtj[j][j].max(0.0).sqrt() * params[j].abs().max(1e-12))
+        .map(|j| {
+            jtj[j][j].max(0.0).sqrt() * param_scale(params[j], bounds_low.get(j).copied())
+        })
         .collect();
     let max_scale = scales.iter().copied().fold(0.0f64, f64::max);
     let mut active = Vec::new();
@@ -136,6 +246,8 @@ pub(super) fn compute_parameter_uncertainty<M: CircuitEval + ?Sized>(
     z_exp: &[Complex64],
     inv_weights: &[f64],
     best_params: &[f64],
+    bounds_low: &[f64],
+    bounds_high: &[f64],
     model: &M,
     names: &[&str],
     chi2_reduced: f64,
@@ -148,8 +260,16 @@ pub(super) fn compute_parameter_uncertainty<M: CircuitEval + ?Sized>(
     }
 
     let residuals = compute_residuals_weighted(freq_masked, z_exp, inv_weights, best_params, model);
-    let jac =
-        compute_jacobian_weighted(freq_masked, z_exp, inv_weights, best_params, model, &residuals);
+    let jac = compute_jacobian_central_weighted(
+        freq_masked,
+        z_exp,
+        inv_weights,
+        best_params,
+        bounds_low,
+        bounds_high,
+        model,
+        &residuals,
+    );
     let n_res = jac.len();
 
     let mut jtj = vec![vec![0.0f64; n_par]; n_par];
@@ -161,9 +281,9 @@ pub(super) fn compute_parameter_uncertainty<M: CircuitEval + ?Sized>(
         }
     }
 
-    let unident = find_unidentifiable_params(&jtj, best_params);
-    let any_rank_def =
-        unident.iter().any(|&u| u) || check_scaled_gram_rank_deficient(&jtj, best_params);
+    let unident = find_unidentifiable_params(&jtj, best_params, bounds_low);
+    let any_rank_def = unident.iter().any(|&u| u)
+        || check_scaled_gram_rank_deficient(&jtj, best_params, bounds_low);
     if any_rank_def {
         rel_err_map.insert("jacobian_rank_deficient".to_string(), 1.0);
     }
@@ -208,17 +328,19 @@ pub(super) fn compute_parameter_uncertainty<M: CircuitEval + ?Sized>(
             }
         }
 
+        let dof = n_res.saturating_sub(n_par).max(1);
+        let t_crit = student_t_975(dof);
         for a in 0..m_id {
             let j = ident_idx[a];
             let var = inv[a][a] * chi2_reduced;
             if var.is_finite() && var >= 0.0 {
                 let se_j = var.sqrt();
-                let half = 1.96 * se_j;
+                let half = t_crit * se_j;
                 ci_map.insert(
                     names[j].to_string(),
                     (best_params[j] - half, best_params[j] + half),
                 );
-                let denom = best_params[j].abs().max(1e-15);
+                let denom = param_scale(best_params[j], bounds_low.get(j).copied());
                 rel_err_map.insert(format!("se_pct_{}", names[j]), (se_j / denom) * 100.0);
             }
         }

@@ -80,7 +80,7 @@ pub struct MatlabDrtRequest {
 }
 
 fn default_method() -> String { "simple".to_string() }
-fn default_drt_type() -> u32 { 2 }
+fn default_drt_type() -> u32 { 1 }
 fn default_lambda() -> f64 { 1e-3 }
 fn default_coeff() -> f64 { 0.5 }
 fn default_inductance() -> u32 { 1 }

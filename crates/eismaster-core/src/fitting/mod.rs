@@ -18,6 +18,8 @@ mod optimizer;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod audit_tests;
 
 pub use batch::{
     fit_batch, fit_batch_paths, fit_batch_spectra, fit_batch_spectra_with_specs, BatchItemResult,
@@ -95,10 +97,7 @@ pub fn preprocess_mask(spectrum: &SpectrumData) -> (Vec<bool>, Vec<String>) {
 
     let mut removed_finite = 0;
     for i in 0..n {
-        if !spectrum.freq_hz[i].is_finite()
-            || !spectrum.z_real_ohm[i].is_finite()
-            || !spectrum.z_imag_ohm[i].is_finite()
-        {
+        if !spectrum.freq_hz[i].is_finite() || spectrum.freq_hz[i] <= 0.0 || !spectrum.z_real_ohm[i].is_finite() || !spectrum.z_imag_ohm[i].is_finite() {
             mask[i] = false;
             removed_finite += 1;
         }
@@ -107,8 +106,12 @@ pub fn preprocess_mask(spectrum: &SpectrumData) -> (Vec<bool>, Vec<String>) {
         actions.push(format!("移除了 {removed_finite} 个非有限数据点。"));
     }
 
+    let mut order: Vec<usize> = (0..n).collect();
+    if n >= 2 && spectrum.freq_hz[0] < spectrum.freq_hz[n - 1] {
+        order.sort_by(|&a, &b| spectrum.freq_hz[b].total_cmp(&spectrum.freq_hz[a]));
+    }
     let mut removed_inductive = 0;
-    for i in 0..n {
+    for &i in &order {
         if mask[i] && spectrum.z_imag_ohm[i] > 0.0 {
             mask[i] = false;
             removed_inductive += 1;
@@ -190,10 +193,7 @@ fn build_effective_mask(
         let mut act = Vec::new();
         let mut removed = 0;
         for i in 0..n_pts {
-            if !spectrum.freq_hz[i].is_finite()
-                || !spectrum.z_real_ohm[i].is_finite()
-                || !spectrum.z_imag_ohm[i].is_finite()
-            {
+            if !spectrum.freq_hz[i].is_finite() || spectrum.freq_hz[i] <= 0.0 || !spectrum.z_real_ohm[i].is_finite() || !spectrum.z_imag_ohm[i].is_finite() {
                 m[i] = false;
                 removed += 1;
             }
@@ -536,13 +536,7 @@ fn fit_spectrum_inner(
     let chi2r = stats.get("chi2_reduced").copied().unwrap_or(f64::INFINITY);
     let (confidence_intervals, correlation_matrix_max, rel_err_stats) =
         compute_parameter_uncertainty(
-            &freq_masked,
-            &z_exp,
-            &inv_weights,
-            &best_params,
-            &eval_target,
-            names,
-            chi2r,
+            &freq_masked, &z_exp, &inv_weights, &best_params, &bounds_lo, &bounds_hi, &eval_target, names, chi2r,
         );
     for (k, v) in rel_err_stats {
         stats.insert(k, v);

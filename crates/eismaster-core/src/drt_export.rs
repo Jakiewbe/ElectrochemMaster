@@ -19,12 +19,12 @@ fn format_logtau_bound(value: f64) -> String {
 }
 
 /// Build region descriptors from breaks.
-fn logtau_regions(breaks: &[f64]) -> Vec<(String, f64, f64)> {
-    if breaks.is_empty() {
+pub(crate) fn logtau_regions(breaks: &[f64]) -> Vec<(String, f64, f64)> {
+    let mut sorted: Vec<f64> = breaks.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
         return vec![("logtau_all".to_string(), f64::NEG_INFINITY, f64::INFINITY)];
     }
-    let mut sorted: Vec<f64> = breaks.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    sorted.sort_by(|a, b| a.total_cmp(b));
     sorted.dedup();
 
     let mut regions = Vec::new();
@@ -64,7 +64,7 @@ fn interpolate_to_logtau(logtau: &[f64], values: &[f64], target: &[f64]) -> Vec<
     if finite_pairs.len() < 2 {
         return vec![f64::NAN; target.len()];
     }
-    finite_pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    finite_pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     target
         .iter()
@@ -93,6 +93,67 @@ fn interpolate_to_logtau(logtau: &[f64], values: &[f64], target: &[f64]) -> Vec<
         .collect()
 }
 
+fn logtau_bin_edges(logtau: &[f64]) -> Vec<f64> {
+    let n = logtau.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut edges = vec![0.0; n + 1];
+    for i in 1..n {
+        edges[i] = 0.5 * (logtau[i - 1] + logtau[i]);
+    }
+    edges[0] = logtau[0] - 0.5 * (logtau[1] - logtau[0]);
+    edges[n] = logtau[n - 1] + 0.5 * (logtau[n - 1] - logtau[n - 2]);
+    edges
+}
+
+fn recompute_area_on_grid(logtau: &[f64], gamma: &[f64]) -> Vec<f64> {
+    let n = logtau.len().min(gamma.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![gamma[0]];
+    }
+    let edges = logtau_bin_edges(&logtau[..n]);
+    (0..n)
+        .map(|i| gamma[i] * (edges[i + 1] - edges[i]) * std::f64::consts::LN_10)
+        .collect()
+}
+
+/// Integrate `gamma(ln tau) d(ln tau)` on a curve's native `(logtau, gamma_tau)` grid
+/// over `[lo, hi]` using exact bin-edge clipping so total/regional resistances never
+/// scale with an external interpolation grid's point density.
+pub(crate) fn integrate_native_region_area(curve: &DrtCurve, lo: f64, hi: f64) -> f64 {
+    let n = curve.logtau.len().min(curve.gamma_tau.len());
+    if n == 0 {
+        return 0.0;
+    }
+    if n == 1 {
+        let lt = curve.logtau[0];
+        let a = curve.area_dln_tau.first().copied().unwrap_or(curve.gamma_tau[0]);
+        return if lt.is_finite() && a.is_finite() && lt >= lo && lt < hi {
+            a
+        } else {
+            0.0
+        };
+    }
+    let edges = logtau_bin_edges(&curve.logtau[..n]);
+    let mut sum = 0.0;
+    for i in 0..n {
+        let g = curve.gamma_tau[i];
+        if !g.is_finite() {
+            continue;
+        }
+        let clip_lo = edges[i].max(lo);
+        let clip_hi = edges[i + 1].min(hi);
+        if clip_hi > clip_lo {
+            sum += g * (clip_hi - clip_lo) * std::f64::consts::LN_10;
+        }
+    }
+    sum
+}
+
 /// Write `drt_matrix.xlsx` with three sheets.
 pub fn write_drt_workbook(
     output_path: &Path,
@@ -106,17 +167,18 @@ pub fn write_drt_workbook(
 
     // Align all curves to a common logtau grid (use the first curve's grid as reference)
     let common_logtau = &curves[0].logtau;
+    let common_tau_s: Vec<f64> = common_logtau.iter().map(|&lt| 10f64.powf(lt)).collect();
     let mut aligned: Vec<DrtCurve> = Vec::with_capacity(curves.len());
     for curve in curves {
         if &curve.logtau == common_logtau {
             aligned.push(curve.clone());
         } else {
             let gamma = interpolate_to_logtau(&curve.logtau, &curve.gamma_tau, common_logtau);
-            let area = interpolate_to_logtau(&curve.logtau, &curve.area_dln_tau, common_logtau);
+            let area = recompute_area_on_grid(common_logtau, &gamma);
             aligned.push(DrtCurve {
                 label: curve.label.clone(),
                 logtau: common_logtau.clone(),
-                tau_s: curve.tau_s.clone(),
+                tau_s: common_tau_s.clone(),
                 gamma_tau: gamma,
                 area_dln_tau: area,
             });
@@ -220,26 +282,20 @@ pub fn write_drt_workbook(
         quant_sheet.write_string(0, (j + 3) as u16, name)?;
     }
 
-    // Data rows
-    for (row_idx, curve) in aligned.iter().enumerate() {
+    // Data rows (evaluated on each curve's native `(logtau, gamma_tau)` grid)
+    for (row_idx, orig_curve) in curves.iter().enumerate() {
         let r = (row_idx + 1) as u32;
-        quant_sheet.write_string(r, 0, &curve.label)?;
+        quant_sheet.write_string(r, 0, &orig_curve.label)?;
 
-        if let Some(tm) = time_minutes_from_label(&curve.label) {
+        if let Some(tm) = time_minutes_from_label(&orig_curve.label) {
             quant_sheet.write_number(r, 1, tm)?;
         }
 
-        let total_area: f64 = curve.area_dln_tau.iter().filter(|v| v.is_finite()).sum();
+        let total_area = integrate_native_region_area(orig_curve, f64::NEG_INFINITY, f64::INFINITY);
         quant_sheet.write_number(r, 2, total_area)?;
 
         for (j, (_, lo, hi)) in regions.iter().enumerate() {
-            let region_area: f64 = curve
-                .logtau
-                .iter()
-                .zip(curve.area_dln_tau.iter())
-                .filter(|(lt, _)| lt.is_finite() && **lt >= *lo && **lt < *hi)
-                .map(|(_, a)| a)
-                .sum();
+            let region_area = integrate_native_region_area(orig_curve, *lo, *hi);
             quant_sheet.write_number(r, (j + 3) as u16, region_area)?;
         }
     }

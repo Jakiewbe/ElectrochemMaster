@@ -56,18 +56,25 @@ pub fn write_batch_workbook(path: &Path, summary: &BatchSummary) -> Result<(), X
     write_eis_workbook_internal(path, summary, None, &[])
 }
 
+fn param_with_rct_fallback(fit: &FitOutcome, key: &str) -> Option<f64> {
+    fit.parameters
+        .get(key)
+        .or_else(|| (key == "Rct").then(|| fit.parameters.get("R_ct")).flatten())
+        .copied()
+}
+
 fn interp_drt_gamma(log_tau: &[f64], gamma: &[f64], target_lt: f64) -> f64 {
-    if log_tau.is_empty() || gamma.is_empty() {
-        return 0.0;
+    let n = log_tau.len().min(gamma.len());
+    if n == 0 || target_lt < log_tau[0] - 1e-9 || target_lt > log_tau[n - 1] + 1e-9 {
+        return f64::NAN;
     }
-    if target_lt <= log_tau[0] {
+    if n == 1 || target_lt <= log_tau[0] {
         return gamma[0];
     }
-    let last = log_tau.len() - 1;
-    if target_lt >= log_tau[last] {
-        return gamma[last];
+    if target_lt >= log_tau[n - 1] {
+        return gamma[n - 1];
     }
-    let pos = log_tau.partition_point(|&v| v < target_lt);
+    let pos = log_tau[..n].partition_point(|&v| v < target_lt);
     if pos == 0 {
         return gamma[0];
     }
@@ -124,14 +131,9 @@ fn write_eis_workbook_internal(
         ws_rct.write_string(row, 0, &item.label)?;
         ws_rct.write_string(row, 1, &item.file)?;
         if let Some(ref fit) = item.fit {
-            for (c_offset, key) in ["Rs", "Rct", "Rsei", "Wo_R", "Wo_T", "Wo_P"]
-                .iter()
-                .enumerate()
-            {
-                if let Some(&val) = fit.parameters.get(*key) {
-                    if val.is_finite() {
-                        ws_rct.write_number(row, (2 + c_offset) as u16, val)?;
-                    }
+            for (c_offset, key) in ["Rs", "Rct", "Rsei", "Wo_R", "Wo_T", "Wo_P"].iter().enumerate() {
+                if let Some(val) = param_with_rct_fallback(fit, key).filter(|v| v.is_finite()) {
+                    ws_rct.write_number(row, (2 + c_offset) as u16, val)?;
                 }
             }
         }
@@ -477,7 +479,9 @@ fn write_eis_workbook_internal(
                 } else {
                     interp_drt_gamma(&res.log10_tau, &res.gamma_ohm, lt)
                 };
-                ws_curves.write_number(row, (2 + c_idx) as u16, g)?;
+                if g.is_finite() {
+                    ws_curves.write_number(row, (2 + c_idx) as u16, g)?;
+                }
             }
         }
     }
@@ -550,9 +554,7 @@ pub fn export_eis_bundle_with_drt(
     for item in &summary.items {
         let mut cols = vec![csv_safe(&item.label), csv_safe(&item.file)];
         for k in ["Rs", "Rct", "Rsei", "Wo_R", "Wo_T", "Wo_P"] {
-            cols.push(fmt_num(
-                item.fit.as_ref().and_then(|f| f.parameters.get(k).copied()),
-            ));
+            cols.push(fmt_num(item.fit.as_ref().and_then(|f| param_with_rct_fallback(f, k))));
         }
 
         rct_buf.push_str(&cols.join(sep));

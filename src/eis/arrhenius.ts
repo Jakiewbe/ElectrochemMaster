@@ -104,7 +104,9 @@ export function fitArrheniusActivationEnergy(
       const temperatureK = s.temperatureC + 273.15;
       const inv1000TK = 1000 / temperatureK;
       const lnConductance =
-        form === 'modified' ? Math.log(temperatureK / s.resistanceOhm) : Math.log(1 / s.resistanceOhm);
+        form === 'modified'
+          ? Math.log(temperatureK) - Math.log(s.resistanceOhm)
+          : -Math.log(s.resistanceOhm);
       return { ...s, temperatureK, inv1000TK, lnConductance };
     })
     .sort((a, b) => a.inv1000TK - b.inv1000TK);
@@ -235,13 +237,26 @@ export function partitionConductivityArrheniusSamples(
       continue;
     }
     const cond = computeIonicConductivity({ rbOhm: s.rbOhm, rbSource: s.rbSource, isFitDirty: false, geometry: s.geometry });
-    if (cond.sigmaSPerCm === null || cond.sigmaSPerM === null || cond.sigmaMsPerCm === null || cond.cellConstantCmInv === null) {
+    if (
+      cond.sigmaSPerCm === null ||
+      !Number.isFinite(cond.sigmaSPerCm) ||
+      cond.sigmaSPerCm <= 0 ||
+      cond.sigmaSPerM === null ||
+      !Number.isFinite(cond.sigmaSPerM) ||
+      cond.sigmaMsPerCm === null ||
+      !Number.isFinite(cond.sigmaMsPerCm) ||
+      cond.cellConstantCmInv === null ||
+      !Number.isFinite(cond.cellConstantCmInv)
+    ) {
       exclude(s, 'invalid_geometry', cond.qcMessage ?? '样片几何或电导池常数无效。');
       continue;
     }
     const temperatureK = s.temperatureC + 273.15;
     const inv1000TK = 1000 / temperatureK;
-    const ordinateY = form === 'ln_sigma_t' ? Math.log(cond.sigmaSPerCm * temperatureK) : Math.log(cond.sigmaSPerCm);
+    const ordinateY =
+      form === 'ln_sigma_t'
+        ? Math.log(cond.sigmaSPerCm) + Math.log(temperatureK)
+        : Math.log(cond.sigmaSPerCm);
     validCandidates.push({
       key: s.key, label: s.label, temperatureC: s.temperatureC, temperatureK, inv1000TK,
       rbOhm: s.rbOhm, rbSource: s.rbSource, cellConstantCmInv: cond.cellConstantCmInv,
