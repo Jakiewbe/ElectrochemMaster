@@ -2,8 +2,12 @@ import type { MainModule } from '../app/workbenchTypes';
 import { decodeHeaderPreview } from '../platform/fileClassification';
 import type { CvParsedCurve } from '../science/cv';
 import type { CyclingDataset } from '../science/cycling';
+import type { PittDataset } from '../science/pitt';
+import type { CaTransientDataset } from '../science/transference';
 import {
+  createDefaultCaStateSettings,
   createDefaultCyclingDatasetSettings,
+  createDefaultPittStateSettings,
   createEmptyKineticsState,
   hasAnyKineticsData,
   normalizeKineticsPersistedState,
@@ -33,10 +37,25 @@ function stripCommentNoteLines(head: string): string {
     .join('\n');
 }
 
-function hasCyclerOrPulseStepSignature(fileName: string, headerBytes: Uint8Array): boolean {
+function hasGalvanostaticOrCapacitySignature(fileName: string, headerBytes: Uint8Array): boolean {
   const lower = fileName.toLowerCase();
   if (/\.(ndax|cex|xlsx)$/i.test(lower)) return true;
   if (!/\.(mpt|txt|csv|tsv)$/i.test(lower)) return false;
+  const rawHead = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
+  const cleanHead = stripCommentNoteLines(rawHead);
+  return (
+    cleanHead.includes('charge_cap') ||
+    cleanHead.includes('discharge_cap') ||
+    cleanHead.includes('充电容量') ||
+    cleanHead.includes('放电容量') ||
+    cleanHead.includes('modulo bat') ||
+    cleanHead.includes('galvanostatic cycling with potential limitation')
+  );
+}
+
+function hasCyclerOrPulseStepSignature(fileName: string, headerBytes: Uint8Array): boolean {
+  if (hasGalvanostaticOrCapacitySignature(fileName, headerBytes)) return true;
+  if (!/\.(mpt|txt|csv|tsv)$/i.test(fileName.toLowerCase())) return false;
   const rawHead = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
   const cleanHead = stripCommentNoteLines(rawHead);
   return (
@@ -51,26 +70,42 @@ function hasCyclerOrPulseStepSignature(fileName: string, headerBytes: Uint8Array
     cleanHead.includes('step_time') ||
     cleanHead.includes('step time') ||
     cleanHead.includes('prog. time') ||
-    cleanHead.includes('charge_cap') ||
-    cleanHead.includes('discharge_cap') ||
-    cleanHead.includes('工步') ||
-    cleanHead.includes('充电容量') ||
-    cleanHead.includes('放电容量') ||
-    cleanHead.includes('modulo bat') ||
-    cleanHead.includes('galvanostatic cycling with potential limitation')
+    cleanHead.includes('工步')
   );
 }
 
 export function hasExplicitCvHeaderSignature(fileName: string, headerBytes: Uint8Array): boolean {
-  const lower = fileName.toLowerCase();
-  if (!/\.(mpt|txt|csv|tsv)$/i.test(lower)) return false;
+  if (!/\.(mpt|txt|csv|tsv)$/i.test(fileName.toLowerCase())) return false;
+  if (hasCyclerOrPulseStepSignature(fileName, headerBytes)) return false;
   const rawHead = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
   const cleanHead = stripCommentNoteLines(rawHead);
-  if (hasCyclerOrPulseStepSignature(fileName, headerBytes)) return false;
   return (
     cleanHead.includes('cyclic voltammetry') ||
     cleanHead.includes('linear sweep voltammetry') ||
     cleanHead.includes('scan rate (v/s)')
+  );
+}
+
+export function hasExplicitPittHeaderSignature(fileName: string, headerBytes: Uint8Array): boolean {
+  if (!/\.(mpt|txt|csv|tsv)$/i.test(fileName.toLowerCase())) return false;
+  if (hasGalvanostaticOrCapacitySignature(fileName, headerBytes)) return false;
+  const rawHead = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
+  const cleanHead = stripCommentNoteLines(rawHead);
+  return (
+    cleanHead.includes('potentiostatic intermittent titration') ||
+    cleanHead.includes('multi-potential steps')
+  );
+}
+
+export function hasExplicitCaHeaderSignature(fileName: string, headerBytes: Uint8Array): boolean {
+  if (!/\.(mpt|txt|csv|tsv)$/i.test(fileName.toLowerCase())) return false;
+  if (hasCyclerOrPulseStepSignature(fileName, headerBytes)) return false;
+  if (hasExplicitPittHeaderSignature(fileName, headerBytes)) return false;
+  const rawHead = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
+  const cleanHead = stripCommentNoteLines(rawHead);
+  return (
+    cleanHead.includes('chronoamperometry') ||
+    cleanHead.includes('amperometric i-t curve')
   );
 }
 
@@ -121,14 +156,8 @@ export function createKineticsImportGate(): KineticsImportGate {
   };
 }
 
-function cyclingIdentityKey(ds: CyclingDataset): string {
-  const withPath = (ds as CyclingDataset & { sourcePath?: string }).sourcePath;
-  return normalizeKineticsFileKey(withPath && withPath.trim() ? withPath : ds.fileName);
-}
-
-function cvIdentityKey(curve: CvParsedCurve): string {
-  const withPath = (curve as CvParsedCurve & { sourcePath?: string }).sourcePath;
-  return normalizeKineticsFileKey(withPath && withPath.trim() ? withPath : curve.fileName);
+function datasetIdentityKey(ds: { fileName: string; sourcePath?: string }): string {
+  return normalizeKineticsFileKey(ds.sourcePath && ds.sourcePath.trim() ? ds.sourcePath : ds.fileName);
 }
 
 export function shouldInterceptDropForKinetics(
@@ -136,14 +165,31 @@ export function shouldInterceptDropForKinetics(
   headerBytes: Uint8Array,
   activeModule: MainModule,
 ): KineticsSubTab | null {
-  if (hasExplicitCvHeaderSignature(fileName, headerBytes)) {
-    return 'cv';
-  }
+  if (hasExplicitCvHeaderSignature(fileName, headerBytes)) return 'cv';
+  if (hasExplicitPittHeaderSignature(fileName, headerBytes)) return 'pitt';
+  if (hasExplicitCaHeaderSignature(fileName, headerBytes)) return 'transference';
   if (activeModule !== 'kinetics') return null;
   if (/\.(ndax|cex|mpt|csv|tsv|txt|xlsx)$/i.test(fileName)) {
     return 'cycling';
   }
   return null;
+}
+
+function resolveEffectiveKineticsSubTab(
+  item: { name: string; bytes: Uint8Array; targetTab: KineticsSubTab },
+  preferredSubTab: KineticsSubTab,
+): KineticsSubTab {
+  if (hasGalvanostaticOrCapacitySignature(item.name, item.bytes)) return 'cycling';
+  if (item.targetTab === 'cv' || item.targetTab === 'pitt' || item.targetTab === 'transference') {
+    return item.targetTab;
+  }
+  const isTextData = /\.(mpt|txt|csv|tsv)$/i.test(item.name);
+  if (!isTextData) return 'cycling';
+  if (preferredSubTab === 'pitt') return 'pitt';
+  if (hasCyclerOrPulseStepSignature(item.name, item.bytes)) return 'cycling';
+  if (preferredSubTab === 'cv') return 'cv';
+  if (preferredSubTab === 'transference') return 'transference';
+  return 'cycling';
 }
 
 export async function parseRoutedKineticsItems(
@@ -153,26 +199,38 @@ export async function parseRoutedKineticsItems(
 ): Promise<{
   cyclingDatasets: CyclingDataset[];
   cvCurves: CvParsedCurve[];
+  caDatasets: CaTransientDataset[];
+  pittDatasets: PittDataset[];
   errors: string[];
 }> {
   const cyclingDatasets: CyclingDataset[] = [];
   const cvCurves: CvParsedCurve[] = [];
+  const caDatasets: CaTransientDataset[] = [];
+  const pittDatasets: PittDataset[] = [];
   const errors: string[] = [];
 
   for (const item of items) {
     if (signal?.aborted) break;
-    const isCyclerStep = hasCyclerOrPulseStepSignature(item.name, item.bytes);
-    const effectiveTab: KineticsSubTab =
-      !isCyclerStep &&
-      (item.targetTab === 'cv' ||
-        (preferredSubTab === 'cv' && /\.(mpt|txt|csv|tsv)$/i.test(item.name)))
-        ? 'cv'
-        : 'cycling';
+    const effectiveTab = resolveEffectiveKineticsSubTab(item, preferredSubTab);
     try {
       if (effectiveTab === 'cv') {
         const { parseCvFileBytes } = await import('../adapters/cv/parseCvDataset');
         if (signal?.aborted) break;
         cvCurves.push(...parseCvFileBytes(item.name, item.bytes));
+      } else if (effectiveTab === 'transference') {
+        const { parseCaTransientBytes } = await import('../adapters/potentiostatic/parseCaTransient');
+        if (signal?.aborted) break;
+        caDatasets.push(
+          parseCaTransientBytes(item.bytes, {
+            fileName: item.name.replace(/^.*[\\/]/, ''),
+            sourcePath: item.name,
+            signal,
+          }),
+        );
+      } else if (effectiveTab === 'pitt') {
+        const { parsePittDataset } = await import('../adapters/potentiostatic/parsePittDataset');
+        if (signal?.aborted) break;
+        pittDatasets.push(parsePittDataset(item.name, item.bytes));
       } else {
         const { parseAndAnalyzeCyclingBytes } = await import('../app/cyclingWorker');
         if (signal?.aborted) break;
@@ -191,7 +249,7 @@ export async function parseRoutedKineticsItems(
     }
   }
 
-  return { cyclingDatasets, cvCurves, errors };
+  return { cyclingDatasets, cvCurves, caDatasets, pittDatasets, errors };
 }
 
 function isLegacySingleNameMatch(
@@ -207,14 +265,27 @@ function isLegacySingleNameMatch(
   return fileBasenameKey(oldName) === fileBasenameKey(newName);
 }
 
-export function mergeImportedKineticsState(
-  prev: KineticsPersistedStateV1,
-  imported: { cyclingDatasets: CyclingDataset[]; cvCurves: CvParsedCurve[] },
-): KineticsPersistedStateV1 {
-  const replacedCyclingKeys = new Set(imported.cyclingDatasets.map(cyclingIdentityKey));
-  const nextCycling = prev.cyclingDatasets.filter((ds) => {
-    if (replacedCyclingKeys.has(cyclingIdentityKey(ds))) return false;
-    return !imported.cyclingDatasets.some((inc) =>
+function mergeKeyedDatasets<
+  T extends { datasetId: string; fileName: string; sourcePath?: string; contentSignature: string },
+  S extends { datasetId: string; contentSignature: string },
+>(
+  prevList: readonly T[],
+  prevSettings: Readonly<Record<string, S>>,
+  incoming: readonly T[],
+  prevSelectedId: string | null,
+  makeDefault: (ds: T) => S,
+): { datasets: T[]; settings: Record<string, S>; selectedId: string | null } {
+  if (incoming.length === 0) {
+    return {
+      datasets: [...prevList],
+      settings: { ...prevSettings },
+      selectedId: prevSelectedId ?? prevList[0]?.datasetId ?? null,
+    };
+  }
+  const replacedKeys = new Set(incoming.map(datasetIdentityKey));
+  const nextList = prevList.filter((ds) => {
+    if (replacedKeys.has(datasetIdentityKey(ds))) return false;
+    return !incoming.some((inc) =>
       isLegacySingleNameMatch(
         ds.sourcePath,
         ds.fileName,
@@ -226,21 +297,19 @@ export function mergeImportedKineticsState(
     );
   });
 
-  const nextCyclingSettings = { ...prev.cyclingSettingsById };
-  let nextSelectedCycling = prev.selectedCyclingId;
+  const nextSettings: Record<string, S> = { ...prevSettings };
+  let nextSelected = prevSelectedId;
 
-  for (const ds of imported.cyclingDatasets) {
-    const existingIdx = nextCycling.findIndex((x) => x.datasetId === ds.datasetId);
-    if (existingIdx >= 0) {
-      nextCycling[existingIdx] = ds;
-    } else {
-      nextCycling.push(ds);
-    }
-    const directPrior = prev.cyclingSettingsById[ds.datasetId];
+  for (const ds of incoming) {
+    const existingIdx = nextList.findIndex((x) => x.datasetId === ds.datasetId);
+    if (existingIdx >= 0) nextList[existingIdx] = ds;
+    else nextList.push(ds);
+
+    const directPrior = prevSettings[ds.datasetId];
     let migratedPrior =
       directPrior && directPrior.contentSignature === ds.contentSignature ? directPrior : undefined;
     if (!migratedPrior) {
-      const legacyOldDs = prev.cyclingDatasets.find(
+      const legacyOld = prevList.find(
         (oldDs) =>
           oldDs.datasetId !== ds.datasetId &&
           isLegacySingleNameMatch(
@@ -252,26 +321,85 @@ export function mergeImportedKineticsState(
             ds.contentSignature,
           ),
       );
-      if (legacyOldDs) {
-        const cand = prev.cyclingSettingsById[legacyOldDs.datasetId];
+      if (legacyOld) {
+        const cand = prevSettings[legacyOld.datasetId];
         if (cand && cand.contentSignature === ds.contentSignature) {
           migratedPrior = cand;
         }
       }
     }
-    nextCyclingSettings[ds.datasetId] = migratedPrior
+    nextSettings[ds.datasetId] = migratedPrior
       ? { ...migratedPrior, datasetId: ds.datasetId }
-      : createDefaultCyclingDatasetSettings(ds);
-    nextSelectedCycling = ds.datasetId;
-  }
-  const activeCyclingIds = new Set(nextCycling.map((d) => d.datasetId));
-  for (const id of Object.keys(nextCyclingSettings)) {
-    if (!activeCyclingIds.has(id)) delete nextCyclingSettings[id];
+      : makeDefault(ds);
+    nextSelected = ds.datasetId;
   }
 
-  const replacedCvKeys = new Set(imported.cvCurves.map(cvIdentityKey));
+  const activeIds = new Set(nextList.map((d) => d.datasetId));
+  for (const id of Object.keys(nextSettings)) {
+    if (!activeIds.has(id)) delete nextSettings[id];
+  }
+
+  return {
+    datasets: nextList,
+    settings: nextSettings,
+    selectedId: nextSelected && activeIds.has(nextSelected) ? nextSelected : nextList[0]?.datasetId ?? null,
+  };
+}
+
+export interface ImportedKineticsBatch {
+  cyclingDatasets: CyclingDataset[];
+  cvCurves: CvParsedCurve[];
+  caDatasets?: CaTransientDataset[];
+  pittDatasets?: PittDataset[];
+}
+
+export function hasImportedKineticsItems(imported: ImportedKineticsBatch): boolean {
+  return (
+    imported.cyclingDatasets.length > 0 ||
+    imported.cvCurves.length > 0 ||
+    (imported.caDatasets?.length ?? 0) > 0 ||
+    (imported.pittDatasets?.length ?? 0) > 0
+  );
+}
+
+export function formatKineticsImportSummary(imported: ImportedKineticsBatch): string[] {
+  const parts: string[] = [];
+  if (imported.cyclingDatasets.length > 0) parts.push(`循环/倍率数据 ${imported.cyclingDatasets.length} 组`);
+  if (imported.cvCurves.length > 0) parts.push(`CV 伏安曲线 ${imported.cvCurves.length} 条`);
+  if ((imported.caDatasets?.length ?? 0) > 0) parts.push(`恒压极化迁移数 ${imported.caDatasets!.length} 组`);
+  if ((imported.pittDatasets?.length ?? 0) > 0) parts.push(`PITT 阶跃滴定 ${imported.pittDatasets!.length} 组`);
+  return parts;
+}
+
+export function mergeImportedKineticsState(
+  prev: KineticsPersistedStateV1,
+  imported: ImportedKineticsBatch,
+): KineticsPersistedStateV1 {
+  const cycMerged = mergeKeyedDatasets(
+    prev.cyclingDatasets,
+    prev.cyclingSettingsById,
+    imported.cyclingDatasets,
+    prev.selectedCyclingId,
+    createDefaultCyclingDatasetSettings,
+  );
+  const caMerged = mergeKeyedDatasets(
+    prev.caDatasets,
+    prev.caSettingsById,
+    imported.caDatasets ?? [],
+    prev.selectedCaId,
+    createDefaultCaStateSettings,
+  );
+  const pittMerged = mergeKeyedDatasets(
+    prev.pittDatasets,
+    prev.pittSettingsById,
+    imported.pittDatasets ?? [],
+    prev.selectedPittId,
+    createDefaultPittStateSettings,
+  );
+
+  const replacedCvKeys = new Set(imported.cvCurves.map(datasetIdentityKey));
   const nextCv = prev.cvCurves.filter((c) => {
-    if (replacedCvKeys.has(cvIdentityKey(c))) return false;
+    if (replacedCvKeys.has(datasetIdentityKey(c))) return false;
     return !imported.cvCurves.some((inc) =>
       isLegacySingleNameMatch(
         c.sourcePath,
@@ -317,20 +445,32 @@ export function mergeImportedKineticsState(
   }
   const nextCvOverrides = pruneCvScanRateOverrides(migratedRawOverrides, nextCv);
 
+  const nonEmptyTabs: KineticsSubTab[] = [];
+  if (imported.cyclingDatasets.length > 0) nonEmptyTabs.push('cycling');
+  if (imported.cvCurves.length > 0) nonEmptyTabs.push('cv');
+  if ((imported.caDatasets?.length ?? 0) > 0) nonEmptyTabs.push('transference');
+  if ((imported.pittDatasets?.length ?? 0) > 0) nonEmptyTabs.push('pitt');
+
   const activeSubTab: KineticsSubTab =
-    imported.cvCurves.length > 0 && imported.cyclingDatasets.length === 0
-      ? 'cv'
-      : imported.cyclingDatasets.length > 0 && imported.cvCurves.length === 0
-        ? 'cycling'
-        : prev.activeSubTab;
+    nonEmptyTabs.length === 1
+      ? nonEmptyTabs[0]
+      : nonEmptyTabs.includes(prev.activeSubTab) || nonEmptyTabs.length === 0
+        ? prev.activeSubTab
+        : nonEmptyTabs[0];
 
   return {
     ...prev,
     activeSubTab,
-    cyclingDatasets: nextCycling,
-    cyclingSettingsById: nextCyclingSettings,
-    selectedCyclingId: nextSelectedCycling ?? nextCycling[0]?.datasetId ?? null,
+    cyclingDatasets: cycMerged.datasets,
+    cyclingSettingsById: cycMerged.settings,
+    selectedCyclingId: cycMerged.selectedId,
     cvCurves: nextCv,
     cvScanRateOverrides: nextCvOverrides,
+    caDatasets: caMerged.datasets,
+    caSettingsById: caMerged.settings,
+    selectedCaId: caMerged.selectedId,
+    pittDatasets: pittMerged.datasets,
+    pittSettingsById: pittMerged.settings,
+    selectedPittId: pittMerged.selectedId,
   };
 }

@@ -1,13 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, FlaskConical } from 'lucide-react';
+import { Download, FileSpreadsheet, FlaskConical } from 'lucide-react';
 import type { NotifyOptions } from '../app/workbenchTypes';
 import { SlidingIndicator, useSlidingIndicator } from '../components/ui/motionPrimitives';
+import type { EisSpectrumSettings, FitOutcome, SpectrumData } from '../eis/types';
 import { saveBlobWithNativeDialog } from '../platform/nativeFiles';
+import {
+  ORIGIN_STYLE_PRESET_OPTIONS,
+  exportKineticsOriginOpju,
+  parseOriginStylePreset,
+  type OriginStylePreset,
+} from '../platform/originBridge';
+import { STORAGE_KEYS, readStorageString, writeStorageString } from '../platform/storage';
+import { isTauriRuntime } from '../platform/tauriRuntime';
 import type { XlsxSheet } from '../platform/xlsx';
 import { analyzeCyclingDataset, type CyclingDataset } from '../science/cycling';
 import type { CvParsedCurve, CvScanRateOverrideMap, CvSuiteConfig } from '../science/cv';
+import { analyzePittDataset, type PittDataset } from '../science/pitt';
+import type { CaTransientDataset } from '../science/transference';
 import { CyclingTab, buildCyclingWorkbookSheets } from './kinetics/CyclingTab';
 import { CvTab, buildCvWorkbookSheets, evaluateCvSuite } from './kinetics/CvTab';
+import { PittTab, buildPittWorkbookSheets } from './kinetics/PittTab';
+import {
+  TransferenceTab,
+  buildTransferenceWorkbookSheets,
+  evaluateTransferenceDataset,
+} from './kinetics/TransferenceTab';
+import { buildCombinedKineticsOriginPayload } from './kinetics/kineticsOriginBuilder';
 import {
   createEmptyKineticsState,
   hasAnyKineticsData,
@@ -15,6 +33,8 @@ import {
   type CyclingDatasetSettings,
   type KineticsPersistedStateV1,
   type KineticsSubTab,
+  type PittStateSettings,
+  type TransferenceStateSettings,
 } from './kinetics/kineticsState';
 
 export { createEmptyKineticsState, hasAnyKineticsData, normalizeKineticsPersistedState };
@@ -23,6 +43,10 @@ export type { KineticsPersistedStateV1, KineticsSubTab };
 export interface KineticsWorkbenchProps {
   state: KineticsPersistedStateV1;
   setState: React.Dispatch<React.SetStateAction<KineticsPersistedStateV1>>;
+  eisSpectra?: readonly SpectrumData[];
+  eisFitsByKey?: Record<string, FitOutcome>;
+  eisSettingsByKey?: Record<string, EisSpectrumSettings>;
+  eisDirtyByKey?: Record<string, boolean>;
   projectEpoch?: number;
   onNotify: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err', options?: NotifyOptions) => void;
 }
@@ -30,11 +54,17 @@ export interface KineticsWorkbenchProps {
 const SUB_TABS: ReadonlyArray<{ key: KineticsSubTab; label: string }> = [
   { key: 'cycling', label: '循环与倍率 · ICA/DVA' },
   { key: 'cv', label: '多扫速 CV · Dunn 分离' },
+  { key: 'transference', label: '迁移数 t+ · 恒压极化' },
+  { key: 'pitt', label: '平面 PITT · 双区扩散' },
 ];
 
 export function KineticsWorkbench({
   state,
   setState,
+  eisSpectra = [],
+  eisFitsByKey = {},
+  eisSettingsByKey = {},
+  eisDirtyByKey = {},
   projectEpoch = 0,
   onNotify,
 }: KineticsWorkbenchProps) {
@@ -42,6 +72,8 @@ export function KineticsWorkbench({
   const tabIndicator = useSlidingIndicator(tabBarRef, state.activeSubTab, [
     state.cyclingDatasets.length,
     state.cvCurves.length,
+    state.caDatasets.length,
+    state.pittDatasets.length,
   ]);
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
@@ -53,6 +85,10 @@ export function KineticsWorkbench({
     };
   }, []);
   const [exportingBundle, setExportingBundle] = useState(false);
+  const [exportingOrigin, setExportingOrigin] = useState(false);
+  const [originPreset, setOriginPreset] = useState<OriginStylePreset>(() =>
+    parseOriginStylePreset(readStorageString(STORAGE_KEYS.originStylePresetKinetics), 'acs_modern'),
+  );
 
   const setCyclingDatasets = useCallback<React.Dispatch<React.SetStateAction<CyclingDataset[]>>>(
     (updater) =>
@@ -116,6 +152,65 @@ export function KineticsWorkbench({
     [setState],
   );
 
+  const setCaDatasets = useCallback<React.Dispatch<React.SetStateAction<CaTransientDataset[]>>>(
+    (updater) =>
+      setState((prev) => ({
+        ...prev,
+        caDatasets: typeof updater === 'function' ? updater(prev.caDatasets) : updater,
+      })),
+    [setState],
+  );
+
+  const setCaSettingsById = useCallback<
+    React.Dispatch<React.SetStateAction<Record<string, TransferenceStateSettings>>>
+  >(
+    (updater) =>
+      setState((prev) => ({
+        ...prev,
+        caSettingsById: typeof updater === 'function' ? updater(prev.caSettingsById) : updater,
+      })),
+    [setState],
+  );
+
+  const setSelectedCaId = useCallback<React.Dispatch<React.SetStateAction<string | null>>>(
+    (updater) =>
+      setState((prev) => ({
+        ...prev,
+        selectedCaId: typeof updater === 'function' ? updater(prev.selectedCaId) : updater,
+      })),
+    [setState],
+  );
+
+  const setPittDatasets = useCallback<React.Dispatch<React.SetStateAction<PittDataset[]>>>(
+    (updater) =>
+      setState((prev) => ({
+        ...prev,
+        pittDatasets: typeof updater === 'function' ? updater(prev.pittDatasets) : updater,
+      })),
+    [setState],
+  );
+
+  const setPittSettingsById = useCallback<
+    React.Dispatch<React.SetStateAction<Record<string, PittStateSettings>>>
+  >(
+    (updater) =>
+      setState((prev) => ({
+        ...prev,
+        pittSettingsById:
+          typeof updater === 'function' ? updater(prev.pittSettingsById) : updater,
+      })),
+    [setState],
+  );
+
+  const setSelectedPittId = useCallback<React.Dispatch<React.SetStateAction<string | null>>>(
+    (updater) =>
+      setState((prev) => ({
+        ...prev,
+        selectedPittId: typeof updater === 'function' ? updater(prev.selectedPittId) : updater,
+      })),
+    [setState],
+  );
+
   const handleExportCombinedWorkbook = async () => {
     const startedEpoch = projectEpochRef.current;
     const canContinue = () => mountedRef.current && projectEpochRef.current === startedEpoch;
@@ -140,8 +235,43 @@ export function KineticsWorkbench({
       sheets.push(...buildCvWorkbookSheets(cvResult, state.cvConfig));
     }
 
+    const activeCa =
+      state.caDatasets.find((d) => d.datasetId === state.selectedCaId) ??
+      state.caDatasets[0] ??
+      null;
+    if (activeCa) {
+      const savedCa = state.caSettingsById[activeCa.datasetId];
+      const caCfg =
+        savedCa && savedCa.contentSignature === activeCa.contentSignature
+          ? savedCa.config
+          : undefined;
+      const bvResult = evaluateTransferenceDataset({
+        dataset: activeCa,
+        config: caCfg,
+        eisSpectra,
+        eisFitsByKey,
+        eisSettingsByKey,
+        eisDirtyByKey,
+      });
+      sheets.push(...buildTransferenceWorkbookSheets(activeCa, bvResult));
+    }
+
+    const activePitt =
+      state.pittDatasets.find((d) => d.datasetId === state.selectedPittId) ??
+      state.pittDatasets[0] ??
+      null;
+    if (activePitt) {
+      const savedPitt = state.pittSettingsById[activePitt.datasetId];
+      const pittCfg =
+        savedPitt && savedPitt.contentSignature === activePitt.contentSignature
+          ? savedPitt.config
+          : undefined;
+      const pittResult = analyzePittDataset(activePitt, pittCfg);
+      sheets.push(...buildPittWorkbookSheets(activePitt, pittResult));
+    }
+
     if (sheets.length === 0) {
-      onNotify('当前尚无循环充放电或 CV 曲线可导出', 'warn');
+      onNotify('当前尚无循环充放电、CV、迁移数或 PITT 数据可导出', 'warn');
       return;
     }
 
@@ -152,7 +282,7 @@ export function KineticsWorkbench({
       const blob = await createXlsxWorkbook(sheets);
       if (!canContinue()) return;
       const saved = await saveBlobWithNativeDialog(
-        'electrochem_cycling_cv_suite.xlsx',
+        'electrochem_kinetics_suite.xlsx',
         blob,
         'Excel Workbook',
         undefined,
@@ -160,11 +290,45 @@ export function KineticsWorkbench({
         canContinue,
       );
       if (!canContinue()) return;
-      if (saved) onNotify(`已导出循环与伏安综合工作簿: ${saved}`, 'ok');
+      if (saved) onNotify(`已导出电化学动力学综合工作簿: ${saved}`, 'ok');
     } catch (err) {
       if (canContinue()) onNotify(`综合工作簿导出失败: ${String(err)}`, 'err');
     } finally {
       if (mountedRef.current) setExportingBundle(false);
+    }
+  };
+
+  const handleExportCombinedOrigin = async () => {
+    const startedEpoch = projectEpochRef.current;
+    const canContinue = () => mountedRef.current && projectEpochRef.current === startedEpoch;
+    const payload = buildCombinedKineticsOriginPayload({
+      state,
+      stylePreset: originPreset,
+      eisSpectra,
+      eisFitsByKey,
+      eisSettingsByKey,
+      eisDirtyByKey,
+    });
+    if (!payload) {
+      onNotify('当前尚无动力学数据可导出至 OriginPro', 'warn');
+      return;
+    }
+
+    try {
+      setExportingOrigin(true);
+      const saved = await exportKineticsOriginOpju(
+        payload,
+        'ElectrochemMaster_Kinetics_Suite',
+        canContinue,
+      );
+      if (!canContinue() || !saved) return;
+      onNotify(`已导出动力学综合 OriginPro 工程: ${saved}`, 'ok');
+    } catch (err) {
+      if (canContinue()) {
+        onNotify(`Origin 导出失败: ${err instanceof Error ? err.message : String(err)}`, 'err');
+      }
+    } finally {
+      if (mountedRef.current) setExportingOrigin(false);
     }
   };
 
@@ -211,14 +375,15 @@ export function KineticsWorkbench({
               fontVariantNumeric: 'tabular-nums',
             }}
           >
-            循环/倍率 {state.cyclingDatasets.length} 组 · CV {state.cvCurves.length} 条
+            循环 {state.cyclingDatasets.length} · CV {state.cvCurves.length} · 迁移数{' '}
+            {state.caDatasets.length} · PITT {state.pittDatasets.length}
           </span>
 
           <div
             ref={tabBarRef}
             className="ecm-segmented-tabs ecm-segmented-tabs--inline ecm-has-sliding-pill"
             role="tablist"
-            aria-label="循环与伏安子工作台切换"
+            aria-label="电化学动力学子工作台切换"
           >
             <SlidingIndicator metrics={tabIndicator} />
             {SUB_TABS.map((tab) => (
@@ -237,13 +402,56 @@ export function KineticsWorkbench({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <select
+            className="ecm-select ecm-select--compact"
+            aria-label="Origin 出版样式预设"
+            value={originPreset}
+            onChange={(e) => {
+              const next = parseOriginStylePreset(e.target.value, 'acs_modern');
+              setOriginPreset(next);
+              writeStorageString(STORAGE_KEYS.originStylePresetKinetics, next);
+            }}
+          >
+            {ORIGIN_STYLE_PRESET_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="ecm-btn"
+            disabled={!anyData || !isTauriRuntime() || exportingOrigin}
+            onClick={() => void handleExportCombinedOrigin()}
+            title={
+              isTauriRuntime()
+                ? '将当前动力学数据导出为可编辑 OriginPro (.opju) 工程'
+                : '桌面端应用中支持直接调用 OriginPro 导出 (.opju)'
+            }
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                width: 24,
+                height: 24,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <FileSpreadsheet size={18} strokeWidth={1.5} />
+            </span>
+            <span>{exportingOrigin ? '正在生成 .opju…' : '导出 Origin (.opju)'}</span>
+          </button>
+
           <button
             type="button"
             className="ecm-btn"
             disabled={!anyData || exportingBundle}
             onClick={() => void handleExportCombinedWorkbook()}
-            title="将当前选中循环数据集与多扫速 CV 分析合并导出为单一 Excel 工作簿"
+            title="将循环、CV、迁移数与 PITT 分析合并导出为单一 Excel 工作簿"
           >
             <span
               aria-hidden="true"
@@ -274,7 +482,7 @@ export function KineticsWorkbench({
             projectEpoch={projectEpoch}
             onNotify={onNotify}
           />
-        ) : (
+        ) : state.activeSubTab === 'cv' ? (
           <CvTab
             curves={state.cvCurves}
             setCurves={setCvCurves}
@@ -282,6 +490,32 @@ export function KineticsWorkbench({
             setConfig={setCvConfig}
             scanRateOverrides={state.cvScanRateOverrides}
             setScanRateOverrides={setCvScanRateOverrides}
+            projectEpoch={projectEpoch}
+            onNotify={onNotify}
+          />
+        ) : state.activeSubTab === 'transference' ? (
+          <TransferenceTab
+            datasets={state.caDatasets}
+            setDatasets={setCaDatasets}
+            settingsByDatasetId={state.caSettingsById}
+            setSettingsByDatasetId={setCaSettingsById}
+            selectedDatasetId={state.selectedCaId}
+            setSelectedDatasetId={setSelectedCaId}
+            eisSpectra={eisSpectra}
+            eisFitsByKey={eisFitsByKey}
+            eisSettingsByKey={eisSettingsByKey}
+            eisDirtyByKey={eisDirtyByKey}
+            projectEpoch={projectEpoch}
+            onNotify={onNotify}
+          />
+        ) : (
+          <PittTab
+            datasets={state.pittDatasets}
+            setDatasets={setPittDatasets}
+            settingsByDatasetId={state.pittSettingsById}
+            setSettingsByDatasetId={setPittSettingsById}
+            selectedDatasetId={state.selectedPittId}
+            setSelectedDatasetId={setSelectedPittId}
             projectEpoch={projectEpoch}
             onNotify={onNotify}
           />

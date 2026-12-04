@@ -130,7 +130,7 @@ export function NavigationRail({
           onClick={() => onSwitchModule('kinetics')}
           aria-label="循环与伏安动力学"
           aria-current={activeModule === 'kinetics' ? 'page' : undefined}
-          title="循环充放电 ICA/DVA · 多扫速 CV/Dunn (Ctrl+5)"
+          title="循环充放电 · 多扫速 CV · 迁移数 t+ · 平面 PITT (Ctrl+5)"
         >
           <FlaskConical size={17} />
           <span>循环与伏安动力学</span>
@@ -152,8 +152,8 @@ export function NavigationRail({
           <GitCompareArrows size={17} />
           <span>跨表征动力学联合</span>
           {readyModalCount > 0 && (
-            <b className="ecm-rail__badge" title={`已就绪 ${readyModalCount}/3 类实验模态`}>
-              {readyModalCount}/3
+            <b className="ecm-rail__badge" title={`已就绪 ${readyModalCount}/4 类实验模态`}>
+              {readyModalCount}/4
             </b>
           )}
         </button>

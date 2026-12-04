@@ -559,6 +559,11 @@ pub const REQUIRED_ORIGIN_BRIDGE_FILES: &[&str] = &[
     "origin_styles.py",
     "export_eis_origin.py",
     "export_pulse_origin.py",
+    "export_kinetics_origin.py",
+    "kinetics_cycling.py",
+    "kinetics_cv.py",
+    "kinetics_transient.py",
+    "kinetics_cross_modal.py",
     "pulse_data.py",
     "pulse_gitt.py",
     "pulse_dcr.py",
@@ -586,7 +591,7 @@ fn verify_origin_bridge_imports(py_exe: &Path, origin_bridge_dir: &Path) -> Resu
     configure_clean_python_command(&mut cmd);
     cmd.args([
         "-c",
-        "import sys; sys.path.insert(0, sys.argv[1]); import export_eis_origin, export_pulse_origin",
+        "import sys; sys.path.insert(0, sys.argv[1]); import export_eis_origin, export_pulse_origin, export_kinetics_origin",
         bridge_arg.as_str(),
     ]);
     match run_command_with_timeout(&mut cmd, Duration::from_secs(10)) {
@@ -917,6 +922,23 @@ pub fn export_pulse_to_origin_opju(
         &json_text,
         output_opju,
         "electrochemmaster_pulse_origin",
+    )
+}
+
+/// Export Cycling, CV, Transference, PITT, and Cross-Modal Kinetics into an OriginPro `.opju` project.
+pub fn export_kinetics_to_origin_opju(
+    origin_bridge_dir: &Path,
+    output_opju: &Path,
+    payload: &serde_json::Value,
+) -> Result<PathBuf, String> {
+    let script_path = origin_bridge_dir.join("export_kinetics_origin.py");
+    let json_text = serde_json::to_string(payload)
+        .map_err(|e| format!("序列化循环与动力学 Origin 导出数据失败: {e}"))?;
+    run_origin_python_script(
+        &script_path,
+        &json_text,
+        output_opju,
+        "electrochemmaster_kinetics_origin",
     )
 }
 

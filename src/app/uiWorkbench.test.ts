@@ -177,6 +177,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
       'components/cc/CcPlot.tsx',
       'workspaces/crossModal/ArrheniusPanel.tsx',
       'workspaces/crossModal/ConductivityArrheniusSection.tsx',
+      'workspaces/crossModal/MultiDiffusivitySection.tsx',
       'workspaces/crossModal/SynchronizedKineticsCanvas.tsx',
     ];
 

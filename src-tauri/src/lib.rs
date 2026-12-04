@@ -26,6 +26,7 @@ pub fn run() {
             commands::origin::preflight_origin_export_cmd,
             commands::origin::export_eis_origin_opju_cmd,
             commands::origin::export_pulse_origin_opju_cmd,
+            commands::origin::export_kinetics_origin_opju_cmd,
             commands::drt::compute_native_drt_cmd,
             commands::drt::export_native_drt_cmd,
             commands::drt::run_matlab_drt,

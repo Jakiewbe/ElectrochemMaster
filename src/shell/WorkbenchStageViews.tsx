@@ -113,6 +113,10 @@ export function WorkbenchStageViews({
             <KineticsWorkbench
               state={session.kineticsState}
               setState={session.setKineticsState}
+              eisSpectra={session.eisSpectra}
+              eisFitsByKey={session.eisFitsByKey}
+              eisSettingsByKey={session.eisSettingsByKey}
+              eisDirtyByKey={session.eisDirtyByKey}
               projectEpoch={session.projectEpoch}
               onNotify={onNotify}
             />
@@ -131,8 +135,10 @@ export function WorkbenchStageViews({
               eisFitsByKey={session.eisFitsByKey}
               eisSettingsByKey={session.eisSettingsByKey}
               eisDirtyByKey={session.eisDirtyByKey}
+              eisDerivedStateByKey={session.eisDerivedStateByKey}
               ccCurves={session.ccCurves}
               pulsePayload={session.pulsePayload}
+              kineticsState={session.kineticsState}
               voltageOverrides={session.voltageOverrides}
               setVoltageOverrides={session.setVoltageOverrides}
               tempOverrides={session.tempOverrides}

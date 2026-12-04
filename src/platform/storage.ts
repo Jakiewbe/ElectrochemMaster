@@ -12,6 +12,7 @@ export const STORAGE_KEYS = {
   ccQueueCollapsed: 'ecm.ccQueueCollapsed.v1',
   originStylePresetEis: 'ecm.originStylePreset.eis.v1',
   originStylePresetPulse: 'ecm.originStylePreset.pulse.v2',
+  originStylePresetKinetics: 'ecm.originStylePreset.kinetics.v1',
   pulseRecipe: 'ecm.pulseRecipe.v2',
 } as const;
 

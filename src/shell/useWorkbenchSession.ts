@@ -11,11 +11,11 @@ import { isTauriRuntime } from '../platform/tauriRuntime';
 import type { PulseCrossModalPayload } from '../workspaces/CrossModalWorkbench';
 import { DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE, type ConductivityArrheniusPanelState } from '../workspaces/crossModal/ConductivityArrheniusSection';
 import type { EisDerivedState } from '../workspaces/eis/EisDerivedViews';
-import { createEmptyKineticsState, hasAnyKineticsData, type KineticsPersistedStateV1, type KineticsSubTab } from '../workspaces/kinetics/kineticsState';
+import { countKineticsItems, createEmptyKineticsState, hasAnyKineticsData, type KineticsPersistedStateV1, type KineticsSubTab } from '../workspaces/kinetics/kineticsState';
 import type { PulseFileBatchHandoff, PulseProjectBridge, PulseProjectHandoff } from '../workspaces/PulseWorkbench';
 import type { ToastNotice } from './AppOverlays';
 import { buildUnifiedProjectStateSnapshot, decodeRestoredUnifiedSettings, prepareOperandoDemoSession, runOperandoDemoTauriFit } from './sessionDemoHelper';
-import { createKineticsImportGate, deserializeKineticsStateFromArchive, mergeImportedKineticsState, parseRoutedKineticsItems, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
+import { createKineticsImportGate, deserializeKineticsStateFromArchive, formatKineticsImportSummary, hasImportedKineticsItems, mergeImportedKineticsState, parseRoutedKineticsItems, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
 
 interface EcmSessionSnapshotV1 {
   kind: 'electrochemmaster_session_v1';
@@ -261,10 +261,11 @@ export function useWorkbenchSession({
           'warn',
         );
       } else {
+        const restoredKinCnt = countKineticsItems(restoredKinetics);
         notify(
           `已恢复一体化工程 ${fileName}：EIS ${workbench.eisSpectra.length} 张 · CC ${workbench.ccCurves.length} 条${
-            pulseArchiveBlob !== null ? ' · 含脉冲动力学数据集' : ''
-          }`,
+            restoredKinCnt > 0 ? ` · 动力学 ${restoredKinCnt} 项` : ''
+          }${pulseArchiveBlob !== null ? ' · 含脉冲动力学数据集' : ''}`,
           'ok',
         );
       }
@@ -335,7 +336,7 @@ export function useWorkbenchSession({
     const hasPulse = pulseBridgeRef.current?.hasDatasets() ?? false;
     const hasKinetics = hasAnyKineticsData(kineticsState);
     if (eisSpectra.length === 0 && ccCurves.length === 0 && !hasPulse && !hasKinetics) {
-      notify('当前尚无 EIS、GITT/DCR、CC 或循环/CV 实验数据可保存', 'warn');
+      notify('当前尚无 EIS、GITT/DCR、CC 或动力学实验数据可保存', 'warn');
       return;
     }
     const saveEpoch = projectEpochRef.current;
@@ -386,10 +387,11 @@ export function useWorkbenchSession({
       );
       if (!canContinueSave()) return;
       if (savedPath) {
+        const kinCnt = countKineticsItems(kineticsState);
         notify(
           `已保存一体化工程: ${savedPath}（EIS ${eisSpectra.length} · CC ${ccCurves.length}${
-            pulseBlob ? ` · 脉冲数据集 ${pulseStats.total}` : ''
-          }）`,
+            kinCnt > 0 ? ` · 动力学 ${kinCnt}` : ''
+          }${pulseBlob ? ` · 脉冲数据集 ${pulseStats.total}` : ''}）`,
           'ok',
         );
       } else {
@@ -547,15 +549,10 @@ export function useWorkbenchSession({
             if (isStaleDataImport()) return;
             if (kineticsGateRef.current.canCommit(kinOrder, kinSignal)) {
               unsupported.push(...parsedKin.errors);
-              if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
+              if (hasImportedKineticsItems(parsedKin)) {
                 ensureMounted(['kinetics']);
                 setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
-                if (parsedKin.cyclingDatasets.length > 0) {
-                  summaryParts.push(`循环/倍率数据 ${parsedKin.cyclingDatasets.length} 组`);
-                }
-                if (parsedKin.cvCurves.length > 0) {
-                  summaryParts.push(`CV 伏安曲线 ${parsedKin.cvCurves.length} 条`);
-                }
+                summaryParts.push(...formatKineticsImportSummary(parsedKin));
                 targetModule = 'kinetics';
               }
             }
@@ -709,15 +706,10 @@ export function useWorkbenchSession({
           if (isStaleDataImport()) return;
           if (kineticsGateRef.current.canCommit(kinOrder, kinSignal)) {
             unsupported.push(...parsedKin.errors);
-            if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
+            if (hasImportedKineticsItems(parsedKin)) {
               ensureMounted(['kinetics']);
               setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
-              if (parsedKin.cyclingDatasets.length > 0) {
-                summaryParts.push(`循环/倍率数据 ${parsedKin.cyclingDatasets.length} 组`);
-              }
-              if (parsedKin.cvCurves.length > 0) {
-                summaryParts.push(`CV 伏安曲线 ${parsedKin.cvCurves.length} 条`);
-              }
+              summaryParts.push(...formatKineticsImportSummary(parsedKin));
               targetModule = 'kinetics';
             }
           }
@@ -783,12 +775,13 @@ export function useWorkbenchSession({
     pulseStats.total > 0 ||
     (pulseBridgeRef.current?.hasDatasets() ?? false);
 
-  const kineticsCount = kineticsState.cyclingDatasets.length + kineticsState.cvCurves.length;
+  const kineticsCount = countKineticsItems(kineticsState);
 
   const readyModalCount =
     (eisSpectra.length > 0 ? 1 : 0) +
     (pulseStats.total > 0 || pulsePayload.gittSeries.length > 0 || pulsePayload.dcrRows.length > 0 ? 1 : 0) +
-    (ccCurves.length > 0 ? 1 : 0);
+    (ccCurves.length > 0 ? 1 : 0) +
+    (kineticsState.pittDatasets.length > 0 || kineticsState.cvCurves.length > 0 ? 1 : 0);
 
   return {
     projectEpoch,

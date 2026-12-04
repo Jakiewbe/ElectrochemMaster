@@ -9,13 +9,35 @@ import {
   type CvScanRateOverrideMap,
   type CvSuiteConfig,
 } from '../../science/cv';
+import {
+  DEFAULT_PITT_ANALYSIS_CONFIG,
+  type PittAnalysisConfig,
+  type PittDataset,
+} from '../../science/pitt';
+import {
+  createDefaultTransferenceConfig,
+  type CaTransientDataset,
+  type TransferenceAnalysisConfig,
+} from '../../science/transference';
 
-export type KineticsSubTab = 'cycling' | 'cv';
+export type KineticsSubTab = 'cycling' | 'cv' | 'transference' | 'pitt';
 
 export interface CyclingDatasetSettings {
   datasetId: string;
   contentSignature: string;
   config: CyclingAnalysisConfig;
+}
+
+export interface TransferenceStateSettings {
+  datasetId: string;
+  contentSignature: string;
+  config: TransferenceAnalysisConfig;
+}
+
+export interface PittStateSettings {
+  datasetId: string;
+  contentSignature: string;
+  config: PittAnalysisConfig;
 }
 
 export function createDefaultCyclingDatasetSettings(
@@ -26,6 +48,36 @@ export function createDefaultCyclingDatasetSettings(
     datasetId: dataset.datasetId,
     contentSignature: dataset.contentSignature,
     config: { ...createDefaultCyclingAnalysisConfig(dataset), ...configOverrides },
+  };
+}
+
+export function createDefaultCaStateSettings(
+  dataset: CaTransientDataset,
+  configOverrides?: Partial<TransferenceAnalysisConfig>,
+): TransferenceStateSettings {
+  return {
+    datasetId: dataset.datasetId,
+    contentSignature: dataset.contentSignature,
+    config: { ...createDefaultTransferenceConfig(dataset), ...configOverrides },
+  };
+}
+
+export function createDefaultPittStateSettings(
+  dataset: PittDataset,
+  configOverrides?: Partial<PittAnalysisConfig>,
+): PittStateSettings {
+  return {
+    datasetId: dataset.datasetId,
+    contentSignature: dataset.contentSignature,
+    config: {
+      ...DEFAULT_PITT_ANALYSIS_CONFIG,
+      thicknessValue: dataset.headerThicknessUm,
+      thicknessUnit: 'um',
+      electrodeAreaValue: dataset.headerElectrodeAreaCm2,
+      electrodeAreaUnit: 'cm2',
+      ...configOverrides,
+      stepOverrides: configOverrides?.stepOverrides ?? {},
+    },
   };
 }
 
@@ -52,6 +104,12 @@ export interface KineticsPersistedStateV1 {
   cvCurves: CvParsedCurve[];
   cvConfig: CvSuiteConfig;
   cvScanRateOverrides: CvScanRateOverrideMap;
+  caDatasets: CaTransientDataset[];
+  caSettingsById: Record<string, TransferenceStateSettings>;
+  selectedCaId: string | null;
+  pittDatasets: PittDataset[];
+  pittSettingsById: Record<string, PittStateSettings>;
+  selectedPittId: string | null;
 }
 
 export function createEmptyKineticsState(): KineticsPersistedStateV1 {
@@ -64,18 +122,39 @@ export function createEmptyKineticsState(): KineticsPersistedStateV1 {
     cvCurves: [],
     cvConfig: { ...DEFAULT_CV_SUITE_CONFIG },
     cvScanRateOverrides: {},
+    caDatasets: [],
+    caSettingsById: {},
+    selectedCaId: null,
+    pittDatasets: [],
+    pittSettingsById: {},
+    selectedPittId: null,
   };
 }
 
+export function countKineticsItems(state: KineticsPersistedStateV1): number {
+  return (
+    state.cyclingDatasets.length +
+    state.cvCurves.length +
+    state.caDatasets.length +
+    state.pittDatasets.length
+  );
+}
+
 export function hasAnyKineticsData(state: KineticsPersistedStateV1): boolean {
-  return state.cyclingDatasets.length > 0 || state.cvCurves.length > 0;
+  return countKineticsItems(state) > 0;
 }
 
 export function normalizeKineticsPersistedState(raw: unknown): KineticsPersistedStateV1 {
   const empty = createEmptyKineticsState();
   if (!raw || typeof raw !== 'object') return empty;
   const obj = raw as Partial<KineticsPersistedStateV1>;
-  const activeSubTab: KineticsSubTab = obj.activeSubTab === 'cv' ? 'cv' : 'cycling';
+  const activeSubTab: KineticsSubTab =
+    obj.activeSubTab === 'cv' ||
+    obj.activeSubTab === 'transference' ||
+    obj.activeSubTab === 'pitt'
+      ? obj.activeSubTab
+      : 'cycling';
+
   const cyclingDatasets = Array.isArray(obj.cyclingDatasets)
     ? obj.cyclingDatasets
         .filter(
@@ -105,9 +184,7 @@ export function normalizeKineticsPersistedState(raw: unknown): KineticsPersisted
         typeof entry.config === 'object'
       ) {
         const ds = cyclingDatasets.find((d) => d.datasetId === id);
-        if (ds) {
-          cyclingSettingsById[id] = createDefaultCyclingDatasetSettings(ds, entry.config);
-        }
+        if (ds) cyclingSettingsById[id] = createDefaultCyclingDatasetSettings(ds, entry.config);
       }
     }
   }
@@ -132,6 +209,66 @@ export function normalizeKineticsPersistedState(raw: unknown): KineticsPersisted
       : {};
   const cvScanRateOverrides = pruneCvScanRateOverrides(rawOverrides, cvCurves);
 
+  const caDatasets = Array.isArray(obj.caDatasets)
+    ? obj.caDatasets.filter(
+        (d): d is CaTransientDataset =>
+          Boolean(
+            d &&
+              typeof d === 'object' &&
+              typeof d.datasetId === 'string' &&
+              Array.isArray(d.timeS) &&
+              Array.isArray(d.currentA),
+          ),
+      )
+    : [];
+  const validCaSig = new Map(caDatasets.map((d) => [d.datasetId, d.contentSignature]));
+  const caSettingsById: Record<string, TransferenceStateSettings> = {};
+  if (obj.caSettingsById && typeof obj.caSettingsById === 'object') {
+    for (const [id, entry] of Object.entries(obj.caSettingsById)) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        validCaSig.get(id) === entry.contentSignature &&
+        entry.config &&
+        typeof entry.config === 'object'
+      ) {
+        const ds = caDatasets.find((d) => d.datasetId === id);
+        if (ds) caSettingsById[id] = createDefaultCaStateSettings(ds, entry.config);
+      }
+    }
+  }
+  const selectedCaId =
+    typeof obj.selectedCaId === 'string' && validCaSig.has(obj.selectedCaId)
+      ? obj.selectedCaId
+      : caDatasets[0]?.datasetId ?? null;
+
+  const pittDatasets = Array.isArray(obj.pittDatasets)
+    ? obj.pittDatasets.filter(
+        (d): d is PittDataset =>
+          Boolean(d && typeof d === 'object' && typeof d.datasetId === 'string' && Array.isArray(d.steps)),
+      )
+    : [];
+  const validPittSig = new Map(pittDatasets.map((d) => [d.datasetId, d.contentSignature]));
+  const pittSettingsById: Record<string, PittStateSettings> = {};
+  if (obj.pittSettingsById && typeof obj.pittSettingsById === 'object') {
+    for (const [id, entry] of Object.entries(obj.pittSettingsById)) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        validPittSig.get(id) === entry.contentSignature &&
+        entry.config &&
+        typeof entry.config === 'object'
+      ) {
+        const ds = pittDatasets.find((d) => d.datasetId === id);
+        if (ds) pittSettingsById[id] = createDefaultPittStateSettings(ds, entry.config);
+      }
+    }
+  }
+  const selectedPittId =
+    typeof obj.selectedPittId === 'string' && validPittSig.has(obj.selectedPittId)
+      ? obj.selectedPittId
+      : pittDatasets[0]?.datasetId ?? null;
+
   return {
     schemaVersion: 'electrochemmaster_kinetics_v1',
     activeSubTab,
@@ -141,5 +278,11 @@ export function normalizeKineticsPersistedState(raw: unknown): KineticsPersisted
     cvCurves,
     cvConfig,
     cvScanRateOverrides,
+    caDatasets,
+    caSettingsById,
+    selectedCaId,
+    pittDatasets,
+    pittSettingsById,
+    selectedPittId,
   };
 }

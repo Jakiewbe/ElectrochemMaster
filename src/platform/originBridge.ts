@@ -90,3 +90,26 @@ export async function exportPulseOriginOpju(
     payload,
   });
 }
+
+export async function exportKineticsOriginOpju(
+  payload: Record<string, unknown>,
+  suggestedStem = 'ElectrochemMaster_Kinetics_Origin',
+  shouldContinue?: () => boolean,
+): Promise<string | null> {
+  if (shouldContinue && !shouldContinue()) return null;
+  if (!isTauriRuntime()) {
+    throw new Error('Origin (.opju) 工程导出需在桌面端应用中调用本机 OriginPro。');
+  }
+  await invoke<void>('preflight_origin_export_cmd');
+  if (shouldContinue && !shouldContinue()) return null;
+  const outPath = await save({
+    defaultPath: `${suggestedStem}.opju`,
+    filters: [{ name: 'OriginPro Project', extensions: ['opju'] }],
+  });
+  if (!outPath) return null;
+  if (shouldContinue && !shouldContinue()) return null;
+  return invoke<string>('export_kinetics_origin_opju_cmd', {
+    outputPath: outPath,
+    payload,
+  });
+}

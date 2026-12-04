@@ -17,7 +17,14 @@ import {
   type ConductivityArrheniusPanelState,
 } from './crossModal/ConductivityArrheniusSection';
 import { CrossModalCoordinateTable } from './crossModal/CrossModalCoordinateTable';
+import {
+  MultiDiffusivitySection,
+  buildMultiDiffusivitySheet,
+  collectMultiMethodDiffusivitySeries,
+} from './crossModal/MultiDiffusivitySection';
 import { SynchronizedKineticsCanvas } from './crossModal/SynchronizedKineticsCanvas';
+import type { EisDerivedState } from './eis/EisDerivedViews';
+import { createEmptyKineticsState, type KineticsPersistedStateV1 } from './kinetics/kineticsState';
 import {
   buildJointWorkbookSheets,
   fmtCrossVal,
@@ -43,8 +50,10 @@ export interface CrossModalWorkbenchProps {
   eisFitsByKey: Record<string, FitOutcome>;
   eisSettingsByKey?: Record<string, EisSpectrumSettings>;
   eisDirtyByKey?: Record<string, boolean>;
+  eisDerivedStateByKey?: Record<string, EisDerivedState>;
   ccCurves: CCCurve[];
   pulsePayload: PulseCrossModalPayload;
+  kineticsState?: KineticsPersistedStateV1;
   voltageOverrides?: Record<string, string>;
   setVoltageOverrides?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   tempOverrides?: Record<string, string>;
@@ -53,7 +62,7 @@ export interface CrossModalWorkbenchProps {
   setConductivityState?: React.Dispatch<React.SetStateAction<ConductivityArrheniusPanelState>>;
   projectEpoch?: number;
   onLoadDemo: () => void;
-  onJumpToModule: (mod: 'eis' | 'pulse' | 'cc') => void;
+  onJumpToModule: (mod: 'eis' | 'pulse' | 'cc' | 'kinetics') => void;
   onNotify: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err', options?: NotifyOptions) => void;
 }
 
@@ -62,8 +71,10 @@ export function CrossModalWorkbench({
   eisFitsByKey,
   eisSettingsByKey = {},
   eisDirtyByKey = {},
+  eisDerivedStateByKey = {},
   ccCurves,
   pulsePayload,
+  kineticsState,
   voltageOverrides: externalVoltageOverrides,
   setVoltageOverrides: externalSetVoltageOverrides,
   tempOverrides: externalTempOverrides,
@@ -77,9 +88,9 @@ export function CrossModalWorkbench({
 }: CrossModalWorkbenchProps) {
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
-  const [analysisView, setAnalysisView] = useState<'potential' | 'arrhenius' | 'conductivity'>(
-    'potential',
-  );
+  const [analysisView, setAnalysisView] = useState<
+    'potential' | 'arrhenius' | 'conductivity' | 'multi_d'
+  >('potential');
   const [arrheniusForm, setArrheniusForm] = useState<ArrheniusForm>('standard');
   const [eisMetric, setEisMetric] = useState<CrossModalEisMetric>('Rct');
   const [internalVoltageOverrides, setInternalVoltageOverrides] = useState<Record<string, string>>(
@@ -204,11 +215,17 @@ export function CrossModalWorkbench({
     return 'gitt';
   }, [bottomPanelMode, ccCurves.length, pulsePayload.gittSeries.length]);
 
+  const effectiveKinetics = useMemo(
+    () => kineticsState ?? createEmptyKineticsState(),
+    [kineticsState],
+  );
   const hasAnyData =
     eisSpectra.length > 0 ||
     ccCurves.length > 0 ||
     pulsePayload.gittSeries.length > 0 ||
-    pulsePayload.dcrRows.length > 0;
+    pulsePayload.dcrRows.length > 0 ||
+    effectiveKinetics.pittDatasets.length > 0 ||
+    effectiveKinetics.cvCurves.length > 0;
 
   const sharedVoltageBounds = useMemo(() => {
     const activeGittPts = effectiveBottomMode === 'gitt' ? visibleGittPts : [];
@@ -234,6 +251,7 @@ export function CrossModalWorkbench({
     hasAnyData,
     eisSpectra.length,
     ccCurves.length,
+    effectiveKinetics.pittDatasets.length,
   ]);
 
   const handleClearManualOverrides = () => {
@@ -268,6 +286,17 @@ export function CrossModalWorkbench({
               }),
             )
           : null;
+      const multiDiffSheet = buildMultiDiffusivitySheet(
+        collectMultiMethodDiffusivitySeries({
+          visibleGittSeries,
+          eisPoints,
+          eisSpectra,
+          eisFitsByKey,
+          eisSettingsByKey,
+          eisDerivedStateByKey,
+          kineticsState: effectiveKinetics,
+        }),
+      );
       const sheets = buildJointWorkbookSheets({
         eisPoints,
         visibleGittSeries,
@@ -276,6 +305,7 @@ export function CrossModalWorkbench({
         arrheniusResult,
         eisMetric,
         conductivitySheet: condSheet,
+        extraSheets: multiDiffSheet ? [multiDiffSheet] : undefined,
       });
 
       if (sheets.length === 0) {
@@ -327,40 +357,13 @@ export function CrossModalWorkbench({
               aria-label="跨表征分析视图切换"
             >
               <SlidingIndicator metrics={viewTabIndicator} />
-              <button
-                type="button"
-                role="tab"
-                data-tab-key="potential"
-                aria-selected={analysisView === 'potential'}
-                className={analysisView === 'potential' ? 'is-active' : ''}
-                onClick={() => setAnalysisView('potential')}
-              >
-                共电位动力学 E(V)
-              </button>
-              <button
-                type="button"
-                role="tab"
-                data-tab-key="arrhenius"
-                aria-selected={analysisView === 'arrhenius'}
-                className={analysisView === 'arrhenius' ? 'is-active' : ''}
-                onClick={() => setAnalysisView('arrhenius')}
-              >
-                变温电阻 Ea
-              </button>
-              <button
-                type="button"
-                role="tab"
-                data-tab-key="conductivity"
-                aria-selected={analysisView === 'conductivity'}
-                className={analysisView === 'conductivity' ? 'is-active' : ''}
-                onClick={() => setAnalysisView('conductivity')}
-              >
-                变温电导率 σ(T)
-              </button>
+              <button type="button" role="tab" data-tab-key="potential" aria-selected={analysisView === 'potential'} className={analysisView === 'potential' ? 'is-active' : ''} onClick={() => setAnalysisView('potential')}>共电位动力学 E(V)</button>
+              <button type="button" role="tab" data-tab-key="arrhenius" aria-selected={analysisView === 'arrhenius'} className={analysisView === 'arrhenius' ? 'is-active' : ''} onClick={() => setAnalysisView('arrhenius')}>变温电阻 Ea</button>
+              <button type="button" role="tab" data-tab-key="conductivity" aria-selected={analysisView === 'conductivity'} className={analysisView === 'conductivity' ? 'is-active' : ''} onClick={() => setAnalysisView('conductivity')}>变温电导率 σ(T)</button>
+              <button type="button" role="tab" data-tab-key="multi_d" aria-selected={analysisView === 'multi_d'} className={analysisView === 'multi_d' ? 'is-active' : ''} onClick={() => setAnalysisView('multi_d')}>多方法扩散 D(E)</button>
             </div>
             <span className="ecm-meta-chip">
-              EIS {eisSpectra.length} | GITT {pulsePayload.gittSeries.length} 组 | DCR{' '}
-              {pulsePayload.dcrRows.length} 点 | CC {ccCurves.length} 条
+              EIS {eisSpectra.length} | GITT {pulsePayload.gittSeries.length} 组 | PITT {effectiveKinetics.pittDatasets.length} 组 | DCR {pulsePayload.dcrRows.length} 点 | CC {ccCurves.length} 条
             </span>
           </div>
           <div className="ecm-row-gap">
@@ -459,6 +462,20 @@ export function CrossModalWorkbench({
                   state={conductivityState}
                   onChangeState={setConductivityState}
                   projectEpoch={projectEpoch}
+                  onNotify={(msg, tone) => onNotify(msg, tone)}
+                />
+              ) : analysisView === 'multi_d' ? (
+                <MultiDiffusivitySection
+                  visibleGittSeries={visibleGittSeries}
+                  eisPoints={eisPoints}
+                  eisSpectra={eisSpectra}
+                  eisFitsByKey={eisFitsByKey}
+                  eisSettingsByKey={eisSettingsByKey}
+                  eisDerivedStateByKey={eisDerivedStateByKey}
+                  kineticsState={effectiveKinetics}
+                  conductivityState={conductivityState}
+                  projectEpoch={projectEpoch}
+                  onJumpToModule={onJumpToModule}
                   onNotify={(msg, tone) => onNotify(msg, tone)}
                 />
               ) : (

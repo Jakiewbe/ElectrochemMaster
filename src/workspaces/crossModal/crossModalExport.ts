@@ -73,8 +73,18 @@ export function buildJointWorkbookSheets(params: {
   arrheniusResult: ArrheniusFitResult | null;
   eisMetric: CrossModalEisMetric;
   conductivitySheet?: XlsxSheet | null;
+  extraSheets?: readonly XlsxSheet[];
 }): XlsxSheet[] {
-  const { eisPoints, visibleGittSeries, pulsePayload, ccCurves, arrheniusResult, eisMetric, conductivitySheet } = params;
+  const {
+    eisPoints,
+    visibleGittSeries,
+    pulsePayload,
+    ccCurves,
+    arrheniusResult,
+    eisMetric,
+    conductivitySheet,
+    extraSheets,
+  } = params;
   const sheets: XlsxSheet[] = [];
 
   if (eisPoints.length > 0) {
@@ -215,6 +225,9 @@ export function buildJointWorkbookSheets(params: {
 
   if (conductivitySheet && conductivitySheet.rows.length > 0) {
     sheets.push(conductivitySheet);
+  }
+  if (extraSheets) {
+    for (const s of extraSheets) if (s.rows.length > 0) sheets.push(s);
   }
 
   return sheets;
