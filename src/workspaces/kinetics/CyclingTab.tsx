@@ -175,6 +175,28 @@ const CONVENTION_LABELS: Record<CyclingDataset['capacityConvention'], string> = 
   integrated_current_time: 'I–t 梯形积分容量',
 };
 
+function cyclingDatasetKey(ds: CyclingDataset): string {
+  return (ds.sourcePath && ds.sourcePath.trim() ? ds.sourcePath : ds.fileName)
+    .trim()
+    .replace(/\\/g, '/')
+    .toLowerCase();
+}
+
+function findMatchingSettingsEntry(
+  settingsMap: Record<string, CyclingDatasetSettings>,
+  datasetId: string,
+  contentSignature: string,
+): CyclingDatasetSettings | undefined {
+  const direct = settingsMap[datasetId];
+  if (direct && direct.contentSignature === contentSignature) return direct;
+  for (const entry of Object.values(settingsMap)) {
+    if (entry && entry.contentSignature === contentSignature) {
+      return { ...entry, datasetId };
+    }
+  }
+  return undefined;
+}
+
 export function CyclingTab({
   datasets, setDatasets, settingsByDatasetId, setSettingsByDatasetId,
   selectedDatasetId, setSelectedDatasetId, projectEpoch = 0, onNotify,
@@ -229,9 +251,10 @@ export function CyclingTab({
       let mutated = false;
       const next: Record<string, CyclingDatasetSettings> = {};
       for (const ds of datasets) {
-        const existing = prev[ds.datasetId];
-        if (existing && existing.contentSignature === ds.contentSignature) {
-          next[ds.datasetId] = existing;
+        const matched = findMatchingSettingsEntry(prev, ds.datasetId, ds.contentSignature);
+        if (matched) {
+          next[ds.datasetId] = matched;
+          if (prev[ds.datasetId] !== matched) mutated = true;
         } else {
           next[ds.datasetId] = createDefaultCyclingDatasetSettings(ds);
           mutated = true;
@@ -248,9 +271,10 @@ export function CyclingTab({
   );
   const activeSettings = useMemo<CyclingDatasetSettings | null>(() => {
     if (!activeDataset) return null;
-    const stored = settingsByDatasetId[activeDataset.datasetId];
-    return stored && stored.contentSignature === activeDataset.contentSignature
-      ? stored : createDefaultCyclingDatasetSettings(activeDataset);
+    return (
+      findMatchingSettingsEntry(settingsByDatasetId, activeDataset.datasetId, activeDataset.contentSignature) ??
+      createDefaultCyclingDatasetSettings(activeDataset)
+    );
   }, [activeDataset, settingsByDatasetId]);
   const cacheKey = useMemo(
     () => (activeDataset && activeSettings ? `${activeDataset.datasetId}:${activeDataset.contentSignature}:${JSON.stringify(activeSettings.config)}` : null),
@@ -311,6 +335,8 @@ export function CyclingTab({
   };
 
   const handleImportFiles = async (fileList: File[]) => {
+    const mySeq = ++importSeqRef.current;
+    const startedEpoch = projectEpochRef.current;
     const validFiles = fileList.filter((f) => SUPPORTED_CYCLING_EXT_RE.test(f.name));
     if (validFiles.length === 0) {
       if (fileList.length > 0) {
@@ -322,8 +348,6 @@ export function CyclingTab({
     importAbortRef.current?.abort();
     const abortController = new AbortController();
     importAbortRef.current = abortController;
-    const mySeq = ++importSeqRef.current;
-    const startedEpoch = projectEpochRef.current;
     const canCommit = () =>
       mountedRef.current &&
       projectEpochRef.current === startedEpoch &&
@@ -341,13 +365,14 @@ export function CyclingTab({
 
       for (const file of validFiles) {
         if (!canCommit()) return;
+        const fileKey = (file as File & { webkitRelativePath?: string }).webkitRelativePath?.trim() || file.name;
         try {
           const buf = await file.arrayBuffer();
           if (!canCommit()) return;
-          const candidateId = deriveCyclingDatasetId(file.name);
+          const candidateId = deriveCyclingDatasetId(fileKey);
           const priorEntry = settingsRef.current[candidateId];
           const { dataset, analysis } = await parseAndAnalyzeCyclingBytes({
-            fileName: file.name,
+            fileName: fileKey,
             bytes: new Uint8Array(buf),
             configOverrides: priorEntry?.config,
             signal: abortController.signal,
@@ -355,14 +380,15 @@ export function CyclingTab({
           if (!canCommit()) return;
 
           const defaultSettings = createDefaultCyclingDatasetSettings(dataset);
-          const latestExisting = settingsRef.current[dataset.datasetId];
-          const keepExisting =
-            latestExisting !== undefined &&
-            latestExisting.contentSignature === dataset.contentSignature;
+          const latestExisting = findMatchingSettingsEntry(
+            settingsRef.current,
+            dataset.datasetId,
+            dataset.contentSignature,
+          );
 
           let activeConfig: CyclingAnalysisConfig;
           let activeResult: CyclingAnalysisResult;
-          if (keepExisting) {
+          if (latestExisting) {
             activeConfig = latestExisting.config;
             activeResult =
               priorEntry && priorEntry.config === latestExisting.config
@@ -379,27 +405,32 @@ export function CyclingTab({
             analysisForConfig: { config: activeConfig, analysis: activeResult },
           });
         } catch (err) {
-          if (!canCommit()) return;
+          if (!canCommit() || (err instanceof Error && err.name === 'AbortError')) return;
           errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
 
       if (!canCommit()) return;
       if (imported.length > 0) {
+        const replacedKeys = new Set(imported.map((item) => cyclingDatasetKey(item.dataset)));
+        const importedSigBase = new Set(
+          imported.map((item) => `${item.dataset.contentSignature}\0${item.dataset.fileName.toLowerCase()}`),
+        );
         setDatasets((prev) => {
-          const map = new Map(prev.map((d) => [d.datasetId, d]));
-          for (const item of imported) map.set(item.dataset.datasetId, item.dataset);
-          return [...map.values()];
+          const kept = prev.filter((d) => {
+            if (replacedKeys.has(cyclingDatasetKey(d))) return false;
+            const hasDir = Boolean(d.sourcePath?.includes('/'));
+            if (!hasDir && importedSigBase.has(`${d.contentSignature}\0${d.fileName.toLowerCase()}`)) return false;
+            return !imported.some((item) => item.dataset.datasetId === d.datasetId);
+          });
+          return [...kept, ...imported.map((item) => item.dataset)];
         });
         setSettingsByDatasetId((prev) => {
           const next = { ...prev };
           for (const item of imported) {
             const id = item.dataset.datasetId;
-            const existing = prev[id];
-            next[id] =
-              existing && existing.contentSignature === item.dataset.contentSignature
-                ? existing
-                : item.defaultSettings;
+            const matched = findMatchingSettingsEntry(prev, id, item.dataset.contentSignature);
+            next[id] = matched ?? item.defaultSettings;
           }
           return next;
         });
@@ -407,11 +438,12 @@ export function CyclingTab({
           const next = { ...prev };
           for (const item of imported) {
             const id = item.dataset.datasetId;
-            const existing = settingsRef.current[id];
-            const finalConfig =
-              existing && existing.contentSignature === item.dataset.contentSignature
-                ? existing.config
-                : item.defaultSettings.config;
+            const matched = findMatchingSettingsEntry(
+              settingsRef.current,
+              id,
+              item.dataset.contentSignature,
+            );
+            const finalConfig = matched ? matched.config : item.defaultSettings.config;
             const finalAnalysis =
               finalConfig === item.analysisForConfig.config
                 ? item.analysisForConfig.analysis
@@ -628,7 +660,7 @@ export function CyclingTab({
                   onClick={() => setSelectedDatasetId(ds.datasetId)}
                 >
                   <div className="ecm-queue-item__top" style={{ gap: 8 }}>
-                    <span className="ecm-queue-name" style={BODY_14_STYLE} title={ds.fileName}>
+                    <span className="ecm-queue-name" style={BODY_14_STYLE} title={ds.sourcePath ?? ds.fileName}>
                       {formatShortFileName(ds.fileName, 24)}
                     </span>
                     <button
@@ -636,12 +668,21 @@ export function CyclingTab({
                       className="ecm-icon-btn"
                       aria-label={`移除 ${ds.fileName}`}
                       style={{
-                        width: 24, height: 24, padding: 0,
-                        opacity: showRemove ? 1 : 0, pointerEvents: showRemove ? 'auto' : 'none',
+                        width: 24,
+                        height: 24,
+                        padding: 0,
+                        border: 'none',
+                        background: 'transparent',
+                        boxShadow: 'none',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: showRemove ? 1 : 0,
+                        pointerEvents: showRemove ? 'auto' : 'none',
                       }}
                       onClick={(e) => { e.stopPropagation(); handleRemoveDataset(ds.datasetId); }}
                     >
-                      <IconBox><X size={18} strokeWidth={1.5} /></IconBox>
+                      <X size={18} strokeWidth={1.5} />
                     </button>
                   </div>
                   <div className="ecm-queue-item__meta" style={{ gap: 8, fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>

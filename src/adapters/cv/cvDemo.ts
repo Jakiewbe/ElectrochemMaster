@@ -114,6 +114,7 @@ export function createCvHybridDemoDataset(): CvHybridDemoBundle {
       curveId: `cv-${fileKeyHash}-0`,
       label: `T-Nb₂O₅ 混合电极 (${rateMvS} mV/s)`,
       fileName,
+      sourcePath: fileName,
       contentSignature,
       sourceFormat: 'synthetic',
       nominalScanRateMvPerS: rateMvS,

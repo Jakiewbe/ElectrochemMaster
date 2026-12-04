@@ -55,6 +55,8 @@ export interface CycleBranchTrace {
   capacityMah: number[];
   hasCvHoldTail: boolean;
   cvTailStartIndex: number | null;
+  /** True when `cvTailStartIndex` is the 0-based index of the first CV point (exclusive CC end); omitted/false in legacy snapshots where it was the inclusive last CC point. */
+  cvTailStartIsExclusive?: boolean;
   hadTimeGap: boolean;
 }
 
@@ -72,6 +74,7 @@ export interface CyclingDataset {
   schemaVersion: 'cycling-dataset-v1';
   datasetId: string;
   fileName: string;
+  sourcePath?: string;
   contentSignature: string;
   sourceFormat: CyclingSourceFormat;
   capacityConvention: CapacityAccumulationConvention;
@@ -181,6 +184,7 @@ export interface VoltageProfileCurve {
   specificCapacityMahPerG: number[] | null;
   hasCvHoldTail: boolean;
   cvTailStartIndex: number | null;
+  cvTailStartIsExclusive?: boolean;
 }
 
 export interface CyclingAnalysisResult {

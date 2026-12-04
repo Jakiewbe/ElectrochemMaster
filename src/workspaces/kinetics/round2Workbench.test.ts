@@ -9,8 +9,10 @@ import {
 import { createXlsxWorkbook } from '../../platform/xlsx';
 import { analyzeCyclingDataset } from '../../science/cycling';
 import {
+  createKineticsImportGate,
   deserializeKineticsStateFromArchive,
   mergeImportedKineticsState,
+  parseRoutedKineticsItems,
   serializeKineticsStateForArchive,
   shouldInterceptDropForKinetics,
 } from '../../shell/sessionKineticsHelper';
@@ -185,6 +187,114 @@ describe('Round 2 KineticsWorkbench & .ecproject integration', () => {
     const truncated = new Blob([fullBytes.subarray(0, fullBytes.length - 20)]);
     const rescued = await unpackUnifiedWorkbenchProject(truncated);
     expect(rescued.recoveryWarning).toContain('循环/CV 动力学');
+
+    // Also lock 128 MiB workbench-state.json limit before save dialog
+    await expect(
+      packUnifiedWorkbenchProject(
+        {
+          kind: UNIFIED_PROJECT_SCHEMA,
+          version: '0.5.1',
+          savedAtIso: 'x'.repeat(128 * 1024 * 1024 + 64),
+          eisSpectra: [],
+          eisFitsByKey: {},
+          eisExcludedByKey: {},
+          ccCurves: [],
+          voltageOverrides: {},
+          tempOverrides: {},
+        },
+        null,
+        null,
+      ),
+    ).rejects.toThrow('unified_project_state_too_large');
+  });
+
+  it('keeps distinct folders (folder1/scan.csv vs folder2/scan.csv), migrates legacy same-byte overrides, and never sends Step_Type CSV to CV', async () => {
+    const cvCsvA = new TextEncoder().encode(
+      'Scan Rate (mV/s) = 1\nPotential (V),Current (mA)\n0.0,-0.1\n0.2,0.5\n0.4,1.2\n0.6,0.3\n0.4,-0.2\n0.2,-0.8\n0.0,-0.1\n',
+    );
+    const cvCsvB = new TextEncoder().encode(
+      'Scan Rate (mV/s) = 5\nPotential (V),Current (mA)\n0.0,-0.2\n0.2,1.1\n0.4,2.6\n0.6,0.7\n0.4,-0.4\n0.2,-1.9\n0.0,-0.2\n',
+    );
+    const gittCsv = new TextEncoder().encode(
+      'Time(s),Potential/V,Current/A,Step_Type\n0,3.20,0.010,CC_Chg\n10,3.25,0.010,CC_Chg\n20,3.30,0.010,CC_Chg\n30,3.22,0.0,Rest\n40,3.21,-0.010,CC_Dchg\n50,3.15,-0.010,CC_Dchg\n',
+    );
+
+    // Even when activeSubTab is 'cv', Step_Type CSV must route to cyclingDatasets (0 CV curves!)
+    const routed = await parseRoutedKineticsItems(
+      [
+        { name: 'C:\\data\\folder1\\scan.csv', bytes: cvCsvA, targetTab: 'cv' },
+        { name: 'C:\\data\\folder2\\scan.csv', bytes: cvCsvB, targetTab: 'cv' },
+        { name: 'C:\\data\\gitt_step.csv', bytes: gittCsv, targetTab: 'cycling' },
+      ],
+      'cv',
+    );
+    expect(routed.errors).toEqual([]);
+    expect(routed.cvCurves).toHaveLength(2);
+    expect(routed.cyclingDatasets).toHaveLength(1);
+
+    const mergedFolders = mergeImportedKineticsState(createEmptyKineticsState(), routed);
+    expect(mergedFolders.cvCurves).toHaveLength(2);
+
+    // Legacy archive migration: old content-hash curveId with same contentSignature + basename migrates override
+    const curveA = routed.cvCurves[0];
+    const legacyState = createEmptyKineticsState();
+    const legacyCurve = { ...curveA, curveId: 'cv-legacyhash12-0', fileName: 'scan.csv' };
+    delete (legacyCurve as { sourcePath?: string }).sourcePath;
+    legacyState.cvCurves = [legacyCurve];
+    legacyState.cvScanRateOverrides['cv-legacyhash12-0'] = {
+      contentSignature: curveA.contentSignature,
+      scanRateMvPerS: '2.5',
+      signConventionOverride: 'polarographic_cathodic_pos',
+    };
+    const singleDirReimport = await parseRoutedKineticsItems(
+      [{ name: 'scan.csv', bytes: cvCsvA, targetTab: 'cv' }],
+      'cv',
+    );
+    const migrated = mergeImportedKineticsState(legacyState, singleDirReimport);
+    expect(migrated.cvCurves).toHaveLength(1);
+    const newId = migrated.cvCurves[0].curveId;
+    expect(migrated.cvScanRateOverrides[newId]?.scanRateMvPerS).toBe('2.5');
+    expect(migrated.cvScanRateOverrides[newId]?.signConventionOverride).toBe('polarographic_cathodic_pos');
+  });
+
+  it('prevents slow-reading earlier global drop (10 mA) from overwriting fast-reading later drop (20 mA)', async () => {
+    const gate = createKineticsImportGate();
+    let state = createEmptyKineticsState();
+    const makeCyclerBytes = (currentMa: number) =>
+      new TextEncoder().encode(
+        `Time(s),Voltage(V),Current(mA),Step_Type\n0,3.0,${currentMa},CC_Chg\n360,3.6,${currentMa},CC_Chg\n720,4.2,${currentMa},CC_Chg\n`,
+      );
+
+    let resolveSlowRead!: (bytes: Uint8Array) => void;
+    const slowReadPromise = new Promise<Uint8Array>((resolve) => {
+      resolveSlowRead = resolve;
+    });
+
+    const simulateGlobalDrop = async (readBytes: () => Promise<Uint8Array>) => {
+      // Pre-read ticket assigned synchronously at routeDroppedFiles / routeNativePaths entry
+      const callOrder = gate.nextCallOrder();
+      const bytes = await readBytes();
+      const targetTab = shouldInterceptDropForKinetics('cell_rate.csv', bytes, 'kinetics');
+      if (!targetTab) return;
+      const signal = gate.beginParse(callOrder);
+      if (!signal) return;
+      const parsed = await parseRoutedKineticsItems([{ name: 'cell_rate.csv', bytes, targetTab }], 'cycling', signal);
+      if (!gate.canCommit(callOrder, signal)) return;
+      state = mergeImportedKineticsState(state, parsed);
+    };
+
+    const dropSlow10 = simulateGlobalDrop(() => slowReadPromise);
+    const dropFast20 = simulateGlobalDrop(async () => makeCyclerBytes(20));
+
+    await dropFast20;
+    expect(state.cyclingDatasets).toHaveLength(1);
+    expect(state.cyclingDatasets[0].branches[0].currentMa[0]).toBeCloseTo(20, 6);
+
+    // Now slow read of 10 mA resolves AFTER 20 mA already committed
+    resolveSlowRead(makeCyclerBytes(10));
+    await dropSlow10;
+    expect(state.cyclingDatasets).toHaveLength(1);
+    expect(state.cyclingDatasets[0].branches[0].currentMa[0]).toBeCloseTo(20, 6);
   });
 
   it('builds a combined Cycling + Multi-Scan CV multi-sheet XLSX workbook without errors', async () => {

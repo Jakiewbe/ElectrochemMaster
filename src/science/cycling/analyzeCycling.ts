@@ -134,6 +134,7 @@ function mergeCyclePolarityBranches(branches: readonly CycleBranchTrace[]): Cycl
     capacityMah,
     hasCvHoldTail: cvTailStartIndex !== null,
     cvTailStartIndex,
+    cvTailStartIsExclusive: cvTailStartIndex !== null ? Boolean(lastBranch.cvTailStartIsExclusive) : true,
     hadTimeGap,
   };
 }
@@ -187,10 +188,13 @@ function computeBranchSummaryMetrics(branch: CycleBranchTrace | null): {
     }
   }
 
-  const ccLimit =
-    branch.hasCvHoldTail && branch.cvTailStartIndex !== null && branch.cvTailStartIndex >= 1
-      ? Math.min(n, branch.cvTailStartIndex)
-      : n;
+  const rawCut =
+    branch.hasCvHoldTail && branch.cvTailStartIndex !== null
+      ? branch.cvTailStartIsExclusive
+        ? branch.cvTailStartIndex
+        : branch.cvTailStartIndex + 1
+      : null;
+  const ccLimit = rawCut !== null && rawCut >= 1 ? Math.min(n, rawCut) : n;
   const ccCurrents: number[] = [];
   for (let i = 0; i < ccLimit; i += 1) {
     const absI = Math.abs(branch.currentMa[i]);
@@ -457,27 +461,45 @@ export function analyzeCyclingDataset(
     };
   });
 
-  // Resolve retention baseline cycle
+  // Resolve retention baseline cycle strictly on primaryReversiblePolarity without cross-polarity fallback
   const primaryCapOf = (row: CycleSummaryRow): number | null => {
     const primary = primaryReversiblePolarity === 'charge' ? row.qChargeMah : row.qDischargeMah;
-    const fallback = primaryReversiblePolarity === 'charge' ? row.qDischargeMah : row.qChargeMah;
-    const chosen = primary !== null && primary > 1e-12 ? primary : fallback;
-    return chosen !== null && chosen > 1e-12 ? chosen : null;
+    return primary !== null && primary > 1e-12 ? primary : null;
   };
 
-  let targetBaselineCycle = sortedCycles[0] ?? 1;
-  if (config.retentionBaselineMode === 'cycle_2_post_formation') {
-    targetBaselineCycle = sortedCycles.includes(2) ? 2 : sortedCycles[Math.min(1, sortedCycles.length - 1)] ?? 1;
-  } else if (config.retentionBaselineMode === 'custom' && Number.isFinite(config.customBaselineCycle)) {
-    targetBaselineCycle = Math.max(1, Math.round(config.customBaselineCycle));
-  }
-
-  let baselineRow = cycleRows.find(
-    (r) => r.cycleNumber === targetBaselineCycle && primaryCapOf(r) !== null,
-  );
-  if (!baselineRow) {
-    baselineRow = cycleRows.find((r) => !r.isPartialCycle && primaryCapOf(r) !== null) ??
-      cycleRows.find((r) => primaryCapOf(r) !== null);
+  const completeRows = cycleRows.filter((r) => !r.isPartialCycle && primaryCapOf(r) !== null);
+  let baselineRow: CycleSummaryRow | undefined;
+  if (completeRows.length > 0) {
+    if (config.retentionBaselineMode === 'cycle_2_post_formation') {
+      baselineRow =
+        completeRows.find((r) => r.cycleNumber === 2) ?? completeRows[1] ?? completeRows[0];
+    } else if (
+      config.retentionBaselineMode === 'custom' &&
+      Number.isFinite(config.customBaselineCycle)
+    ) {
+      const customTarget = Math.max(1, Math.round(config.customBaselineCycle));
+      baselineRow =
+        completeRows.find((r) => r.cycleNumber === customTarget) ??
+        cycleRows.find((r) => r.cycleNumber === customTarget && primaryCapOf(r) !== null) ??
+        completeRows[0];
+    } else {
+      baselineRow = completeRows.find((r) => r.cycleNumber === 1) ?? completeRows[0];
+    }
+  } else {
+    const fallbackRows = cycleRows.filter((r) => primaryCapOf(r) !== null);
+    if (config.retentionBaselineMode === 'cycle_2_post_formation') {
+      baselineRow =
+        fallbackRows.find((r) => r.cycleNumber === 2) ?? fallbackRows[1] ?? fallbackRows[0];
+    } else if (
+      config.retentionBaselineMode === 'custom' &&
+      Number.isFinite(config.customBaselineCycle)
+    ) {
+      const customTarget = Math.max(1, Math.round(config.customBaselineCycle));
+      baselineRow =
+        fallbackRows.find((r) => r.cycleNumber === customTarget) ?? fallbackRows[0];
+    } else {
+      baselineRow = fallbackRows.find((r) => r.cycleNumber === 1) ?? fallbackRows[0];
+    }
   }
 
   const baselineCycleUsed = baselineRow?.cycleNumber ?? null;
@@ -485,6 +507,10 @@ export function analyzeCyclingDataset(
 
   if (baselineCapacityMah !== null && baselineCapacityMah > 0) {
     for (const row of cycleRows) {
+      if (completeRows.length > 0 && row.isPartialCycle) {
+        row.retentionPct = null;
+        continue;
+      }
       const cap = primaryCapOf(row);
       row.retentionPct = cap !== null ? (cap / baselineCapacityMah) * 100 : null;
     }
@@ -526,6 +552,7 @@ export function analyzeCyclingDataset(
             : null,
         hasCvHoldTail: branch.hasCvHoldTail,
         cvTailStartIndex: branch.cvTailStartIndex,
+        cvTailStartIsExclusive: branch.cvTailStartIsExclusive,
       });
 
       const icaCurve = computeBranchIcaDva(branch, {

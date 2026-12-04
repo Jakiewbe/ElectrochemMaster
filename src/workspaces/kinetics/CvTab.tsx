@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity, Download, FilePlus2, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { createCvHybridDemoDataset } from '../../adapters/cv/cvDemo';
-import { normalizeCvFileKey, parseCvFileBytes } from '../../adapters/cv/parseCvDataset';
+import {
+  computeExpectedCvCurveId,
+  extractCvBaseName,
+  normalizeCvFileKey,
+  parseCvFileBytes,
+} from '../../adapters/cv/parseCvDataset';
 import type { NotifyOptions } from '../../app/workbenchTypes';
 import { formatCompactNumber, formatShortFileName } from '../../components/formatters';
 import {
@@ -64,13 +69,76 @@ export interface CvTabProps {
   onNotify: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err', options?: NotifyOptions) => void;
 }
 
+const SECTION_TITLE_STYLE = { margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.3 } as const;
+const INLINE_ICON_BTN_STYLE = {
+  width: 24,
+  height: 24,
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
+  borderRadius: 8,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  flexShrink: 0,
+} as const;
+
+function parseCurveOrdinal(curveId: string): number {
+  const m = /-(\d+)$/.exec(curveId);
+  return m ? Number(m[1]) : 0;
+}
+
+function isLegacySameCurveMatch(oldCurve: CvParsedCurve, newCurve: CvParsedCurve): boolean {
+  if (oldCurve.curveId === newCurve.curveId) return false;
+  if (oldCurve.contentSignature !== newCurve.contentSignature) return false;
+  if (
+    extractCvBaseName(oldCurve.fileName).toLowerCase() !==
+    extractCvBaseName(newCurve.fileName).toLowerCase()
+  ) {
+    return false;
+  }
+  const expectedOldId = computeExpectedCvCurveId(oldCurve, parseCurveOrdinal(oldCurve.curveId));
+  return oldCurve.curveId !== expectedOldId || !oldCurve.sourcePath;
+}
+
+export function migrateCvOverridesForReimport(
+  prevCurves: readonly CvParsedCurve[],
+  prevOverrides: CvScanRateOverrideMap,
+  importedCurves: readonly CvParsedCurve[],
+): CvScanRateOverrideMap {
+  if (importedCurves.length === 0 || prevCurves.length === 0) return prevOverrides;
+  let changed = false;
+  const next: CvScanRateOverrideMap = { ...prevOverrides };
+  for (const newCurve of importedCurves) {
+    const legacyOld = prevCurves.find((oldC) => isLegacySameCurveMatch(oldC, newCurve));
+    if (!legacyOld) continue;
+    const legacyOv = prevOverrides[legacyOld.curveId];
+    if (legacyOv && legacyOv.contentSignature === legacyOld.contentSignature) {
+      if (!(newCurve.curveId in next)) {
+        next[newCurve.curveId] = { ...legacyOv, contentSignature: newCurve.contentSignature };
+      }
+      delete next[legacyOld.curveId];
+      changed = true;
+    } else if (legacyOld.curveId in next) {
+      delete next[legacyOld.curveId];
+      changed = true;
+    }
+  }
+  return changed ? next : prevOverrides;
+}
+
 export function mergeImportedCvCurves(
   prevCurves: readonly CvParsedCurve[],
   importedCurves: readonly CvParsedCurve[],
 ): CvParsedCurve[] {
   if (importedCurves.length === 0) return [...prevCurves];
-  const replacedFileKeys = new Set(importedCurves.map((c) => normalizeCvFileKey(c.fileName)));
-  const retained = prevCurves.filter((c) => !replacedFileKeys.has(normalizeCvFileKey(c.fileName)));
+  const replacedFileKeys = new Set(importedCurves.map((c) => normalizeCvFileKey(c)));
+  const retained = prevCurves.filter(
+    (c) =>
+      !replacedFileKeys.has(normalizeCvFileKey(c)) &&
+      !importedCurves.some((nc) => isLegacySameCurveMatch(c, nc)),
+  );
   const byId = new Map(retained.map((c) => [c.curveId, c]));
   for (const nextC of importedCurves) {
     byId.set(nextC.curveId, nextC);
@@ -280,6 +348,8 @@ export function CvTab({
   const importSeqRef = useRef(0);
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
+  const curvesRef = useRef(curves);
+  curvesRef.current = curves;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -306,6 +376,10 @@ export function CvTab({
   const chartTabIndicator = useSlidingIndicator(chartTabRef, curves.length > 0 ? activeChartView : null, [curves.length]);
 
   useEffect(() => {
+    setBusy(false);
+  }, [projectEpoch]);
+
+  useEffect(() => {
     setScanRateOverrides((prev) => pruneCvScanRateOverrides(prev, curves));
   }, [curves, setScanRateOverrides]);
 
@@ -316,17 +390,23 @@ export function CvTab({
 
   const importFilesList = async (files: File[]) => {
     if (files.length === 0) return;
-    const mySeq = ++importSeqRef.current;
+    const seq = ++importSeqRef.current;
     const startedEpoch = projectEpochRef.current;
     const canContinue = () =>
       mountedRef.current &&
       projectEpochRef.current === startedEpoch &&
-      importSeqRef.current === mySeq;
+      importSeqRef.current === seq;
 
     try {
       setBusy(true);
       const rawPayloads = await Promise.all(
-        files.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })),
+        files.map(async (f) => {
+          const relPath = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
+          return {
+            name: relPath && relPath.trim() ? relPath : f.name,
+            bytes: new Uint8Array(await f.arrayBuffer()),
+          };
+        }),
       );
       if (!canContinue()) return;
 
@@ -342,11 +422,16 @@ export function CvTab({
       if (!canContinue()) return;
 
       if (parsedCurves.length > 0) {
-        setCurves((prev) => {
-          const merged = mergeImportedCvCurves(prev, parsedCurves);
-          setScanRateOverrides((ov) => pruneCvScanRateOverrides(ov, merged));
-          return merged;
-        });
+        const baseCurves = curvesRef.current;
+        const merged = mergeImportedCvCurves(baseCurves, parsedCurves);
+        curvesRef.current = merged;
+        setCurves(merged);
+        setScanRateOverrides((ov) =>
+          pruneCvScanRateOverrides(
+            migrateCvOverridesForReimport(baseCurves, ov, parsedCurves),
+            merged,
+          ),
+        );
 
         const foundArea = parsedCurves.find((c) => c.electrodeAreaCm2 && c.electrodeAreaCm2 > 0)?.electrodeAreaCm2;
         if (foundArea && config.electrodeAreaValue === null) {
@@ -364,7 +449,7 @@ export function CvTab({
     } catch (err) {
       if (canContinue()) onNotify(`导入 CV 文件失败: ${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
-      if (mountedRef.current && importSeqRef.current === mySeq) setBusy(false);
+      if (canContinue()) setBusy(false);
     }
   };
 
@@ -636,11 +721,9 @@ export function CvTab({
                 </div>
               )}
 
-              <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
-                <div className="ecm-chart-card__head">
-                  <div>
-                    <strong style={{ fontSize: 18, fontWeight: 600 }}>多扫速特征峰与队列核验明细</strong>
-                  </div>
+              <div className="ecm-chart-card" style={{ padding: 16, gap: 12, borderRadius: 12 }}>
+                <div className="ecm-chart-card__head" style={{ gap: 12, alignItems: 'center' }}>
+                  <h3 style={SECTION_TITLE_STYLE}>多扫速特征峰与队列核验明细</h3>
                 </div>
                 <div className="ecm-table-scroll">
                   <table className="ecm-data-table">
@@ -694,7 +777,7 @@ export function CvTab({
                                 aria-label={`纳入拟合 ${entry.label}`}
                               />
                             </td>
-                            <td title={entry.fileName}>{formatShortFileName(entry.label, 28)}</td>
+                            <td title={rawCurve?.sourcePath ?? entry.fileName}>{formatShortFileName(entry.label, 28)}</td>
                             <td className="is-num">
                               <input
                                 type="text"
@@ -745,7 +828,7 @@ export function CvTab({
                                     <button
                                       type="button"
                                       className="ecm-icon-btn"
-                                      style={{ width: 24, height: 24, padding: 0 }}
+                                      style={INLINE_ICON_BTN_STYLE}
                                       title="恢复自动扫速与全局极性"
                                       aria-label={`恢复默认设置 ${entry.label}`}
                                       onClick={() =>
@@ -761,7 +844,7 @@ export function CvTab({
                                   <button
                                     type="button"
                                     className="ecm-icon-btn"
-                                    style={{ width: 24, height: 24, padding: 0 }}
+                                    style={INLINE_ICON_BTN_STYLE}
                                     title="移除该曲线"
                                     aria-label={`移除曲线 ${entry.label}`}
                                     onClick={() => handleRemoveCurve(entry.curveId)}
@@ -781,9 +864,9 @@ export function CvTab({
             </div>
 
             <aside style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="ecm-section-box" style={{ padding: 16, gap: 12 }}>
+              <div className="ecm-section-box" style={{ padding: 16, gap: 12, borderRadius: 12 }}>
                 <div className="ecm-section-head">
-                  <strong style={{ fontSize: 18, fontWeight: 600 }}>循环、极性与定峰基线</strong>
+                  <h3 style={SECTION_TITLE_STYLE}>循环、极性与定峰基线</h3>
                 </div>
                 <div className="ecm-two-col" style={{ gap: 8 }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
@@ -880,9 +963,9 @@ export function CvTab({
                 </div>
               </div>
 
-              <div className="ecm-section-box" style={{ padding: 16, gap: 12 }}>
+              <div className="ecm-section-box" style={{ padding: 16, gap: 12, borderRadius: 12 }}>
                 <div className="ecm-section-head">
-                  <strong style={{ fontSize: 18, fontWeight: 600 }}>Randles–Ševčík 参数</strong>
+                  <h3 style={SECTION_TITLE_STYLE}>Randles–Ševčík 参数</h3>
                 </div>
                 <div className="ecm-two-col" style={{ gap: 8 }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
@@ -963,9 +1046,9 @@ export function CvTab({
               </div>
 
               {allQcNotes.length > 0 && (
-                <div className="ecm-section-box" style={{ padding: 16, gap: 8 }}>
+                <div className="ecm-section-box" style={{ padding: 16, gap: 8, borderRadius: 12 }}>
                   <div className="ecm-section-head">
-                    <strong style={{ fontSize: 18, fontWeight: 600 }}>物理质控提示</strong>
+                    <h3 style={SECTION_TITLE_STYLE}>物理质控提示</h3>
                   </div>
                   {allQcNotes.map((msg) => (
                     <p key={msg} className="ecm-diag-note">

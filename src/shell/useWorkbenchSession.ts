@@ -15,7 +15,7 @@ import { createEmptyKineticsState, hasAnyKineticsData, type KineticsPersistedSta
 import type { PulseFileBatchHandoff, PulseProjectBridge, PulseProjectHandoff } from '../workspaces/PulseWorkbench';
 import type { ToastNotice } from './AppOverlays';
 import { buildUnifiedProjectStateSnapshot, decodeRestoredUnifiedSettings, prepareOperandoDemoSession, runOperandoDemoTauriFit } from './sessionDemoHelper';
-import { deserializeKineticsStateFromArchive, mergeImportedKineticsState, parseRoutedKineticsItems, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
+import { createKineticsImportGate, deserializeKineticsStateFromArchive, mergeImportedKineticsState, parseRoutedKineticsItems, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
 
 interface EcmSessionSnapshotV1 {
   kind: 'electrochemmaster_session_v1';
@@ -47,12 +47,12 @@ export function useWorkbenchSession({
   const unifiedRestoreSeqRef = useRef(0);
   const navOpSeqRef = useRef(0);
   const latestProjectSwitchSeqRef = useRef(0);
-  const latestKineticsImportSeqRef = useRef(0);
+  const kineticsGateRef = useRef(createKineticsImportGate());
 
   const advanceProjectEpoch = useCallback(() => {
     const nextEpoch = projectEpochRef.current + 1;
     projectEpochRef.current = nextEpoch;
-    latestKineticsImportSeqRef.current += 1;
+    kineticsGateRef.current.invalidateAll();
     setProjectEpoch(nextEpoch);
     return nextEpoch;
   }, []);
@@ -461,6 +461,7 @@ export function useWorkbenchSession({
     async (paths: string[]) => {
       if (paths.length === 0) return;
       const myOpSeq = ++navOpSeqRef.current;
+      const kinOrder = kineticsGateRef.current.nextCallOrder();
       const startEpoch = projectEpochRef.current;
       if (paths.some((p) => isUnifiedProjectFileName(p.replace(/^.*[\\/]/, '')))) {
         latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
@@ -519,7 +520,7 @@ export function useWorkbenchSession({
             if (isStaleDataImport()) return;
             const kinTab = shouldInterceptDropForKinetics(item.name, raw, activeModuleRef.current);
             if (kinTab) {
-              kineticsItems.push({ name: item.name, bytes: raw, targetTab: kinTab });
+              kineticsItems.push({ name: item.path, bytes: raw, targetTab: kinTab });
             } else if (item.domain === 'pulse') {
               pulseFiles.push(new File([raw as BlobPart], item.name));
             } else {
@@ -536,12 +537,14 @@ export function useWorkbenchSession({
         let targetModule: MainModule | null = null;
 
         if (kineticsItems.length > 0) {
-          const kinSeq = ++latestKineticsImportSeqRef.current;
+          const kinSignal = kineticsGateRef.current.beginParse(kinOrder);
+          if (!kinSignal) return;
           const parsedKin = await parseRoutedKineticsItems(
             kineticsItems,
             kineticsStateRef.current.activeSubTab,
+            kinSignal,
           );
-          if (isStaleDataImport() || kinSeq < latestKineticsImportSeqRef.current) return;
+          if (isStaleDataImport() || !kineticsGateRef.current.canCommit(kinOrder, kinSignal)) return;
           unsupported.push(...parsedKin.errors);
           if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
             ensureMounted(['kinetics']);
@@ -619,6 +622,7 @@ export function useWorkbenchSession({
       if (files.length === 0) return;
 
       const myOpSeq = ++navOpSeqRef.current;
+      const kinOrder = kineticsGateRef.current.nextCallOrder();
       const startEpoch = projectEpochRef.current;
       if (files.some((f) => isUnifiedProjectFileName(f.name))) {
         latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
@@ -676,7 +680,8 @@ export function useWorkbenchSession({
         } else {
           const kinTab = shouldInterceptDropForKinetics(f.name, buf, activeModuleRef.current);
           if (kinTab) {
-            kineticsCandidates.push({ name: f.name, bytes: buf, targetTab: kinTab });
+            const relName = ((f as File & { webkitRelativePath?: string }).webkitRelativePath || '').trim() || f.name;
+            kineticsCandidates.push({ name: relName, bytes: buf, targetTab: kinTab });
           } else if (domain === 'pulse') {
             pulseCandidates.push(f);
           } else {
@@ -691,12 +696,14 @@ export function useWorkbenchSession({
       let targetModule: MainModule | null = null;
 
       if (kineticsCandidates.length > 0) {
-        const kinSeq = ++latestKineticsImportSeqRef.current;
+        const kinSignal = kineticsGateRef.current.beginParse(kinOrder);
+        if (!kinSignal) return;
         const parsedKin = await parseRoutedKineticsItems(
           kineticsCandidates,
           kineticsStateRef.current.activeSubTab,
+          kinSignal,
         );
-        if (isStaleDataImport() || kinSeq < latestKineticsImportSeqRef.current) return;
+        if (isStaleDataImport() || !kineticsGateRef.current.canCommit(kinOrder, kinSignal)) return;
         unsupported.push(...parsedKin.errors);
         if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
           ensureMounted(['kinetics']);

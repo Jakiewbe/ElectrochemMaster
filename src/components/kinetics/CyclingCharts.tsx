@@ -165,29 +165,30 @@ export function CycleRetentionChart({
     <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
       <div className="ecm-chart-card__head" style={{ gap: 12 }}>
         <div className="ecm-row-gap" style={{ gap: 12 }}>
-          <strong style={{ fontSize: 18, fontWeight: 600 }}>循环保持率与效率演变</strong>
+          <strong style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>循环保持率与效率演变</strong>
           <div className="ecm-chart-card__legend" style={{ gap: 12, fontSize: 14 }}>
             {leftAxisMode === 'capacity' ? (
               <>
-                <span className="ecm-legend-dot is-cyan">放电容量 ({capacityUnit})</span>
-                <span className="ecm-legend-dot is-coral">充电容量 ({capacityUnit})</span>
+                <div className="ecm-legend-dot is-cyan" style={{ fontSize: 14 }}>放电容量 ({capacityUnit})</div>
+                <div className="ecm-legend-dot is-coral" style={{ fontSize: 14 }}>充电容量 ({capacityUnit})</div>
               </>
             ) : (
-              <span className="ecm-legend-dot is-cyan">容量保持率 (%)</span>
+              <div className="ecm-legend-dot is-cyan" style={{ fontSize: 14 }}>容量保持率 (%)</div>
             )}
-            <span className="ecm-legend-chip">
+            <div className="ecm-legend-chip" style={{ fontSize: 14 }}>
               <i style={{ background: 'var(--ecm-ok)' }} />
               {rightAxisMode === 'ce' ? 'CE (%)' : 'EE (%)'}
-            </span>
+            </div>
           </div>
         </div>
 
-        <div className="ecm-row-gap">
+        <div className="ecm-row-gap" style={{ gap: 8 }}>
           <div ref={leftModeRef} className="ecm-segmented-tabs ecm-segmented-tabs--inline ecm-has-sliding-pill">
             <SlidingIndicator metrics={leftIndicator} />
             <button
               type="button"
               data-tab-key="capacity"
+              style={{ fontSize: 14 }}
               className={leftAxisMode === 'capacity' ? 'is-active' : ''}
               onClick={() => setLeftAxisMode('capacity')}
             >
@@ -196,6 +197,7 @@ export function CycleRetentionChart({
             <button
               type="button"
               data-tab-key="retention"
+              style={{ fontSize: 14 }}
               className={leftAxisMode === 'retention' ? 'is-active' : ''}
               onClick={() => setLeftAxisMode('retention')}
             >
@@ -208,6 +210,7 @@ export function CycleRetentionChart({
             <button
               type="button"
               data-tab-key="ce"
+              style={{ fontSize: 14 }}
               className={rightAxisMode === 'ce' ? 'is-active' : ''}
               onClick={() => setRightAxisMode('ce')}
             >
@@ -216,6 +219,7 @@ export function CycleRetentionChart({
             <button
               type="button"
               data-tab-key="ee"
+              style={{ fontSize: 14 }}
               className={rightAxisMode === 'ee' ? 'is-active' : ''}
               onClick={() => setRightAxisMode('ee')}
             >
@@ -384,7 +388,7 @@ export function CycleRetentionChart({
           </text>
         </svg>
 
-        <div className={`ecm-hover-readout ${inspectedRow ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums' }}>
+        <div className={`ecm-hover-readout ${inspectedRow ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>
           {inspectedRow ? (
             <>
               <span>Cycle #{inspectedRow.cycleNumber}</span>
@@ -481,16 +485,13 @@ export function VoltageProfileOverlayChart({ profiles, capacityUnit }: VoltagePr
   return (
     <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
       <div className="ecm-chart-card__head" style={{ gap: 12 }}>
-        <div className="ecm-row-gap" style={{ gap: 12 }}>
-          <strong style={{ fontSize: 18, fontWeight: 600 }}>多圈充放电曲线叠加 V–Q</strong>
-          <span style={{ fontSize: 14 }}>实线：充电 / 虚线：放电</span>
-        </div>
-        <div className="ecm-chart-card__legend" style={{ gap: 12 }}>
+        <strong style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>多圈充放电曲线叠加 V–Q</strong>
+        <div className="ecm-chart-card__legend" style={{ gap: 8, fontSize: 14 }}>
           {cycleOrder.map((cyc) => (
-            <span key={cyc} className="ecm-legend-chip">
+            <div key={cyc} className="ecm-legend-chip" style={{ fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>
               <i style={{ background: colorByCycle.get(cyc) }} />
               C{cyc}
-            </span>
+            </div>
           ))}
         </div>
       </div>
@@ -574,7 +575,7 @@ export function VoltageProfileOverlayChart({ profiles, capacityUnit }: VoltagePr
           </text>
         </svg>
 
-        <div className={`ecm-hover-readout ${hoverInfo ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums' }}>
+        <div className={`ecm-hover-readout ${hoverInfo ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>
           {hoverInfo ? (
             <>
               <span>Cycle #{hoverInfo.cycleNumber} ({hoverInfo.polarity === 'charge' ? '充电' : '放电'})</span>
@@ -685,19 +686,16 @@ export function IcaDvaOverlayChart({ curves, peaks }: IcaDvaOverlayChartProps) {
   return (
     <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
       <div className="ecm-chart-card__head" style={{ gap: 12 }}>
-        <div className="ecm-row-gap" style={{ gap: 12 }}>
-          <strong style={{ fontSize: 18, fontWeight: 600 }}>
-            {mode === 'ica' ? '多圈微分容量分析 ICA (dQ/dV)' : '多圈微分电压分析 DVA (dV/dQ)'}
-          </strong>
-          <span style={{ fontSize: 14 }}>Savitzky–Golay 二阶多项式解析导数（自动剥离 CV 恒压拖尾）</span>
-        </div>
+        <strong style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>
+          {mode === 'ica' ? '多圈微分容量分析 ICA (dQ/dV)' : '多圈微分电压分析 DVA (dV/dQ)'}
+        </strong>
 
         <div ref={modeTabRef} className="ecm-segmented-tabs ecm-segmented-tabs--inline ecm-has-sliding-pill">
           <SlidingIndicator metrics={modeIndicator} />
-          <button type="button" data-tab-key="ica" className={mode === 'ica' ? 'is-active' : ''} onClick={() => setMode('ica')}>
+          <button type="button" data-tab-key="ica" style={{ fontSize: 14 }} className={mode === 'ica' ? 'is-active' : ''} onClick={() => setMode('ica')}>
             ICA (dQ/dV–V)
           </button>
-          <button type="button" data-tab-key="dva" className={mode === 'dva' ? 'is-active' : ''} onClick={() => setMode('dva')}>
+          <button type="button" data-tab-key="dva" style={{ fontSize: 14 }} className={mode === 'dva' ? 'is-active' : ''} onClick={() => setMode('dva')}>
             DVA (dV/dQ–Q)
           </button>
         </div>

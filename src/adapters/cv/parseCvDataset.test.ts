@@ -5,13 +5,16 @@ import {
   buildCvWorkbookSheets,
   evaluateCvSuite,
   mergeImportedCvCurves,
+  migrateCvOverridesForReimport,
   pruneCvScanRateOverrides,
 } from '../../workspaces/kinetics/CvTab';
 import { createCvHybridDemoDataset } from './cvDemo';
 import {
   CHI_BIN_CV_UNSUPPORTED_MESSAGE,
+  CYCLING_STEP_TABLE_UNSUPPORTED_MESSAGE,
   extractScanRateMvPerSFromName,
   parseCvFileBytes,
+  splitLogicalCsvLines,
 } from './parseCvDataset';
 
 const UTF8 = new TextEncoder();
@@ -363,5 +366,107 @@ describe('CV multi-format dataset parser & workbook export', () => {
     };
     const pruned = pruneCvScanRateOverrides(overrides, demo.curves);
     expect(Object.keys(pruned)).toEqual([c0.curveId]);
+  });
+
+  it('regression #7 (B6): parses RFC-4180 multiline quoted cells containing CRLF / LF newlines and commas before numeric CV columns', () => {
+    const rawCsv = [
+      '"Remark\r\nField","Potential (V)","Current (mA)","Scan Rate (mV/s)"',
+      ...Array.from({ length: 13 }, (_, k) => {
+        const e = (1.0 + k * 0.05).toFixed(2);
+        const i = (0.2 + 0.5 * Math.sin((k / 12) * Math.PI)).toFixed(4);
+        return `"batch A\r\nnote, ""op"" #${k}",${e},${i},2.5`;
+      }),
+      ...Array.from({ length: 12 }, (_, idx) => {
+        const k = 11 - idx;
+        const e = (1.0 + k * 0.05).toFixed(2);
+        const i = (-0.2 - 0.5 * Math.sin((k / 12) * Math.PI)).toFixed(4);
+        return `"reverse\nsegment, ${k}",${e},${i},2.5`;
+      }),
+    ].join('\r\n');
+
+    expect(splitLogicalCsvLines(rawCsv)).toHaveLength(26);
+    const parsed = parseCvFileBytes('multiline_rfc4180.csv', UTF8.encode(rawCsv));
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].nominalScanRateMvPerS).toBeCloseTo(2.5, 8);
+    expect(parsed[0].cycles[0].potentialV.length).toBeGreaterThanOrEqual(24);
+  });
+
+  it('regression #8 (B13): rejects cycling / pulse tables containing Step_Type, Step_Index, or Charge/Discharge Capacity headers', () => {
+    for (const cyclingCsv of [
+      [
+        'Cycle_Index,Step_Type,Step_Time_s,Voltage_V,Current_mA,Charge_Capacity_mAh',
+        '1,CC_Chg,10,3.65,12.0,0.033',
+        '1,CC_Chg,20,3.72,12.0,0.067',
+        '1,CC_DChg,30,3.68,-12.0,0.067',
+        '1,CC_DChg,40,3.55,-12.0,0.067',
+      ].join('\n'),
+      [
+        '循环号,工步类型,工步时间/s,电压/V,电流/mA,放电容量/mAh',
+        '1,恒流充电,10,3.70,5.0,0.00',
+        '1,恒流充电,20,3.85,5.0,0.00',
+        '1,恒流放电,30,3.75,-5.0,0.02',
+        '1,恒流放电,40,3.60,-5.0,0.04',
+      ].join('\n'),
+    ]) {
+      expect(() => parseCvFileBytes('neware_export.csv', UTF8.encode(cyclingCsv))).toThrow(
+        CYCLING_STEP_TABLE_UNSUPPORTED_MESSAGE,
+      );
+    }
+  });
+
+  it('regression #9 (B11 & B12): keeps folder1/scan.csv and folder2/scan.csv distinct via sourcePath while migrating legacy archive overrides on same-bytes re-import', () => {
+    const makeSimpleCsv = (amp: number) =>
+      [
+        'Potential/V,Current/mA',
+        '1.00,0.10',
+        `1.30,${amp.toFixed(3)}`,
+        '1.60,0.12',
+        `1.30,${(-amp).toFixed(3)}`,
+        '1.00,-0.10',
+      ].join('\n');
+
+    const cFolder1 = parseCvFileBytes('folder1/scan.csv', UTF8.encode(makeSimpleCsv(1.2)))[0];
+    const cFolder2 = parseCvFileBytes('folder2\\scan.csv', UTF8.encode(makeSimpleCsv(2.4)))[0];
+
+    expect(cFolder1.fileName).toBe('scan.csv');
+    expect(cFolder2.fileName).toBe('scan.csv');
+    expect(cFolder1.sourcePath).toBe('folder1/scan.csv');
+    expect(cFolder2.sourcePath).toBe('folder2/scan.csv');
+    expect(cFolder1.curveId).not.toBe(cFolder2.curveId);
+
+    const bothMerged = mergeImportedCvCurves([cFolder1], [cFolder2]);
+    expect(bothMerged).toHaveLength(2);
+
+    // Legacy content-hashed archive curve (`cv-<sha12>-0`, no sourcePath) with same contentSignature & basename
+    const legacyCurve = {
+      ...cFolder1,
+      curveId: 'cv-deadbeef1234-0',
+      sourcePath: undefined,
+    };
+    const legacyOverrides = {
+      [legacyCurve.curveId]: {
+        contentSignature: legacyCurve.contentSignature,
+        scanRateMvPerS: '1.75',
+        signConventionOverride: 'polarographic_cathodic_pos' as const,
+      },
+    };
+
+    const migratedCurves = mergeImportedCvCurves([legacyCurve, cFolder2], [cFolder1]);
+    expect(migratedCurves).toHaveLength(2);
+    expect(migratedCurves.map((c) => c.curveId).sort()).toEqual(
+      [cFolder1.curveId, cFolder2.curveId].sort(),
+    );
+
+    const migratedOv = pruneCvScanRateOverrides(
+      migrateCvOverridesForReimport([legacyCurve, cFolder2], legacyOverrides, [cFolder1]),
+      migratedCurves,
+    );
+    expect(migratedOv).toEqual({
+      [cFolder1.curveId]: {
+        contentSignature: cFolder1.contentSignature,
+        scanRateMvPerS: '1.75',
+        signConventionOverride: 'polarographic_cathodic_pos',
+      },
+    });
   });
 });

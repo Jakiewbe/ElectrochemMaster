@@ -172,7 +172,7 @@ export function KineticsWorkbench({
 
   return (
     <div
-      className="ecm-workbench"
+      className="ecm-workbench ecm-kinetics-workbench"
       style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}
     >
       <header

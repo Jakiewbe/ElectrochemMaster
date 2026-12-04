@@ -1,8 +1,15 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { parseAndAnalyzeCyclingBytes, runCyclingAnalysisInWorker } from '../../app/cyclingWorker';
 import { createXlsxWorkbook } from '../../platform/xlsx';
 import { analyzeCyclingDataset, computeBranchIcaDva } from '../../science/cycling';
-import { buildCyclingWorkbookSheets } from '../../workspaces/kinetics/CyclingTab';
+import { sha256Hex } from '../../science/hash';
+import {
+  CyclingTab,
+  buildCyclingWorkbookSheets,
+  createDefaultCyclingDatasetSettings,
+} from '../../workspaces/kinetics/CyclingTab';
 import { CYCLING_DEMO_NOMINAL_ONE_C_MA, createCyclingRateDemoDataset } from './cyclingDemo';
 import { deriveCyclingDatasetId, parseCyclingDatasetBytes } from './parseCyclingDataset';
 
@@ -365,9 +372,15 @@ describe('adapters/cycling parseCyclingDatasetBytes & 4 capacity conventions', (
     expect(ica5B.qcFlags).toContain('cv_hold_stripped');
   });
 
-  it('Regression #6 & #7: parses and analyzes a 150,000-point first charge half-cycle with zero RangeError stack overflow, normalizes datasetId paths, and honors AbortSignal', async () => {
-    expect(deriveCyclingDatasetId('  BatchA\\Sub\\Cell_01.CSV  ')).toBe('batcha/sub/cell_01.csv');
-    expect(deriveCyclingDatasetId('BatchA/Cell.csv')).not.toBe(deriveCyclingDatasetId('BatchB/Cell.csv'));
+  it('Regression #6 & #7: parses and analyzes a 150,000-point first charge half-cycle with zero RangeError stack overflow, preserves cyc-<sha256> IDs + sourcePath, and honors AbortSignal', async () => {
+    const cellId = deriveCyclingDatasetId('cell_cycle.csv');
+    expect(cellId).toMatch(/^cyc-[0-9a-f]{16}$/);
+    expect(deriveCyclingDatasetId('  BatchA\\Sub\\Cell_01.CSV  ')).toBe(
+      deriveCyclingDatasetId('batcha/sub/cell_01.csv'),
+    );
+    expect(deriveCyclingDatasetId('folder1/scan.csv')).not.toBe(
+      deriveCyclingDatasetId('folder2/scan.csv'),
+    );
 
     const nBig = 150_000;
     const csvChunks: string[] = [
@@ -379,7 +392,6 @@ describe('adapters/cycling parseCyclingDatasetBytes & 4 capacity conventions', (
         `1,1,CC_Chg,${i},${(3.0 + 1.2 * frac).toFixed(5)},10.0,${(10.0 * frac).toFixed(5)},0`,
       );
     }
-    // Add discharge + Cycle 2 charge so multi-cycle transitions also run across the 150k array
     csvChunks.push('1,2,CC_DChg,150001,4.15,-10.0,0,0.0');
     csvChunks.push('1,2,CC_DChg,151800,3.60,-10.0,0,4.8');
     csvChunks.push('1,2,CC_DChg,153600,3.00,-10.0,0,9.6');
@@ -387,7 +399,10 @@ describe('adapters/cycling parseCyclingDatasetBytes & 4 capacity conventions', (
     csvChunks.push('2,3,CC_Chg,157200,4.20,10.0,9.9,0');
 
     const bigBytes = utf8(csvChunks.join('\n'));
-    const bigDs = await parseCyclingDatasetBytes('massive_150k.csv', bigBytes);
+    const bigDs = await parseCyclingDatasetBytes('folderA\\massive_150k.csv', bigBytes);
+    expect(bigDs.fileName).toBe('massive_150k.csv');
+    expect(bigDs.sourcePath).toBe('folderA/massive_150k.csv');
+    expect(bigDs.branches[0].cvTailStartIsExclusive).toBe(true);
     expect(bigDs.branches[0].voltageV.length).toBe(nBig);
     const bigAnalysis = analyzeCyclingDataset(bigDs);
     expect(bigAnalysis.cycleRows[0].qChargeMah).toBeCloseTo(10.0, 3);
@@ -396,11 +411,140 @@ describe('adapters/cycling parseCyclingDatasetBytes & 4 capacity conventions', (
     const abortedCtrl = new AbortController();
     abortedCtrl.abort();
     await expect(
+      parseCyclingDatasetBytes(
+        'aborted_direct.csv',
+        utf8('Time(s),Voltage(V),Current(mA)\n0,3.2,5\n10,3.3,5'),
+        abortedCtrl.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(
       parseAndAnalyzeCyclingBytes({
         fileName: 'aborted.csv',
         bytes: utf8('Time(s),Voltage(V),Current(mA)\n0,3.2,5\n10,3.3,5'),
         signal: abortedCtrl.signal,
       }),
     ).rejects.toThrow('cycling_worker_aborted');
+  });
+
+  it('Regression B7 (Round 2.3): matches Prog. Time(s) + RFC-4180 quoted multiline CSV headers keeping explicit cycles [10, 12], and prefers Record over Step Data in .xlsx', async () => {
+    // B7-A: Prog. Time(s) + RFC-4180 multiline quoted header cell + explicit sparse Cycle [10, 12]
+    const progTimeCsv = [
+      '"Cycle\nNo","Prog. Time(s)","Voltage(V)","Current(mA)","Charge_Capacity(mAh)"',
+      '10,0,3.20,5.0,0.0',
+      '10,1800,3.75,5.0,2.5',
+      '10,3600,4.20,5.0,5.0',
+      '12,7200,3.25,5.0,0.0',
+      '12,9000,3.80,5.0,2.4',
+      '12,10800,4.20,5.0,4.8',
+    ].join('\r\n');
+    const parsedCsv = await parseCyclingDatasetBytes('prog_time_10_12.csv', utf8(progTimeCsv));
+    expect(parsedCsv.cycleNumberSource).toBe('explicit_column');
+    expect(parsedCsv.cycleNumbers).toEqual([10, 12]);
+
+    // B7-B: Multi-sheet .xlsx with Step Data first (90 mAh summary) and Record second (1.0 mAh point-by-point)
+    const sheetColumns = ['Cycle', 'Prog. Time(s)', 'Voltage(V)', 'Current(mA)', 'Charge_Capacity(mAh)'];
+    const stepSummarySheet = {
+      name: 'Step Data',
+      columns: sheetColumns,
+      rows: [
+        { Cycle: 1, 'Prog. Time(s)': 3600, 'Voltage(V)': 4.2, 'Current(mA)': 10.0, 'Charge_Capacity(mAh)': 90.0 },
+        { Cycle: 2, 'Prog. Time(s)': 7200, 'Voltage(V)': 4.2, 'Current(mA)': 10.0, 'Charge_Capacity(mAh)': 89.0 },
+      ],
+    };
+    const recordDetailSheet = {
+      name: 'Record',
+      columns: sheetColumns,
+      rows: [
+        { Cycle: 1, 'Prog. Time(s)': 0, 'Voltage(V)': 3.2, 'Current(mA)': 10.0, 'Charge_Capacity(mAh)': 0.0 },
+        { Cycle: 1, 'Prog. Time(s)': 180, 'Voltage(V)': 3.7, 'Current(mA)': 10.0, 'Charge_Capacity(mAh)': 0.5 },
+        { Cycle: 1, 'Prog. Time(s)': 360, 'Voltage(V)': 4.2, 'Current(mA)': 10.0, 'Charge_Capacity(mAh)': 1.0 },
+      ],
+    };
+    const xlsxBlob = await createXlsxWorkbook([stepSummarySheet, recordDetailSheet]);
+    const xlsxBytes = new Uint8Array(await xlsxBlob.arrayBuffer());
+    const parsedXlsx = await parseCyclingDatasetBytes('step_data_and_record.xlsx', xlsxBytes);
+    const xlsxAnalysis = analyzeCyclingDataset(parsedXlsx);
+    expect(parsedXlsx.cycleNumbers).toEqual([1]);
+    expect(xlsxAnalysis.cycleRows[0].qChargeMah).toBeCloseTo(1.0, 5);
+  });
+
+  it('Regression B8 (Round 2.3): skips Leakage Current(mA), sums delayed-first-sample per-step CV (2 + 4 = 6 mAh), and catches 20s time gap [0,1,2,22,23]s', async () => {
+    // B8-A: Leakage Current(mA) before Current(mA)
+    const leakCsv = [
+      'Time(s),Voltage(V),Leakage Current(mA),Current(mA)',
+      '0,3.20,0.001,10.0',
+      '180,3.70,0.001,10.0',
+      '360,4.20,0.001,10.0',
+    ].join('\n');
+    const leakDs = await parseCyclingDatasetBytes('leakage_before_current.csv', utf8(leakCsv));
+    expect(leakDs.branches[0].currentMa[0]).toBeCloseTo(10.0, 6);
+    expect(analyzeCyclingDataset(leakDs).cycleRows[0].qChargeMah).toBeCloseTo(1.0, 5);
+
+    // B8-B: 10 mA CC ends at t=720s, 2 mAh; per-step reset CV (no Step_Time) logs first sample at t=1800s (dtEarned=1080s) with 3 mAh, last 4 mAh -> 2 + 4 = 6 mAh!
+    const delayedCvCsv = [
+      'Cycle,Step_Index,Step_Type,Time(s),Voltage(V),Current(mA),Charge_Capacity(mAh)',
+      '1,1,CC_Chg,0,3.20,10.0,0.0',
+      '1,1,CC_Chg,360,3.70,10.0,1.0',
+      '1,1,CC_Chg,720,4.20,10.0,2.0',
+      '1,2,CV_Chg,1800,4.20,10.0,3.0',
+      '1,2,CV_Chg,2520,4.20,2.0,4.0',
+    ].join('\n');
+    const delayedCvDs = await parseCyclingDatasetBytes('delayed_cv_first_sample.csv', utf8(delayedCvCsv));
+    expect(delayedCvDs.capacityConvention).toBe('per_step_or_half_cycle');
+    expect(delayedCvDs.branches[0].capacityMah).toEqual([0, 1.0, 2.0, 5.0, 6.0]);
+    expect(analyzeCyclingDataset(delayedCvDs).cycleRows[0].qChargeMah).toBeCloseTo(6.0, 5);
+
+    // B8-C: 10 mA no-capacity table [0, 1, 2, 22, 23 s] intercepts 20s gap (> 10s limit) -> 3s * 10mA / 3600 = 0.0083333 mAh
+    const gap20Csv = [
+      'Time(s),Voltage(V),Current(mA)',
+      '0,3.20,10.0',
+      '1,3.21,10.0',
+      '2,3.22,10.0',
+      '22,3.80,10.0',
+      '23,3.81,10.0',
+    ].join('\n');
+    const gap20Ds = await parseCyclingDatasetBytes('twenty_sec_gap.csv', utf8(gap20Csv));
+    expect(gap20Ds.branches[0].hadTimeGap).toBe(true);
+    expect(gap20Ds.warnings.some((w) => w.includes('time_gap_detected'))).toBe(true);
+    const gap20An = analyzeCyclingDataset(gap20Ds);
+    expect(gap20An.cycleRows[0].qChargeMah).toBeCloseTo(30 / 3600, 6);
+    expect(gap20An.cycleRows[0].qcFlags).toContain('time_gap_detected');
+  });
+
+  it('Regression B11, B12 & B15 (Round 2.3): matches 68cb1a2 cyc-<sha256> ID for bare filenames and renders clean chart headers & 24x24 borderless icon buttons', () => {
+    // B11: exact byte-for-byte match with 68cb1a2 on bare filenames
+    expect(deriveCyclingDatasetId('cell_cycle.csv')).toBe(
+      `cyc-${sha256Hex('cycling-dataset-id-v1\0cell_cycle.csv').slice(0, 16)}`,
+    );
+
+    const demo = createCyclingRateDemoDataset();
+    const legacyIdSettings = {
+      ...createDefaultCyclingDatasetSettings(demo, {
+        activeMassMg: 18.5,
+        nominalOneCMa: CYCLING_DEMO_NOMINAL_ONE_C_MA,
+      }),
+      datasetId: 'legacy-non-hashed-id',
+    };
+    const html = renderToStaticMarkup(
+      createElement(CyclingTab, {
+        datasets: [demo],
+        setDatasets: () => undefined,
+        settingsByDatasetId: { 'legacy-non-hashed-id': legacyIdSettings },
+        setSettingsByDatasetId: () => undefined,
+        selectedDatasetId: demo.datasetId,
+        setSelectedDatasetId: () => undefined,
+        onNotify: () => undefined,
+      }),
+    );
+
+    // B12: Migrated setting from legacy ID with matching contentSignature (18.5 mg)
+    expect(html).toContain('value="18.5"');
+    // B15: Redundant subtitle spans removed from .ecm-chart-card__head
+    expect(html).not.toContain('实线：充电 / 虚线：放电');
+    expect(html).not.toContain('Savitzky–Golay 二阶多项式解析导数（自动剥离 CV 恒压拖尾）');
+    // Section & chart titles carry explicit 18px / 600 styling
+    expect(html).toContain('font-size:18px;font-weight:600');
+    // Standalone remove icon button uses 24x24px transparent borderless container
+    expect(html).toContain('width:24px;height:24px;padding:0;border:none;background:transparent');
   });
 });

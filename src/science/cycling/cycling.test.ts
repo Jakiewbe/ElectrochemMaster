@@ -552,6 +552,7 @@ describe('science/cycling analytical Savitzky-Golay & ICA/DVA oracles', () => {
       capacityMah: [0, 1.0, 2.0, 2.4, 2.6],
       hasCvHoldTail: true,
       cvTailStartIndex: 2,
+      cvTailStartIsExclusive: true,
       hadTimeGap: false,
     };
 
@@ -559,10 +560,146 @@ describe('science/cycling analytical Savitzky-Golay & ICA/DVA oracles', () => {
     expect(res2.strippedCvPoints).toBe(3); // 5 - 2 = 3 stripped points
     expect(res2.qcFlags).toContain('cv_hold_stripped');
 
-    const res3 = computeBranchIcaDva({ ...shortBranch, cvTailStartIndex: 3 }, { requestedBinMv: 20, sgWindow: 5 });
+    const res3 = computeBranchIcaDva(
+      { ...shortBranch, cvTailStartIndex: 3, cvTailStartIsExclusive: true },
+      { requestedBinMv: 20, sgWindow: 5 },
+    );
     expect(res3.strippedCvPoints).toBe(2); // 5 - 3 = 2 stripped points
     expect(res3.qcFlags).toContain('cv_hold_stripped');
     expect(res3.dQdV.length).toBeGreaterThan(0);
     expect(res3.dQdV.every((v) => Number.isFinite(v) && v < 5)).toBe(true);
+  });
+
+  it('Regression B1 (Round 2.3): retention baseline skips partial half-cycles and never substitutes opposite-polarity capacity on missing branches', () => {
+    const partialEndsDataset: CyclingDataset = {
+      schemaVersion: 'cycling-dataset-v1',
+      datasetId: 'cyc-b1-partial-ends',
+      fileName: 'b1_partial_ends.csv',
+      contentSignature: 'sig-b1',
+      sourceFormat: 'tabular_csv',
+      capacityConvention: 'per_step_or_half_cycle',
+      cycleNumberSource: 'explicit_column',
+      totalRecords: 12,
+      cycleNumbers: [4, 5, 6],
+      firstActivePolarity: 'discharge',
+      branches: [
+        {
+          cycleNumber: 4,
+          polarity: 'discharge',
+          branchOrder: 0,
+          stepIndices: [1],
+          timeS: [0, 60, 120],
+          voltageV: [3.3, 3.15, 3.0],
+          currentMa: [-5, -5, -5],
+          capacityMah: [0, 0.5, 1.0],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          cvTailStartIsExclusive: true,
+          hadTimeGap: false,
+        },
+        {
+          cycleNumber: 5,
+          polarity: 'charge',
+          branchOrder: 1,
+          stepIndices: [2],
+          timeS: [130, 490, 850],
+          voltageV: [3.1, 3.7, 4.2],
+          currentMa: [5, 5, 5],
+          capacityMah: [0, 5.0, 10.0],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          cvTailStartIsExclusive: true,
+          hadTimeGap: false,
+        },
+        {
+          cycleNumber: 5,
+          polarity: 'discharge',
+          branchOrder: 2,
+          stepIndices: [3],
+          timeS: [860, 1184, 1508],
+          voltageV: [4.15, 3.6, 3.0],
+          currentMa: [-5, -5, -5],
+          capacityMah: [0, 4.5, 9.0],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          cvTailStartIsExclusive: true,
+          hadTimeGap: false,
+        },
+        {
+          cycleNumber: 6,
+          polarity: 'charge',
+          branchOrder: 3,
+          stepIndices: [4],
+          timeS: [1520, 1880, 2240],
+          voltageV: [3.1, 3.72, 4.2],
+          currentMa: [5, 5, 5],
+          capacityMah: [0, 5.0, 10.0],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          cvTailStartIsExclusive: true,
+          hadTimeGap: false,
+        },
+      ],
+      metadata: {
+        instrumentId: 'Test',
+        channelId: '1',
+        activeMassMg: 10,
+        currentRangeMa: 10,
+        voltageRangeV: 5,
+        remark: null,
+        parserProfileId: 'test',
+      },
+      warnings: [],
+    };
+
+    const res = analyzeCyclingDataset(partialEndsDataset);
+    expect(res.baselineCycleUsed).toBe(5);
+    expect(res.baselineCapacityMah).toBeCloseTo(9.0, 6);
+    expect(res.cycleRows.map((r) => r.cycleNumber)).toEqual([4, 5, 6]);
+    expect(res.cycleRows[0].isPartialCycle).toBe(true);
+    expect(res.cycleRows[0].retentionPct).toBeNull();
+    expect(res.cycleRows[1].isPartialCycle).toBe(false);
+    expect(res.cycleRows[1].retentionPct).toBeCloseTo(100.0, 6);
+    expect(res.cycleRows[2].isPartialCycle).toBe(true);
+    expect(res.cycleRows[2].retentionPct).toBeNull();
+  });
+
+  it('Regression B9 (Round 2.3): legacy 68cb1a2 inclusive cvTailStartIndex archive matches newly parsed cvTailStartIsExclusive=true trace 100% including 3.06 V endpoint', () => {
+    const voltageV = [3.0, 3.01, 3.02, 3.03, 3.04, 3.05, 3.06, 3.06, 3.06, 3.06];
+    const currentMa = [10, 10, 10, 10, 10, 10, 10, 4.0, 1.5, 0.4];
+    const capacityMah = [0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.35, 1.42, 1.45];
+    const timeS = [0, 72, 144, 216, 288, 360, 432, 532, 632, 732];
+
+    // Legacy 68cb1a2 snapshot stored inclusive index of last CC point (index 6 -> 3.06 V), no cvTailStartIsExclusive
+    const legacyBranch: CycleBranchTrace = {
+      cycleNumber: 1,
+      polarity: 'charge',
+      branchOrder: 0,
+      stepIndices: [1, 2],
+      timeS,
+      voltageV,
+      currentMa,
+      capacityMah,
+      hasCvHoldTail: true,
+      cvTailStartIndex: 6,
+      hadTimeGap: false,
+    };
+
+    // Modern parsed branch stores exclusive index of first CV point (index 7) with cvTailStartIsExclusive: true
+    const modernBranch: CycleBranchTrace = {
+      ...legacyBranch,
+      cvTailStartIndex: 7,
+      cvTailStartIsExclusive: true,
+    };
+
+    const icaLegacy = computeBranchIcaDva(legacyBranch, { requestedBinMv: 5, sgWindow: 5 });
+    const icaModern = computeBranchIcaDva(modernBranch, { requestedBinMv: 5, sgWindow: 5 });
+
+    expect(icaLegacy.strippedCvPoints).toBe(3);
+    expect(icaModern.strippedCvPoints).toBe(3);
+    expect(icaLegacy.voltageGridV[icaLegacy.voltageGridV.length - 1]).toBeCloseTo(3.06, 5);
+    expect(icaLegacy.voltageGridV).toEqual(icaModern.voltageGridV);
+    expect(icaLegacy.dQdV).toEqual(icaModern.dQdV);
+    expect(icaLegacy.dVdQ).toEqual(icaModern.dVdQ);
   });
 });

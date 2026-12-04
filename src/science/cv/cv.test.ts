@@ -543,4 +543,93 @@ describe('CV physics engine analytic oracles & QC guards', () => {
     expect(res.dunn.qcStatus).toBe('pass');
     expect(res.dunn.boundedEnvelopeCapPct).toBeCloseTo(100, 8);
   });
+
+  it('regression #4 (B5): detects 1% small Gaussian redox peaks on high flat or sloping backgrounds under linear_prepeak while still rejecting monotonic/RC box CVs', () => {
+    const v0Vs = 0.001; // 1.0 mV/s reference
+    const rates = [0.5, 1.0, 2.0, 5.0];
+
+    // Case A: 1.00 A flat background + 0.01 A (1%) Gaussian peak at 0.400 V (anodic) and 0.340 V (cathodic)
+    const flatBgSmallPeakCurves = rates.map((r, idx) =>
+      buildSyntheticLoopCurve({
+        id: `b5-flat-${idx}`,
+        scanRateMvPerS: r,
+        eMin: 0.0,
+        eMax: 0.8,
+        stepV: 0.004,
+        anodicFn: (e, vVs) =>
+          1.0 + 0.01 * Math.sqrt(vVs / v0Vs) * Math.exp(-(((e - 0.4) / 0.028) ** 2)),
+        cathodicFn: (e, vVs) =>
+          -1.0 - 0.01 * Math.sqrt(vVs / v0Vs) * Math.exp(-(((e - 0.34) / 0.028) ** 2)),
+      }),
+    );
+
+    const flatRes = analyzeCvSuite({
+      curves: flatBgSmallPeakCurves,
+      config: { baselineMode: 'linear_prepeak' },
+    });
+    expect(flatRes.curves[1].epaV).toBeCloseTo(0.4, 6);
+    expect(flatRes.curves[1].epcV).toBeCloseTo(0.34, 6);
+    expect(flatRes.curves[1].ipaA).toBeCloseTo(0.01, 6);
+    expect(flatRes.curves[1].ipcA).toBeCloseTo(-0.01, 6);
+    expect(flatRes.bValue.anodic.bValue).toBeCloseTo(0.5, 4);
+    expect(flatRes.bValue.cathodic.bValue).toBeCloseTo(0.5, 4);
+
+    // Case B: Steep linear sloping background (raw dI/dE > 0 everywhere) masking raw local extremum
+    const slopedSmallPeakCurves = rates.map((r, idx) =>
+      buildSyntheticLoopCurve({
+        id: `b5-sloped-${idx}`,
+        scanRateMvPerS: r,
+        eMin: 0.0,
+        eMax: 1.0,
+        stepV: 0.004,
+        anodicFn: (e, vVs) =>
+          1.0 + 0.55 * e + 0.012 * Math.sqrt(vVs / v0Vs) * Math.exp(-(((e - 0.5) / 0.032) ** 2)),
+        cathodicFn: (e, vVs) =>
+          -(1.0 + 0.55 * (1.0 - e)) -
+          0.012 * Math.sqrt(vVs / v0Vs) * Math.exp(-(((e - 0.44) / 0.032) ** 2)),
+      }),
+    );
+
+    const slopedRes = analyzeCvSuite({
+      curves: slopedSmallPeakCurves,
+      config: { baselineMode: 'linear_prepeak' },
+    });
+    expect(slopedRes.curves[1].epaV).toBeCloseTo(0.5, 2);
+    expect(slopedRes.curves[1].epcV).toBeCloseTo(0.44, 2);
+    expect(slopedRes.bValue.anodic.bValue).toBeCloseTo(0.5, 2);
+    expect(slopedRes.bValue.cathodic.bValue).toBeCloseTo(0.5, 2);
+
+    // Case C: Monotonic tilted box, concave RC charging tail & convex exponential tail must still be strictly rejected
+    for (const [tag, fn] of [
+      ['tilted-box', (e: number, vVs: number) => (0.25 + 0.15 * e) * vVs],
+      ['rc-concave', (e: number, vVs: number) => 0.3 * vVs * (1 - Math.exp(-e / 0.15))],
+      ['exp-convex', (e: number, vVs: number) => 0.1 * vVs * (Math.exp(e / 0.35) - 1)],
+    ] as const) {
+      const noPeakCurves = [1, 2, 5].map((r, idx) =>
+        buildSyntheticLoopCurve({
+          id: `${tag}-${idx}`,
+          scanRateMvPerS: r,
+          eMin: 0.0,
+          eMax: 1.0,
+          stepV: 0.005,
+          anodicFn: fn,
+          cathodicFn: (e, vVs) => -fn(1.0 - e, vVs),
+        }),
+      );
+      const rej = analyzeCvSuite({
+        curves: noPeakCurves,
+        config: {
+          baselineMode: 'linear_prepeak',
+          electronCount: 1,
+          electrodeAreaValue: 1.0,
+          concentrationValue: 0.02,
+          temperatureC: 25,
+        },
+      });
+      expect(rej.curves[0].epaV).toBeNull();
+      expect(rej.curves[0].ipaA).toBeNull();
+      expect(rej.bValue.qcStatus).toBe('rejected');
+      expect(rej.randlesSevcik.qcStatus).toBe('rejected');
+    }
+  });
 });

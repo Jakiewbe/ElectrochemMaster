@@ -1,9 +1,5 @@
 import type {
-  CvCycleData,
-  CvDetectedSignConvention,
-  CvParsedCurve,
-  CvScanRateSource,
-  CvSweepBranch,
+  CvCycleData, CvDetectedSignConvention, CvParsedCurve, CvScanRateSource, CvSweepBranch,
 } from '../../science/cv';
 import { sha256Hex } from '../../science/hash';
 import { median } from '../../science/math/statistics';
@@ -12,36 +8,38 @@ import { normalizeDecimalToken, parseLocalizedNumber } from '../shared';
 
 export const CHI_BIN_CV_UNSUPPORTED_MESSAGE =
   'CHI 二进制 .bin 暂仅验证阻抗/恒流脉冲格式，请在 CHI 软件中另存为 .txt 或 .csv 文本导入 CV 曲线';
+export const CYCLING_STEP_TABLE_UNSUPPORTED_MESSAGE =
+  '检测到充放电/脉冲工步表头（Step_Type / 容量列），请切至循环充放电或脉冲工作台导入';
 
-export function normalizeCvFileKey(fileName: string): string {
-  return fileName.trim().replace(/\\/g, '/').toLowerCase();
+export const normalizeCvSourcePath = (rawPath: string): string =>
+  (rawPath.trim() || 'unnamed_cv.txt').replace(/\\/g, '/').replace(/\/+/g, '/');
+
+export function extractCvBaseName(rawPath: string): string {
+  const norm = normalizeCvSourcePath(rawPath);
+  const slashIdx = norm.lastIndexOf('/');
+  return slashIdx >= 0 ? norm.slice(slashIdx + 1) || 'unnamed_cv.txt' : norm;
 }
 
+export const normalizeCvFileKey = (input: string | Pick<CvParsedCurve, 'fileName' | 'sourcePath'>): string =>
+  normalizeCvSourcePath(typeof input === 'string' ? input : (input.sourcePath ?? input.fileName)).toLowerCase();
+
+export const computeExpectedCvCurveId = (input: string | Pick<CvParsedCurve, 'fileName' | 'sourcePath'>, ordinal = 0): string =>
+  `cv-${sha256Hex(normalizeCvFileKey(input)).slice(0, 16)}-${ordinal}`;
+
 interface RawCvPoint {
-  potentialV: number;
-  currentA: number;
-  timeS: number | null;
-  cycleHint: number | null;
-  segmentHint: number | null;
-  scanRateHintMvPerS: number | null;
+  potentialV: number; currentA: number; timeS: number | null;
+  cycleHint: number | null; segmentHint: number | null; scanRateHintMvPerS: number | null;
 }
 
 const rawPt = (
-  potentialV: number,
-  currentA: number,
-  timeS: number | null = null,
-  cycleHint: number | null = null,
-  segmentHint: number | null = null,
-  scanRateHintMvPerS: number | null = null,
+  potentialV: number, currentA: number, timeS: number | null = null,
+  cycleHint: number | null = null, segmentHint: number | null = null, scanRateHintMvPerS: number | null = null,
 ): RawCvPoint => ({ potentialV, currentA, timeS, cycleHint, segmentHint, scanRateHintMvPerS });
 
 interface FileParseMeta {
-  fileName: string;
-  fileHash: string;
-  sourceFormat: CvParsedCurve['sourceFormat'];
-  activeMassMg: number | null;
-  electrodeAreaCm2: number | null;
-  detectedSignConvention: CvDetectedSignConvention;
+  fileName: string; sourcePath: string; fileHash: string;
+  sourceFormat: CvParsedCurve['sourceFormat']; activeMassMg: number | null;
+  electrodeAreaCm2: number | null; detectedSignConvention: CvDetectedSignConvention;
 }
 
 function decodeCvText(bytes: Uint8Array): string {
@@ -63,6 +61,30 @@ function hasBinaryNullBytes(bytes: Uint8Array): boolean {
   let nulCount = 0;
   for (let i = 0; i < Math.min(bytes.length, 512); i += 1) if (bytes[i] === 0) nulCount += 1;
   return nulCount >= 2;
+}
+
+/**
+ * Quote-aware RFC-4180 logical line splitter preserving `\r\n` / `\n` / `\r` inside `"..."` fields
+ * and handling `""` escaped quotes.
+ */
+export function splitLogicalCsvLines(rawText: string): string[] {
+  const lines: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < rawText.length; i += 1) {
+    const ch = rawText[i];
+    if (ch === '"') {
+      cur += ch;
+      if (inQuotes && rawText[i + 1] === '"') { cur += '"'; i += 1; }
+      else inQuotes = !inQuotes;
+    } else if (!inQuotes && (ch === '\r' || ch === '\n')) {
+      if (ch === '\r' && rawText[i + 1] === '\n') i += 1;
+      lines.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  if (cur.length > 0 || rawText.endsWith('\n') || rawText.endsWith('\r')) lines.push(cur);
+  return lines;
 }
 
 /**
@@ -442,8 +464,7 @@ function finalizeCurve(
 
   // Always preserve raw unflipped file currents (`normalizedToIupac: false`).
   const cycles = segmentCycles(points);
-  const fileKeyHash = sha256Hex(normalizeCvFileKey(meta.fileName)).slice(0, 16);
-  const curveId = `cv-${fileKeyHash}-${ordinal}`;
+  const curveId = computeExpectedCvCurveId(meta.sourcePath, ordinal);
   const contentSignature = total === 1 ? meta.fileHash : sha256Hex(`${meta.fileHash}#curve-${ordinal}`);
   const effectiveRate = nominalScanRateMvPerS ?? empiricalScanRateMvPerS;
   const stem = meta.fileName.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
@@ -452,6 +473,7 @@ function finalizeCurve(
     curveId,
     label: opts.labelHint ?? (effectiveRate !== null ? `${stem} (${Number(effectiveRate.toPrecision(4))} mV/s)` : stem),
     fileName: meta.fileName,
+    sourcePath: meta.sourcePath,
     contentSignature,
     sourceFormat: meta.sourceFormat,
     nominalScanRateMvPerS,
@@ -547,7 +569,7 @@ function parseHeaderMassAndArea(metaLines: readonly string[]): { activeMassMg: n
   return { activeMassMg, electrodeAreaCm2 };
 }
 
-function parseBiologicMptCv(fileName: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
+function parseBiologicMptCv(fileName: string, sourcePath: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
   let headerLineCount: number | null = null;
   for (let i = 1; i < Math.min(rawLines.length, 20); i += 1) {
     const m = /^Nb header lines\s*:\s*(\d+)/i.exec(rawLines[i].trim());
@@ -603,12 +625,8 @@ function parseBiologicMptCv(fileName: string, fileHash: string, rawLines: readon
   const headerScanRates = parseBiologicHeaderScanRatesMvPerS(metaLines);
   const { activeMassMg, electrodeAreaCm2 } = parseHeaderMassAndArea(metaLines);
   const meta: FileParseMeta = {
-    fileName,
-    fileHash,
-    sourceFormat: 'biologic_mpt',
-    activeMassMg,
-    electrodeAreaCm2,
-    detectedSignConvention: detectExplicitHeaderSignConvention(metaLines),
+    fileName, sourcePath, fileHash, sourceFormat: 'biologic_mpt',
+    activeMassMg, electrodeAreaCm2, detectedSignConvention: detectExplicitHeaderSignConvention(metaLines),
   };
 
   const points: RawCvPoint[] = [];
@@ -666,7 +684,7 @@ const isChiCvText = (lines: readonly string[]): boolean => {
   return /(?:Cyclic Voltammetry|Linear Sweep Voltammetry)/i.test(head) || (/Scan Rate\s*\(\s*(?:(?:m|u|µ|μ)?V\/s)\s*\)\s*=/i.test(head) && /Potential\/m?V/i.test(head));
 };
 
-function parseChiCvText(fileName: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
+function parseChiCvText(fileName: string, sourcePath: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
   let headerRateMvPerS: number | null = null;
   let dataHeaderIdx = -1;
   for (let i = 0; i < Math.min(rawLines.length, 80); i += 1) {
@@ -721,16 +739,26 @@ function parseChiCvText(fileName: string, fileHash: string, rawLines: readonly s
   if (points.length < 4) throw new Error(`CHI CV 文件有效采样点不足 (< 4): ${fileName}`);
 
   return [finalizeCurve(
-    {
-      fileName,
-      fileHash,
-      sourceFormat: 'chi_txt',
-      activeMassMg,
-      electrodeAreaCm2,
-      detectedSignConvention: detectExplicitHeaderSignConvention(metaLines),
-    },
+    { fileName, sourcePath, fileHash, sourceFormat: 'chi_txt', activeMassMg, electrodeAreaCm2, detectedSignConvention: detectExplicitHeaderSignConvention(metaLines) },
     points, headerRateMvPerS, { filenameRate: extractScanRateMvPerSFromName(fileName) },
   )];
+}
+
+function isCyclingOrPulseStepHeader(cell: string): boolean {
+  const norm = normalizeHeaderCell(cell);
+  return (
+    /\b(?:step_type|steptype|step\s+type|step_index|stepindex|step\s+index|step_id|step\s+no|step_time|steptime|step\s+time)\b/.test(norm) ||
+    /\b(?:charge_cap(?:acity)?|discharge_cap(?:acity)?|chg_cap(?:acity)?|dchg_cap(?:acity)?|charge\s+capacity|discharge\s+capacity|specific\s+capacity|areal\s+capacity)\b/.test(norm) ||
+    /(?:工步类型|工步序号|工步号|工步时间|步次|充电容量|放电容量|比容量|库伦效率)/.test(norm)
+  );
+}
+
+function hasExplicitCvMarker(metaLines: readonly string[], headers: readonly string[]): boolean {
+  if (/(?:\bcyclic\s+voltammetry\b|\blinear\s+sweep\s+voltammetry\b|循环伏安)/i.test(metaLines.join('\n'))) return true;
+  return headers.some((h) => {
+    const n = normalizeHeaderCell(h);
+    return /\b(?:scan\s*rate|scan_rate|scanrate|de\/dt)\b/.test(n) || n.includes('扫速');
+  });
 }
 
 function classifyPotentialScale(header: string, unitHint = ''): number | null {
@@ -748,14 +776,16 @@ function classifyCurrentScale(header: string, unitHint = ''): number | null {
   return /(?:\/|\(|\b)na(?:\)|\]|\b)/.test(h) ? 1e-9 : 1;
 }
 
-function parseGenericTabularCv(fileName: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
+function parseGenericTabularCv(fileName: string, sourcePath: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
   let headerIdx = -1;
   let delimiter: '\t' | ';' | ',' | ' ' = ',';
+  let sawCyclingStepHeader = false;
   for (let i = 0; i < Math.min(rawLines.length, 60); i += 1) {
     const trimmed = rawLines[i].trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const candDelim = detectCsvDelimiter(trimmed);
     const cells = splitDelimitedLine(trimmed, candDelim);
+    if (cells.length >= 2 && cells.some(isCyclingOrPulseStepHeader)) sawCyclingStepHeader = true;
     if (
       cells.length >= 2 &&
       cells.some((c) => classifyPotentialScale(c) !== null) &&
@@ -764,18 +794,20 @@ function parseGenericTabularCv(fileName: string, fileHash: string, rawLines: rea
       headerIdx = i; delimiter = candDelim; break;
     }
   }
-  if (headerIdx === -1) throw new Error(`未能识别 CV 数据列 (需包含 Potential/V 与 Current/mA|A|uA 列): ${fileName}`);
+  if (headerIdx === -1) {
+    if (sawCyclingStepHeader) throw new Error(`${CYCLING_STEP_TABLE_UNSUPPORTED_MESSAGE}: ${sourcePath}`);
+    throw new Error(`未能识别 CV 数据列 (需包含 Potential/V 与 Current/mA|A|uA 列): ${sourcePath}`);
+  }
 
   const headers = splitDelimitedLine(rawLines[headerIdx], delimiter);
   const metaLines = rawLines.slice(0, headerIdx);
+  if (headers.some(isCyclingOrPulseStepHeader) && !hasExplicitCvMarker(metaLines, headers)) {
+    throw new Error(`${CYCLING_STEP_TABLE_UNSUPPORTED_MESSAGE}: ${sourcePath}`);
+  }
   const { activeMassMg, electrodeAreaCm2 } = parseHeaderMassAndArea(metaLines);
   const meta: FileParseMeta = {
-    fileName,
-    fileHash,
-    sourceFormat: 'tabular',
-    activeMassMg,
-    electrodeAreaCm2,
-    detectedSignConvention: detectExplicitHeaderSignConvention(metaLines),
+    fileName, sourcePath, fileHash, sourceFormat: 'tabular',
+    activeMassMg, electrodeAreaCm2, detectedSignConvention: detectExplicitHeaderSignConvention(metaLines),
   };
 
   let dataStartIdx = headerIdx + 1;
@@ -885,16 +917,22 @@ function parseGenericTabularCv(fileName: string, fileHash: string, rawLines: rea
 }
 
 export function parseCvFileBytes(fileName: string, bytes: Uint8Array): CvParsedCurve[] {
-  const cleanName = fileName.trim() || 'unnamed_cv.txt';
-  if (/\.bin$/i.test(cleanName)) throw new Error(CHI_BIN_CV_UNSUPPORTED_MESSAGE);
-  if (bytes.byteLength === 0) throw new Error(`CV 文件为空 (0 字节): ${cleanName}`);
+  const sourcePath = normalizeCvSourcePath(fileName);
+  const baseName = extractCvBaseName(sourcePath);
+  if (/\.bin$/i.test(baseName)) throw new Error(CHI_BIN_CV_UNSUPPORTED_MESSAGE);
+  if (bytes.byteLength === 0) throw new Error(`CV 文件为空 (0 字节): ${sourcePath}`);
   if (hasBinaryNullBytes(bytes)) throw new Error(CHI_BIN_CV_UNSUPPORTED_MESSAGE);
 
   const fileHash = sha256Hex(bytes);
-  const rawLines = decodeCvText(bytes).split(/\r\n|\n|\r/);
-  const firstNonEmpty = rawLines.find((l) => l.trim() !== '')?.replace(/^\uFEFF/, '').trim() ?? '';
+  const decoded = decodeCvText(bytes);
+  const physicalLines = decoded.split(/\r\n|\n|\r/);
+  const firstNonEmpty = physicalLines.find((l) => l.trim() !== '')?.replace(/^\uFEFF/, '').trim() ?? '';
 
-  if (isBiologicMptBytes(bytes) || firstNonEmpty.startsWith('EC-Lab ASCII FILE')) return parseBiologicMptCv(cleanName, fileHash, rawLines);
-  if (isChiCvText(rawLines)) return parseChiCvText(cleanName, fileHash, rawLines);
-  return parseGenericTabularCv(cleanName, fileHash, rawLines);
+  if (isBiologicMptBytes(bytes) || firstNonEmpty.startsWith('EC-Lab ASCII FILE')) {
+    return parseBiologicMptCv(baseName, sourcePath, fileHash, physicalLines);
+  }
+  const logicalLines = splitLogicalCsvLines(decoded);
+  const tableLines = logicalLines.length < 2 && physicalLines.length >= 4 ? physicalLines : logicalLines;
+  if (isChiCvText(tableLines)) return parseChiCvText(baseName, sourcePath, fileHash, tableLines);
+  return parseGenericTabularCv(baseName, sourcePath, fileHash, tableLines);
 }

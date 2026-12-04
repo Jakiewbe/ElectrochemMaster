@@ -60,6 +60,11 @@ function paddedBounds(
 }
 
 const PAD = { l: 64, r: 20, t: 16, b: 40 } as const;
+const CHART_CARD_STYLE = { padding: 16, gap: 12, borderRadius: 12 } as const;
+const CHART_HEAD_STYLE = { gap: 12, alignItems: 'center' } as const;
+const CHART_TITLE_STYLE = { margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.3 } as const;
+const CHART_LEGEND_STYLE = { gap: 8, fontVariantNumeric: 'tabular-nums' } as const;
+const CHART_READOUT_STYLE = { gap: 12, fontVariantNumeric: 'tabular-nums' } as const;
 
 function ScientificSvgFrame({
   width,
@@ -228,13 +233,10 @@ export function MultiScanCvChart({
   };
 
   return (
-    <div className="ecm-chart-card">
-      <div className="ecm-chart-card__head">
-        <div>
-          <strong>多扫速循环伏安叠图</strong>
-          <span>IUPAC 阳极正电流约定 · 自动定峰标记</span>
-        </div>
-        <div className="ecm-chart-card__legend">
+    <div className="ecm-chart-card" style={CHART_CARD_STYLE}>
+      <div className="ecm-chart-card__head" style={CHART_HEAD_STYLE}>
+        <h3 style={CHART_TITLE_STYLE}>多扫速循环伏安叠图</h3>
+        <div className="ecm-chart-card__legend" style={CHART_LEGEND_STYLE}>
           {visible.slice(0, 6).map((c, idx) => (
             <span key={c.curveId} className="ecm-legend-chip">
               <i style={{ background: SERIES_PALETTE[idx % SERIES_PALETTE.length] }} />
@@ -291,7 +293,7 @@ export function MultiScanCvChart({
           })}
         </ScientificSvgFrame>
 
-        <div className={`ecm-hover-readout ${hoverInfo ? '' : 'is-idle'}`}>
+        <div className={`ecm-hover-readout ${hoverInfo ? '' : 'is-idle'}`} style={CHART_READOUT_STYLE}>
           {hoverInfo ? (
             <>
               <strong>{hoverInfo.label}</strong>
@@ -335,13 +337,10 @@ export function BValueLogLogChart({ bValue }: { bValue: CvBValueSuiteResult }) {
     br.bValue !== null ? `${br.bValue.toFixed(3)}${br.ci95HalfWidth !== null ? ` ± ${br.ci95HalfWidth.toFixed(3)}` : ''}` : '—';
 
   return (
-    <div className="ecm-chart-card">
-      <div className="ecm-chart-card__head">
-        <div>
-          <strong>幂律 b 值双对数拟合 (ln|i_p| vs ln v)</strong>
-          <span>Student-t 95% 置信区间 · 扩散 (0.5) / 电容 (1.0) 判据</span>
-        </div>
-        <div className="ecm-chart-card__legend">
+    <div className="ecm-chart-card" style={CHART_CARD_STYLE}>
+      <div className="ecm-chart-card__head" style={CHART_HEAD_STYLE}>
+        <h3 style={CHART_TITLE_STYLE}>幂律 b 值双对数拟合 (ln|i_p| vs ln v)</h3>
+        <div className="ecm-chart-card__legend" style={CHART_LEGEND_STYLE}>
           <span className="ecm-legend-dot is-cyan">阳极 b_a = {fmtB(bValue.anodic)}</span>
           <span className="ecm-legend-dot is-coral">阴极 b_c = {fmtB(bValue.cathodic)}</span>
           <QcBadge status={bValue.qcStatus} />
@@ -394,7 +393,7 @@ export function BValueLogLogChart({ bValue }: { bValue: CvBValueSuiteResult }) {
           ))}
         </ScientificSvgFrame>
 
-        <div className={`ecm-hover-readout ${hoverText ? '' : 'is-idle'}`}>
+        <div className={`ecm-hover-readout ${hoverText ? '' : 'is-idle'}`} style={CHART_READOUT_STYLE}>
           <span>
             {hoverText ??
               (bValue.anodic.bValue !== null
@@ -479,16 +478,14 @@ export function DunnEnvelopeChart({
   const hp = hoverIdx !== null ? pts[hoverIdx] : null;
 
   return (
-    <div className="ecm-chart-card">
-      <div className="ecm-chart-card__head">
-        <div>
-          <strong>{dunn.label}</strong>
-          <span>
-            包络截断占比: {dunn.boundedEnvelopeCapPct !== null ? `${dunn.boundedEnvelopeCapPct.toFixed(1)}%` : '—'} ·
-            代数积分占比: {dunn.rawAlgebraicCapPct !== null ? `${dunn.rawAlgebraicCapPct.toFixed(1)}%` : '—'}
+    <div className="ecm-chart-card" style={CHART_CARD_STYLE}>
+      <div className="ecm-chart-card__head" style={CHART_HEAD_STYLE}>
+        <h3 style={CHART_TITLE_STYLE}>{dunn.label}</h3>
+        <div className="ecm-chart-card__legend" style={CHART_LEGEND_STYLE}>
+          <span className="ecm-legend-dot is-cyan">
+            包络 {dunn.boundedEnvelopeCapPct !== null ? `${dunn.boundedEnvelopeCapPct.toFixed(1)}%` : '—'} · 代数{' '}
+            {dunn.rawAlgebraicCapPct !== null ? `${dunn.rawAlgebraicCapPct.toFixed(1)}%` : '—'}
           </span>
-        </div>
-        <div className="ecm-row-gap" style={{ gap: 8 }}>
           {availableRatesMvS.length > 0 && onSelectReferenceRate && (
             <select
               className="ecm-select ecm-select--compact"
@@ -551,7 +548,7 @@ export function DunnEnvelopeChart({
           )}
         </ScientificSvgFrame>
 
-        <div className={`ecm-hover-readout ${hp ? '' : 'is-idle'}`}>
+        <div className={`ecm-hover-readout ${hp ? '' : 'is-idle'}`} style={CHART_READOUT_STYLE}>
           {hp ? (
             <>
               <strong>E = {hp.potentialV.toFixed(4)} V</strong>
@@ -611,18 +608,15 @@ export function RandlesSevcikChart({ randlesSevcik }: { randlesSevcik: CvRandles
   const fmtD = (d: number | null) => (d !== null ? `${d.toExponential(2)} cm²/s` : '待补参数');
 
   return (
-    <div className="ecm-chart-card">
-      <div className="ecm-chart-card__head">
-        <div>
-          <strong>Randles–Ševčík 线性回归 (|i_p| vs v¹ᐟ²)</strong>
-          <span>D_CV(阳/阴): {fmtD(randlesSevcik.anodic.dCvCm2PerS)} / {fmtD(randlesSevcik.cathodic.dCvCm2PerS)}</span>
-        </div>
-        <div className="ecm-chart-card__legend">
+    <div className="ecm-chart-card" style={CHART_CARD_STYLE}>
+      <div className="ecm-chart-card__head" style={CHART_HEAD_STYLE}>
+        <h3 style={CHART_TITLE_STYLE}>Randles–Ševčík 线性回归 (|i_p| vs v¹ᐟ²)</h3>
+        <div className="ecm-chart-card__legend" style={CHART_LEGEND_STYLE}>
           <span className="ecm-legend-dot is-cyan">
-            S_a = {randlesSevcik.anodic.slopeAmpPerSqrtVs !== null ? `${fmtSci(randlesSevcik.anodic.slopeAmpPerSqrtVs * 1000, 4)} mA·s¹ᐟ²·V⁻¹ᐟ²` : '—'}
+            S_a = {randlesSevcik.anodic.slopeAmpPerSqrtVs !== null ? `${fmtSci(randlesSevcik.anodic.slopeAmpPerSqrtVs * 1000, 4)} mA·s¹ᐟ²·V⁻¹ᐟ²` : '—'} ({fmtD(randlesSevcik.anodic.dCvCm2PerS)})
           </span>
           <span className="ecm-legend-dot is-coral">
-            S_c = {randlesSevcik.cathodic.slopeAmpPerSqrtVs !== null ? `${fmtSci(randlesSevcik.cathodic.slopeAmpPerSqrtVs * 1000, 4)} mA·s¹ᐟ²·V⁻¹ᐟ²` : '—'}
+            S_c = {randlesSevcik.cathodic.slopeAmpPerSqrtVs !== null ? `${fmtSci(randlesSevcik.cathodic.slopeAmpPerSqrtVs * 1000, 4)} mA·s¹ᐟ²·V⁻¹ᐟ²` : '—'} ({fmtD(randlesSevcik.cathodic.dCvCm2PerS)})
           </span>
           <QcBadge status={randlesSevcik.qcStatus} />
         </div>
@@ -675,7 +669,7 @@ export function RandlesSevcikChart({ randlesSevcik }: { randlesSevcik: CvRandles
           ))}
         </ScientificSvgFrame>
 
-        <div className={`ecm-hover-readout ${hoverText ? '' : 'is-idle'}`}>
+        <div className={`ecm-hover-readout ${hoverText ? '' : 'is-idle'}`} style={CHART_READOUT_STYLE}>
           <span>
             {hoverText ??
               (randlesSevcik.qcMessages[0] ??

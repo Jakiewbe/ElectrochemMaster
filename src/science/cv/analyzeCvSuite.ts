@@ -1,37 +1,15 @@
 import {
-  FARADAY_C_PER_MOL,
-  GAS_CONSTANT_J_PER_MOL_K,
-  areaToCm2,
-  areaToSquareMeters,
-  celsiusToKelvin,
-  concentrationToMolPerM3,
-  diffusivityM2sToCm2s,
+  FARADAY_C_PER_MOL, GAS_CONSTANT_J_PER_MOL_K, areaToCm2, areaToSquareMeters,
+  celsiusToKelvin, concentrationToMolPerM3, diffusivityM2sToCm2s,
 } from '../eisDerived';
 import { linearRegression, median } from '../math/statistics';
 import {
-  DEFAULT_CV_SUITE_CONFIG,
-  DUNN_CONTRIBUTION_LABEL,
-  RANDLES_SEVCIK_COEFF,
-  REVERSIBLE_DELTA_EP_FACTOR,
-  type CvBValueSuiteResult,
-  type CvBaselineMode,
-  type CvCurveAnalysisEntry,
-  type CvCycleData,
-  type CvDetectedSignConvention,
-  type CvDunnDeconvolutionResult,
-  type CvDunnGridPoint,
-  type CvParsedCurve,
-  type CvPeakFitDetail,
-  type CvPowerLawBranchResult,
-  type CvPowerLawPoint,
-  type CvQcStatus,
-  type CvRandlesSevcikBranchResult,
-  type CvRandlesSevcikPoint,
-  type CvRandlesSevcikSuiteResult,
-  type CvSignConventionMode,
-  type CvSuiteAnalysisInput,
-  type CvSuiteAnalysisResult,
-  type CvSuiteConfig,
+  DEFAULT_CV_SUITE_CONFIG, DUNN_CONTRIBUTION_LABEL, RANDLES_SEVCIK_COEFF, REVERSIBLE_DELTA_EP_FACTOR,
+  type CvBValueSuiteResult, type CvBaselineMode, type CvCurveAnalysisEntry, type CvCycleData,
+  type CvDetectedSignConvention, type CvDunnDeconvolutionResult, type CvDunnGridPoint, type CvParsedCurve,
+  type CvPeakFitDetail, type CvPowerLawBranchResult, type CvPowerLawPoint, type CvQcStatus,
+  type CvRandlesSevcikBranchResult, type CvRandlesSevcikPoint, type CvRandlesSevcikSuiteResult,
+  type CvSignConventionMode, type CvSuiteAnalysisInput, type CvSuiteAnalysisResult, type CvSuiteConfig,
 } from './types';
 
 /** Exact two-sided 95% Student-t critical values t_{0.975, dof} for dof = 1..30. */
@@ -42,10 +20,7 @@ const STUDENT_T_975_TABLE = [
   '2.1199052992210112,2.1098155778331806,2.10092204024096,2.093024054408263,2.0859634472658364',
   '2.079613844727662,2.0738730679040147,2.0686576104190406,2.0638985616280105,2.059538552753294',
   '2.055529438642871,2.0518305164802833,2.048407141795244,2.045229642132703,2.0422724563012373',
-]
-  .join(',')
-  .split(',')
-  .map(Number);
+].join(',').split(',').map(Number);
 
 const Z_975 = 1.959963984540054;
 const MIN_SCAN_RATE_TIER_REL_DIFF = 0.02;
@@ -62,13 +37,9 @@ export function studentT975(dof: number): number {
   const z5 = z3 * z2;
   const z7 = z5 * z2;
   const z9 = z7 * z2;
-  return (
-    z +
-    (z3 + z) / (4 * nu) +
-    (5 * z5 + 16 * z3 + 3 * z) / (96 * nu * nu) +
+  return z + (z3 + z) / (4 * nu) + (5 * z5 + 16 * z3 + 3 * z) / (96 * nu * nu) +
     (3 * z7 + 19 * z5 + 17 * z3 - 15 * z) / (384 * nu ** 3) +
-    (79 * z9 + 776 * z7 + 1482 * z5 - 1920 * z3 - 945 * z) / (92160 * nu ** 4)
-  );
+    (79 * z9 + 776 * z7 + 1482 * z5 - 1920 * z3 - 945 * z) / (92160 * nu ** 4);
 }
 
 const mergeQc = (a: CvQcStatus, b: CvQcStatus): CvQcStatus =>
@@ -272,6 +243,8 @@ function extractBranchPeak(
   const m = eligible.length;
   const yElig = new Float64Array(m);
   let scaleY = 0;
+  let minYElig = Number.POSITIVE_INFINITY;
+  let maxYElig = Number.NEGATIVE_INFINITY;
   let maxAnyPos = -1;
   let maxAnyVal = Number.NEGATIVE_INFINITY;
   for (let p = 0; p < m; p += 1) {
@@ -279,12 +252,15 @@ function extractBranchPeak(
     yElig[p] = v;
     const av = Math.abs(v);
     if (av > scaleY) scaleY = av;
+    if (v < minYElig) minYElig = v;
+    if (v > maxYElig) maxYElig = v;
     if (v > 0 && v > maxAnyVal) {
       maxAnyVal = v;
       maxAnyPos = p;
     }
   }
-  if (maxAnyPos === -1 || !(scaleY > 0)) return null;
+  const yDynamicSpan = Number.isFinite(maxYElig - minYElig) ? Math.max(0, maxYElig - minYElig) : 0;
+  if (!(scaleY > 0) || (maxAnyPos === -1 && baselineMode !== 'linear_prepeak')) return null;
 
   const minLeftArr = new Float64Array(m);
   minLeftArr[0] = yElig[0];
@@ -299,9 +275,9 @@ function extractBranchPeak(
   const eWinSpan = Math.max(1e-12, eLast - eFirst);
   const yFirst = yElig[0];
   const yLast = yElig[m - 1];
-  const minChordProm = Math.max(1e-12, 0.02 * scaleY);
-  const minTopoProm = Math.max(1e-12, 0.01 * scaleY);
-  const tieTol = Math.max(1e-15, 1e-9 * scaleY);
+  const minChordProm = Math.max(1e-12, 1e-4 * scaleY, 0.02 * yDynamicSpan);
+  const minTopoProm = Math.max(1e-12, 1e-4 * scaleY, 0.01 * yDynamicSpan);
+  const tieTol = Math.max(1e-15, 1e-9 * Math.max(scaleY, yDynamicSpan));
 
   let peakIdx = -1;
   let bestVal = Number.NEGATIVE_INFINITY;
@@ -326,19 +302,65 @@ function extractBranchPeak(
     pos = posEnd + 1;
   }
 
+  // Stage B: when `linear_prepeak` is active and a steep linear background ramp masks `dI/dE = 0`,
+  // fit the initial 22% scan-start foot baseline and check for a genuine interior positive residual peak.
+  if (peakIdx === -1 && baselineMode === 'linear_prepeak' && eWinSpan > 1e-6) {
+    const footX: number[] = [];
+    const footY: number[] = [];
+    const footSpan = 0.22 * eWinSpan;
+    for (let p = 0; p < m; p += 1) {
+      const epCand = potentialsAsc[eligible[p]];
+      const inFoot = branch === 'anodic' ? epCand <= eFirst + footSpan + 1e-9 : epCand >= eLast - footSpan - 1e-9;
+      if (inFoot) {
+        footX.push(epCand);
+        footY.push(yElig[p]);
+      }
+    }
+    const footReg = footX.length >= 4 ? linearRegression(footX, footY) : null;
+    if (footReg) {
+      const rElig = new Float64Array(m);
+      for (let p = 0; p < m; p += 1) {
+        rElig[p] = yElig[p] - (footReg.intercept + footReg.slope * potentialsAsc[eligible[p]]);
+      }
+      const rMinL = new Float64Array(m);
+      const rMinR = new Float64Array(m);
+      rMinL[0] = rElig[0];
+      for (let p = 1; p < m; p += 1) rMinL[p] = Math.min(rMinL[p - 1], rElig[p]);
+      rMinR[m - 1] = rElig[m - 1];
+      for (let p = m - 2; p >= 0; p -= 1) rMinR[p] = Math.min(rMinR[p + 1], rElig[p]);
+
+      const rPostEnd = branch === 'anodic' ? rElig[m - 1] : rElig[0];
+      const rPromFloor = Math.max(1e-12, 1e-4 * scaleY);
+      let bestResVal = Number.NEGATIVE_INFINITY;
+      let rPos = 1;
+      while (rPos < m - 1) {
+        let rEnd = rPos;
+        while (rEnd + 1 < m - 1 && Math.abs(rElig[rEnd + 1] - rElig[rPos]) <= tieTol) rEnd += 1;
+        const rMid = (rPos + rEnd) >>> 1;
+        const k = eligible[rMid];
+        const epCand = potentialsAsc[k];
+        const inPostFoot = branch === 'anodic' ? epCand > eFirst + footSpan + 1e-9 : epCand < eLast - footSpan - 1e-9;
+        const rVal = rElig[rMid];
+        if (
+          inPostFoot && k > 0 && k < n - 1 && rVal >= rPromFloor &&
+          rVal > rElig[rPos - 1] + tieTol && rVal > rElig[rEnd + 1] + tieTol && rPostEnd <= 0.65 * rVal
+        ) {
+          const rChord = rElig[0] + ((epCand - eFirst) / eWinSpan) * (rElig[m - 1] - rElig[0]);
+          const rTopo = rVal - Math.max(rMinL[rPos - 1], rMinR[rEnd + 1]);
+          if (rVal - rChord >= rPromFloor && rTopo >= rPromFloor && rVal > bestResVal) {
+            bestResVal = rVal;
+            peakIdx = k;
+          }
+        }
+        rPos = rEnd + 1;
+      }
+    }
+  }
+
   if (peakIdx === -1) {
-    const fbK = eligible[maxAnyPos];
+    const fbK = eligible[maxAnyPos !== -1 ? maxAnyPos : 0];
     return makePeakDetail(
-      potentialsAsc[fbK],
-      currentsAsc[fbK],
-      currentsAsc[fbK],
-      0,
-      true,
-      null,
-      null,
-      null,
-      null,
-      0,
+      potentialsAsc[fbK], currentsAsc[fbK], currentsAsc[fbK], 0, true, null, null, null, null, 0,
       `no_prominent_interior_${branch}_peak: ${branch === 'anodic' ? '阳极' : '阴极'}扫描窗口内未检出具有正突出度的严格局部极值峰（呈双电层框形或单调背景），已拒作伪峰定值。`,
     );
   }

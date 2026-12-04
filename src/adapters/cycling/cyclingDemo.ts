@@ -106,6 +106,7 @@ export function createCyclingRateDemoDataset(): CyclingDataset {
       capacityMah: chgQMah,
       hasCvHoldTail: false,
       cvTailStartIndex: null,
+      cvTailStartIsExclusive: true,
       hadTimeGap: false,
     });
     totalRecords += chgV.length;
@@ -144,6 +145,7 @@ export function createCyclingRateDemoDataset(): CyclingDataset {
       capacityMah: dchgQMah,
       hasCvHoldTail: false,
       cvTailStartIndex: null,
+      cvTailStartIsExclusive: true,
       hadTimeGap: false,
     });
     totalRecords += dchgV.length;
@@ -159,6 +161,7 @@ export function createCyclingRateDemoDataset(): CyclingDataset {
     schemaVersion: 'cycling-dataset-v1',
     datasetId,
     fileName: DEMO_FILE_NAME,
+    sourcePath: DEMO_FILE_NAME,
     contentSignature,
     sourceFormat: 'demo_synthetic',
     capacityConvention: 'per_step_or_half_cycle',

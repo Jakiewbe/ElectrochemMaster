@@ -20,56 +20,37 @@ import { median } from '../../science/math/statistics';
 type RawPhase = 'charge' | 'discharge' | 'rest';
 
 interface NormalizedCyclingSample {
-  timeS: number;
-  stepTimeS: number | null;
-  voltageV: number;
-  currentMa: number;
-  phase: RawPhase;
-  stepOrdinal: number;
-  stepToken: string;
-  isExplicitCvStep: boolean;
-  explicitCycle: number | null;
-  rawQChgMah: number | null;
-  rawQDchgMah: number | null;
+  timeS: number; stepTimeS: number | null; voltageV: number; currentMa: number;
+  phase: RawPhase; stepOrdinal: number; stepToken: string; isExplicitCvStep: boolean;
+  explicitCycle: number | null; rawQChgMah: number | null; rawQDchgMah: number | null;
 }
 
 interface ActiveStepSegment {
-  polarity: CyclePolarity;
-  stepOrdinal: number;
-  stepToken: string;
-  isExplicitCvStep: boolean;
-  explicitCycle: number | null;
-  samples: NormalizedCyclingSample[];
+  polarity: CyclePolarity; stepOrdinal: number; stepToken: string; isExplicitCvStep: boolean;
+  explicitCycle: number | null; lastPrecedingRestTimeS: number | null; samples: NormalizedCyclingSample[];
 }
 
-interface LogicalHalfCycle {
-  cycleNumber: number;
-  polarity: CyclePolarity;
-  segments: ActiveStepSegment[];
-}
+interface LogicalHalfCycle { cycleNumber: number; polarity: CyclePolarity; segments: ActiveStepSegment[]; }
 
 interface TabularColumnMap {
-  cycleCol: number;
-  stepIdCol: number;
-  stepTypeCol: number;
-  totalTimeCol: number;
-  totalTimeScaleS: number;
-  stepTimeCol: number;
-  stepTimeScaleS: number;
-  voltageCol: number;
-  voltageScaleV: number;
-  currentCol: number;
-  currentScaleMa: number;
-  chgCapCol: number;
-  chgCapScaleMah: number;
-  dchgCapCol: number;
-  dchgCapScaleMah: number;
-  genericCapCol: number;
-  genericCapScaleMah: number;
+  cycleCol: number; stepIdCol: number; stepTypeCol: number;
+  totalTimeCol: number; totalTimeScaleS: number; stepTimeCol: number; stepTimeScaleS: number;
+  voltageCol: number; voltageScaleV: number; currentCol: number; currentScaleMa: number;
+  chgCapCol: number; chgCapScaleMah: number; dchgCapCol: number; dchgCapScaleMah: number;
+  genericCapCol: number; genericCapScaleMah: number;
+}
+
+export function normalizeCyclingSourcePath(fileName: string): string {
+  return fileName.trim().replace(/\\/g, '/');
 }
 
 export function deriveCyclingDatasetId(fileName: string): string {
-  return fileName.trim().replace(/\\/g, '/').toLowerCase() || 'unnamed_cycling_dataset';
+  const normalizedPath = normalizeCyclingSourcePath(fileName).toLowerCase() || 'unnamed_cycling_dataset';
+  return `cyc-${sha256Hex(`cycling-dataset-id-v1\0${normalizedPath}`).slice(0, 16)}`;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 }
 
 function arrayMin(values: readonly number[]): number {
@@ -97,7 +78,7 @@ function isBiologicHeader(bytes: Uint8Array): boolean {
 }
 
 function isLandCexMagic(bytes: Uint8Array): boolean {
-  return bytes.length >= 16 && new TextDecoder('ascii').decode(bytes.subarray(0, 4)) === 'LAND';
+  return bytes.length >= 16 && bytes[0] === 0x10 && bytes[1] === 0x11 && bytes[2] === 0x09 && bytes[3] === 0x88;
 }
 
 function canonicalToRawPhase(stepType: string, currentMa: number): RawPhase {
@@ -188,29 +169,49 @@ function isExplicitCycleHeader(raw: string): boolean {
 }
 
 function detectTimeScaleS(lower: string): number {
-  if (/(?:\(|\[|\/|\s)(?:ms|毫秒)(?:\)|\]|$|\s)/.test(lower)) return 1e-3;
-  if (/(?:\(|\[|\/|\s)(?:us|µs|μs|微秒)(?:\)|\]|$|\s)/.test(lower)) return 1e-6;
-  if (/(?:\(|\[|\/|\s)(?:min|mins|分钟|分)(?:\)|\]|$|\s)/.test(lower)) return 60;
-  if (/(?:\(|\[|\/|\s)(?:h|hr|hrs|hour|hours|小时)(?:\)|\]|$|\s)/.test(lower)) return 3600;
+  if (/(?:\(|\[|\/|\s|_)(?:ms|毫秒)(?:\)|\]|$|\s|_)/.test(lower)) return 1e-3;
+  if (/(?:\(|\[|\/|\s|_)(?:us|µs|μs|微秒)(?:\)|\]|$|\s|_)/.test(lower)) return 1e-6;
+  if (/(?:\(|\[|\/|\s|_)(?:min|mins|分钟|分)(?:\)|\]|$|\s|_)/.test(lower)) return 60;
+  if (/(?:\(|\[|\/|\s|_)(?:h|hr|hrs|hour|hours|小时)(?:\)|\]|$|\s|_)/.test(lower)) return 3600;
   return 1;
 }
 
 function detectVoltageScaleV(lower: string): number {
-  if (/(?:\(|\[|\/|\s)(?:mv|毫伏)(?:\)|\]|$|\s)/.test(lower)) return 1e-3;
-  if (/(?:\(|\[|\/|\s)(?:uv|µv|μv)(?:\)|\]|$|\s)/.test(lower)) return 1e-6;
+  if (/(?:\(|\[|\/|\s|_)(?:mv|毫伏)(?:\)|\]|$|\s|_)/.test(lower)) return 1e-3;
+  if (/(?:\(|\[|\/|\s|_)(?:uv|µv|μv)(?:\)|\]|$|\s|_)/.test(lower)) return 1e-6;
   return 1;
 }
 
 function detectCurrentScaleMa(lower: string): number {
-  if (/(?:\(|\[|\/|\s)(?:ua|µa|μa|微安)(?:\)|\]|$|\s)/.test(lower)) return 1e-3;
-  if (/(?:\(|\[|\/|\s)(?:ma|毫安)(?:\)|\]|$|\s)/.test(lower)) return 1;
+  if (/(?:\(|\[|\/|\s|_)(?:ua|µa|μa|微安)(?:\)|\]|$|\s|_)/.test(lower)) return 1e-3;
+  if (/(?:\(|\[|\/|\s|_)(?:ma|毫安)(?:\)|\]|$|\s|_)/.test(lower)) return 1;
   return 1000;
 }
 
 function detectCapScaleMah(lower: string): number {
-  if (/(?:\(|\[|\/|\s)(?:ah|安时)(?:\)|\]|$|\s)/.test(lower) && !lower.includes('mah')) return 1000;
-  if (/(?:\(|\[|\/|\s)(?:c|as|库仑)(?:\)|\]|$|\s)/.test(lower)) return 1 / 3.6;
+  if (/(?:\(|\[|\/|\s|_)(?:ah|安时)(?:\)|\]|$|\s|_)/.test(lower) && !lower.includes('mah')) return 1000;
+  if (/(?:\(|\[|\/|\s|_)(?:c|as|库仑)(?:\)|\]|$|\s|_)/.test(lower)) return 1 / 3.6;
   return 1;
+}
+
+function scoreTotalTimeHeader(lower: string): number {
+  if (/step|工步|单步|system|系统|date|日期|timestamp|绝对|实时|chg|charge|dchg|disch|充电|放电|rest|静置|搁置/.test(lower)) return 0;
+  if (/^t[\s_]*(?:\(|\[|\/|_)[\s]*(?:s|sec|secs|ms|us|µs|μs|min|mins|h|hr|hrs|hour|hours)(?:\)|\]|$|\s|_)/i.test(lower)) return 3;
+  if (lower.includes('prog. time') || lower.includes('prog time') || lower.includes('program time') || lower.includes('record time') || lower.includes('total time') || lower.includes('total_time') || lower.includes('test time') || lower.includes('test_time') || lower.includes('elapsed time') || lower.includes('elapsed_time') || lower.includes('relative time') || lower.includes('time_s') || lower.includes('time_min') || lower.includes('time_h') || lower.includes('总时间') || lower.includes('测试时间') || lower.includes('运行时间') || lower.includes('记录时间') || /^time(?:\s*[(/\[_].*)?$/.test(lower) || /^时间(?:\s*[(/\[_].*)?$/.test(lower)) {
+    return 3;
+  }
+  return lower.includes('time') || lower.includes('时间') ? 1 : 0;
+}
+
+function scoreCurrentHeader(lower: string): number {
+  if (lower.includes('/g') || /\/cm/.test(lower) || lower.includes('g-1') || lower.includes('g⁻¹')) return 0;
+  const spaced = lower.replace(/[_\-()/[\]]+/g, ' ');
+  if (/density|specific|leakage|leak|auxiliary|aux|limit|cutoff|stop|target|range|error|(?:\b|_)set(?:[\s_]*current|\b)|密度|比|漏|辅助|设定|量程|截止|保护/.test(spaced)) return 0;
+  const base = lower.replace(/\([^)]*\)|\[[^\]]*\]/g, '').replace(/\/.*$/, '').replace(/[_\-]+/g, ' ').trim().replace(new RegExp('(?:^|\\s)(?:ua|µa|μa|ma|a|amp|amps|微安|毫安|安培|安)$'), '').trim();
+  if (base === 'current' || base === '电流' || base === 'i' || base === '<i>' || base === '<i >') return 3;
+  if (base === 'test current' || base === 'measured current' || base === 'cell current' || base === '测试电流' || base === '实测电流') return 2;
+  if (lower.includes('current') || lower.includes('电流') || /^<*i>*\s*[(/\[_].*$/.test(lower)) return 1;
+  return 0;
 }
 
 function matchCyclingTabularColumns(cells: readonly string[]): TabularColumnMap | null {
@@ -220,6 +221,8 @@ function matchCyclingTabularColumns(cells: readonly string[]): TabularColumnMap 
     voltageCol: -1, voltageScaleV: 1, currentCol: -1, currentScaleMa: 1000,
     chgCapCol: -1, chgCapScaleMah: 1, dchgCapCol: -1, dchgCapScaleMah: 1, genericCapCol: -1, genericCapScaleMah: 1,
   };
+  let bestTimePrio = 0;
+  let bestCurPrio = 0;
 
   for (let idx = 0; idx < cells.length; idx += 1) {
     const raw = cells[idx] ?? '';
@@ -236,17 +239,17 @@ function matchCyclingTabularColumns(cells: readonly string[]): TabularColumnMap 
     if (m.stepIdCol === -1 && (lower.includes('step index') || lower.includes('step_index') || lower.includes('step id') || lower.includes('step_id') || lower.includes('step no') || lower.includes('step_no') || lower === 'step' || lower === 'ns' || lower.includes('工步号') || lower.includes('工步序号') || lower === '工步')) {
       m.stepIdCol = idx; continue;
     }
-    if (m.totalTimeCol === -1 && !lower.includes('step') && !lower.includes('工步') && !lower.includes('单步') && !lower.includes('system') && !lower.includes('系统') && !lower.includes('date') && !lower.includes('日期') &&
-      (lower.includes('total time') || lower.includes('total_time') || lower.includes('总时间') || lower.includes('test_time') || lower.includes('test time') || lower.includes('elapsed time') || lower.includes('elapsed_time') || lower.includes('relative time') || lower.includes('测试时间') || lower.includes('运行时间') || /^time(?:\s*[(/\[].*)?$/.test(lower) || /^时间(?:\s*[(/\[].*)?$/.test(lower))) {
-      m.totalTimeCol = idx; m.totalTimeScaleS = detectTimeScaleS(lower); continue;
+    const timePrio = scoreTotalTimeHeader(lower);
+    if (timePrio > bestTimePrio) {
+      m.totalTimeCol = idx; m.totalTimeScaleS = detectTimeScaleS(lower); bestTimePrio = timePrio; continue;
     }
     if (m.voltageCol === -1 && !lower.includes('stop') && !lower.includes('cutoff') && !lower.includes('limit') && !lower.includes('截止') && !lower.includes('dq/dv') && !lower.includes('dv/dq') && !lower.includes('aux') &&
-      (lower.includes('voltage') || lower.includes('电压') || lower.includes('电位') || lower.includes('ecell') || lower.includes('ewe') || lower.includes('potential') || /^v(?:\s*[(/\[].*)?$/.test(lower))) {
+      (lower.includes('voltage') || lower.includes('电压') || lower.includes('电位') || lower.includes('ecell') || lower.includes('ewe') || lower.includes('potential') || /^v(?:\s*[(/\[_].*)?$/.test(lower))) {
       m.voltageCol = idx; m.voltageScaleV = detectVoltageScaleV(lower); continue;
     }
-    if (m.currentCol === -1 && !lower.includes('density') && !lower.includes('密度') && !lower.includes('specific') && !lower.includes('比') && !lower.includes('limit') && !lower.includes('/g') && !/\/cm/.test(lower) &&
-      (lower.includes('current') || lower.includes('电流') || /^<*i>*\s*[(/\[].*$/.test(lower) || lower === 'i')) {
-      m.currentCol = idx; m.currentScaleMa = detectCurrentScaleMa(lower); continue;
+    const curPrio = scoreCurrentHeader(lower);
+    if (curPrio > bestCurPrio) {
+      m.currentCol = idx; m.currentScaleMa = detectCurrentScaleMa(lower); bestCurPrio = curPrio; continue;
     }
     const isSpecificCap = lower.includes('/g') || lower.includes('g-1') || lower.includes('g⁻¹') || lower.includes('比容量') || lower.includes('specific');
     if (!isSpecificCap) {
@@ -339,17 +342,19 @@ function parseWorksheetXmlRows(xml: string, sharedStrings: readonly string[]): s
   return rows;
 }
 
-async function readXlsxCyclingSheet(bytes: Uint8Array): Promise<{
+async function readXlsxCyclingSheet(bytes: Uint8Array, signal?: AbortSignal): Promise<{
   table: string[][];
   headerRowIndex: number;
   columns: TabularColumnMap;
   extraMetaRows: string[][];
 } | null> {
+  throwIfAborted(signal);
   const reader = new ZipReader(new Uint8ArrayReader(bytes), { useWebWorkers: false });
   const textByPath = new Map<string, string>();
   try {
     const entries = await reader.getEntries();
     for (const entry of entries) {
+      throwIfAborted(signal);
       if (entry.directory || !entry.getData) continue;
       const lower = entry.filename.replace(/^\/+/, '').toLowerCase();
       if (lower === 'xl/workbook.xml' || lower === 'xl/_rels/workbook.xml.rels' || lower === 'xl/sharedstrings.xml' || (lower.startsWith('xl/worksheets/') && lower.endsWith('.xml'))) {
@@ -392,6 +397,7 @@ async function readXlsxCyclingSheet(bytes: Uint8Array): Promise<{
   const candidates: Array<{ table: string[][]; headerRowIndex: number; columns: TabularColumnMap; score: number }> = [];
   const extraMetaRows: string[][] = [];
   for (const sheet of orderedSheets) {
+    throwIfAborted(signal);
     const table = parseWorksheetXmlRows(textByPath.get(sheet.path) ?? '', sharedStrings);
     let matchedCols: TabularColumnMap | null = null;
     let headerIdx = -1;
@@ -400,10 +406,12 @@ async function readXlsxCyclingSheet(bytes: Uint8Array): Promise<{
       if (m) { matchedCols = m; headerIdx = r; break; }
     }
     if (matchedCols && headerIdx !== -1) {
-      const lowerName = sheet.name.toLowerCase();
+      const cleanName = sheet.name.toLowerCase().replace(/[_\-.]+/g, ' ');
+      const dataRows = Math.max(0, table.length - (headerIdx + 1));
       let score = matchedCols.cycleCol !== -1 ? 50 : 10;
-      if (/record|detail|data|raw|记录|明细|数据/.test(lowerName)) score += 30;
-      if (/summary|stat|info|汇总|统计/.test(lowerName)) score -= 25;
+      if (/\bstep\b|\bsteps\b|cycle|cyc|summary|stat|info|capa|工步|循环统计|周次|汇总|统计|概览/i.test(cleanName)) score -= 80;
+      if (!/\bstep\b|\bsteps\b|工步/i.test(cleanName) && /\brecord\b|\brecords\b|\bdetail\b|\bdetails\b|\btrace\b|\bsample\b|记录|明细|采样|详细/i.test(cleanName)) score += 60;
+      score += Math.min(20, Math.log2(Math.max(1, dataRows)) * 2);
       candidates.push({ table, headerRowIndex: headerIdx, columns: matchedCols, score });
     } else {
       for (let r = 0; r < Math.min(table.length, 40); r += 1) extraMetaRows.push(table[r]);
@@ -415,24 +423,71 @@ async function readXlsxCyclingSheet(bytes: Uint8Array): Promise<{
   return { table: candidates[0].table, headerRowIndex: candidates[0].headerRowIndex, columns: candidates[0].columns, extraMetaRows };
 }
 
-function splitDelimitedRowSimple(line: string, delimiter: ',' | '\t' | ';'): string[] {
-  const out: string[] = [];
-  let cur = '';
+function detectCsvDelimiterOutsideQuotes(text: string): ',' | '\t' | ';' {
   let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
+  let tabs = 0;
+  let commas = 0;
+  let semis = 0;
+  let logicalLines = 0;
+  const limit = Math.min(text.length, 8192);
+  for (let i = 0; i < limit && logicalLines < 20; i += 1) {
+    const ch = text[i];
     if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') { cur += '"'; i += 1; }
+      if (inQuotes && text[i + 1] === '"') i += 1;
       else inQuotes = !inQuotes;
-    } else if (ch === delimiter && !inQuotes) {
-      out.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
+    } else if (!inQuotes) {
+      if (ch === '\t') tabs += 1;
+      else if (ch === ',') commas += 1;
+      else if (ch === ';') semis += 1;
+      else if (ch === '\n') logicalLines += 1;
     }
   }
-  out.push(cur.trim());
-  return out;
+  if (tabs > 0 && tabs >= commas) return '\t';
+  if (semis > 0 && commas === 0) return ';';
+  return ',';
+}
+
+function parseDelimitedTextTable(text: string, signal?: AbortSignal): string[][] {
+  const delimiter = detectCsvDelimiterOutsideQuotes(text);
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+  const len = text.length;
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < len && text[i + 1] === '"') { cell += '"'; i += 1; }
+        else inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"' && cell.trim() === '') {
+      inQuotes = true;
+      cell = '';
+    } else if (ch === delimiter) {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && i + 1 < len && text[i + 1] === '\n') i += 1;
+      row.push(cell.trim());
+      cell = '';
+      if (row.some((c) => c !== '')) {
+        rows.push(row);
+        if ((rows.length & 8191) === 0) throwIfAborted(signal);
+      }
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell.trim());
+    if (row.some((c) => c !== '')) rows.push(row);
+  }
+  return rows;
 }
 
 function parseTimeCellSeconds(raw: string | undefined, unitScaleS: number): number | null {
@@ -475,8 +530,9 @@ function parseUnifiedTabularSamples(params: {
   headerRowIndex: number;
   columns: TabularColumnMap;
   extraMetaRows: readonly string[][];
+  signal?: AbortSignal;
 }): { samples: NormalizedCyclingSample[]; hasExplicitCycleCol: boolean; activeMassMg: number | null } {
-  const { table, headerRowIndex, columns, extraMetaRows } = params;
+  const { table, headerRowIndex, columns, extraMetaRows, signal } = params;
   const activeMassMg = extractActiveMassMgFromMetaRows([...table.slice(0, headerRowIndex), ...extraMetaRows]);
   const rawSamples: NormalizedCyclingSample[] = [];
   const usedStepTimeOnly = columns.totalTimeCol === -1;
@@ -487,6 +543,7 @@ function parseUnifiedTabularSamples(params: {
   let prevOrdKey = '';
 
   for (let r = headerRowIndex + 1; r < table.length; r += 1) {
+    if ((r & 8191) === 0) throwIfAborted(signal);
     const cells = table[r];
     if (!cells || cells.length === 0) continue;
     const vRaw = parseLocalizedNumber(cells[columns.voltageCol]);
@@ -552,18 +609,26 @@ function groupIntoActiveSegments(samples: readonly NormalizedCyclingSample[]): A
   const segments: ActiveStepSegment[] = [];
   let current: ActiveStepSegment | null = null;
   let prevStepTimeS: number | null = null;
+  let lastRestTimeS: number | null = null;
 
   for (let i = 0; i < samples.length; i += 1) {
     const s = samples[i];
-    if (s.phase === 'rest') { current = null; prevStepTimeS = null; continue; }
+    if (s.phase === 'rest') {
+      current = null;
+      prevStepTimeS = null;
+      lastRestTimeS = s.timeS;
+      continue;
+    }
     const stepTimeReset = current !== null && prevStepTimeS !== null && s.stepTimeS !== null && s.stepTimeS < prevStepTimeS - 1e-3;
     const cycleChanged = current !== null && s.explicitCycle !== null && current.explicitCycle !== null && s.explicitCycle !== current.explicitCycle;
     if (current === null || s.phase !== current.polarity || cycleChanged || s.stepToken !== current.stepToken || stepTimeReset) {
       current = {
         polarity: s.phase, stepOrdinal: s.stepOrdinal, stepToken: s.stepToken,
-        isExplicitCvStep: s.isExplicitCvStep, explicitCycle: s.explicitCycle, samples: [s],
+        isExplicitCvStep: s.isExplicitCvStep, explicitCycle: s.explicitCycle,
+        lastPrecedingRestTimeS: lastRestTimeS, samples: [s],
       };
       segments.push(current);
+      lastRestTimeS = null;
     } else {
       current.samples.push(s);
       if (s.isExplicitCvStep) current.isExplicitCvStep = true;
@@ -707,24 +772,9 @@ function detectCapacityConvention(halfCycles: readonly LogicalHalfCycle[]): Capa
   let continuedAcrossSameCycleStep = 0;
   for (let h = 0; h < halfCycles.length; h += 1) {
     const hc = halfCycles[h];
-    if (hc.segments.length < 2) continue;
-    let end0 = 0;
-    let count0 = 0;
-    for (let i = 0; i < hc.segments[0].samples.length; i += 1) {
-      const rq = rawSamplePolarityQ(hc.segments[0].samples[i], hc.polarity);
-      if (rq !== null) { if (rq > end0) end0 = rq; count0 += 1; }
+    for (let s = 1; s < hc.segments.length; s += 1) {
+      if (isUnresetStepContinuation(hc.segments[s - 1], hc.segments[s], hc.polarity)) continuedAcrossSameCycleStep += 1;
     }
-    let first1: number | null = null;
-    let all1AboveEnd0 = true;
-    const tol = Math.max(1e-6, end0 * 1e-4);
-    for (let i = 0; i < hc.segments[1].samples.length; i += 1) {
-      const rq = rawSamplePolarityQ(hc.segments[1].samples[i], hc.polarity);
-      if (rq !== null) {
-        if (first1 === null) first1 = rq;
-        if (rq < end0 - tol) all1AboveEnd0 = false;
-      }
-    }
-    if (count0 > 0 && end0 > 1e-6 && first1 !== null && first1 >= end0 - tol && all1AboveEnd0) continuedAcrossSameCycleStep += 1;
   }
 
   return (heldAcrossOppositePolarity > 0 && heldAcrossOppositePolarity >= zeroedOnOppositePolarity) || continuedAcrossSameCycleStep > 0
@@ -752,33 +802,46 @@ function estimateGlobalActiveDtRef(halfCycles: readonly LogicalHalfCycle[]): num
   return lowerQuartilePositiveDt(dts);
 }
 
-function isSegmentUnresetContinuation(
-  samples: readonly NormalizedCyclingSample[],
+function isUnresetStepContinuation(
+  prevSeg: ActiveStepSegment,
+  nextSeg: ActiveStepSegment,
   polarity: CyclePolarity,
-  prevSegEndRawQ: number,
-  convention: CapacityAccumulationConvention,
 ): boolean {
-  if (prevSegEndRawQ <= 1e-6) return false;
-  const tol = Math.max(1e-6, prevSegEndRawQ * 1e-4);
+  if (prevSeg.samples.length === 0 || nextSeg.samples.length === 0) return false;
+  let prevEndRawQ = 0;
+  let prevCount = 0;
+  for (let i = 0; i < prevSeg.samples.length; i += 1) {
+    const rq = rawSamplePolarityQ(prevSeg.samples[i], polarity);
+    if (rq !== null) {
+      if (rq > prevEndRawQ) prevEndRawQ = rq;
+      prevCount += 1;
+    }
+  }
+  if (prevCount === 0 || prevEndRawQ <= 1e-6) return false;
+
+  const tol = Math.max(1e-6, prevEndRawQ * 1e-4);
   let firstRq: number | null = null;
   let prevRq = -Infinity;
-  for (let i = 0; i < samples.length; i += 1) {
-    const rq = rawSamplePolarityQ(samples[i], polarity);
+  for (let i = 0; i < nextSeg.samples.length; i += 1) {
+    const rq = rawSamplePolarityQ(nextSeg.samples[i], polarity);
     if (rq === null) continue;
     if (firstRq === null) {
       firstRq = rq;
-      if (firstRq < prevSegEndRawQ - tol) return false;
+      if (firstRq < prevEndRawQ - tol) return false;
     }
-    if (rq < prevSegEndRawQ - tol || rq < prevRq - tol) return false;
+    if (rq < prevEndRawQ - tol || rq < prevRq - tol) return false;
     prevRq = rq;
   }
   if (firstRq === null) return false;
-  if (convention === 'per_step_or_half_cycle') {
-    const s0 = samples[0];
-    if (s0.stepTimeS !== null && s0.stepTimeS > 0) {
-      const estStepDelta = (Math.abs(s0.currentMa) * s0.stepTimeS) / 3600;
-      if (estStepDelta > 0 && Math.abs(firstRq - estStepDelta) < Math.abs(firstRq - (prevSegEndRawQ + estStepDelta))) return false;
-    }
+
+  const prevLast = prevSeg.samples[prevSeg.samples.length - 1];
+  const s0 = nextSeg.samples[0];
+  const refStartS = nextSeg.lastPrecedingRestTimeS !== null ? Math.max(prevLast.timeS, nextSeg.lastPrecedingRestTimeS) : prevLast.timeS;
+  const dtEarned = s0.stepTimeS !== null && s0.stepTimeS > 0 ? s0.stepTimeS : Math.max(0, s0.timeS - refStartS);
+  const startAbsI = nextSeg.lastPrecedingRestTimeS !== null ? Math.abs(s0.currentMa) : Math.abs(prevLast.currentMa);
+  const estStepDelta = (0.5 * (startAbsI + Math.abs(s0.currentMa)) * dtEarned) / 3600;
+  if (estStepDelta > 1e-6 && Math.abs(firstRq - estStepDelta) < Math.abs(firstRq - (prevEndRawQ + estStepDelta))) {
+    return false;
   }
   return true;
 }
@@ -815,7 +878,7 @@ function materializeBranches(params: {
           if (dt > 1e-6) segDts.push(dt);
         }
         const refDt = segDts.length >= 2 ? lowerQuartilePositiveDt(segDts) : globalDtRef;
-        const gapLimitS = refDt > 0 ? Math.max(10 * refDt, refDt + 60) : Infinity;
+        const gapLimitS = refDt > 0 ? Math.max(10 * refDt, 5) : Infinity;
 
         for (let i = 0; i < seg.samples.length; i += 1) {
           const s = seg.samples[i];
@@ -871,26 +934,20 @@ function materializeBranches(params: {
       prevCumulativeRawEnd[hc.polarity] = Math.max(prevEnd ?? 0, maxRawSeen);
     } else {
       let segOffsetQ = 0;
-      let prevSegEndRawQ = 0;
       for (let sIdx = 0; sIdx < hc.segments.length; sIdx += 1) {
         const seg = hc.segments[sIdx];
         segStartIndices.push(voltageV.length);
         if (!stepIndices.includes(seg.stepOrdinal)) stepIndices.push(seg.stepOrdinal);
-        if (sIdx > 0 && !isSegmentUnresetContinuation(seg.samples, hc.polarity, prevSegEndRawQ, convention)) {
+        if (sIdx > 0 && !isUnresetStepContinuation(hc.segments[sIdx - 1], seg, hc.polarity)) {
           segOffsetQ = capacityMah.length > 0 ? capacityMah[capacityMah.length - 1] : 0;
         }
-        let segMaxRaw = 0;
         let lastQ = capacityMah.length > 0 ? capacityMah[capacityMah.length - 1] : 0;
         for (let i = 0; i < seg.samples.length; i += 1) {
           const s = seg.samples[i];
           const rq = rawSamplePolarityQ(s, hc.polarity);
-          if (rq !== null) {
-            if (rq > segMaxRaw) segMaxRaw = rq;
-            lastQ = Math.max(lastQ, segOffsetQ + rq);
-          }
+          if (rq !== null) lastQ = Math.max(lastQ, segOffsetQ + rq);
           timeS.push(s.timeS); voltageV.push(s.voltageV); currentMa.push(s.currentMa); capacityMah.push(lastQ);
         }
-        prevSegEndRawQ = segMaxRaw;
       }
     }
 
@@ -922,7 +979,7 @@ function materializeBranches(params: {
 
     return {
       cycleNumber: hc.cycleNumber, polarity: hc.polarity, branchOrder, stepIndices,
-      timeS, voltageV, currentMa, capacityMah, hasCvHoldTail, cvTailStartIndex, hadTimeGap,
+      timeS, voltageV, currentMa, capacityMah, hasCvHoldTail, cvTailStartIndex, cvTailStartIsExclusive: true, hadTimeGap,
     };
   });
 }
@@ -935,10 +992,17 @@ function toCyclingMetadata(meta: CyclingDatasetMetadata): CyclingDatasetMetadata
   };
 }
 
-export async function parseCyclingDatasetBytes(fileName: string, bytes: Uint8Array): Promise<CyclingDataset> {
+export async function parseCyclingDatasetBytes(
+  fileName: string,
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+): Promise<CyclingDataset> {
+  throwIfAborted(signal);
   const contentSignature = sha256Hex(bytes);
+  const sourcePath = normalizeCyclingSourcePath(fileName);
   const datasetId = deriveCyclingDatasetId(fileName);
-  const lowerName = fileName.trim().toLowerCase();
+  const lowerName = sourcePath.toLowerCase();
+  throwIfAborted(signal);
 
   let sourceFormat: CyclingSourceFormat;
   let cycleNumberSource: CycleNumberSource = 'reconstructed_polarity';
@@ -949,6 +1013,7 @@ export async function parseCyclingDatasetBytes(fileName: string, bytes: Uint8Arr
   if (lowerName.endsWith('.ndax')) {
     sourceFormat = 'neware_ndax';
     const parsed = await parseNewareNdax(bytes);
+    throwIfAborted(signal);
     warnings = [...parsed.warnings];
     const t0Ms = parsed.records.length > 0 ? parsed.records[0].timestampMs : 0n;
     samples = parsed.records.map((rec) => {
@@ -968,6 +1033,7 @@ export async function parseCyclingDatasetBytes(fileName: string, bytes: Uint8Arr
   } else if (lowerName.endsWith('.cex') || isLandCexMagic(bytes)) {
     sourceFormat = 'land_cex';
     const canonical = await normalizeLandCex(bytes, fileName);
+    throwIfAborted(signal);
     warnings = [...canonical.warnings];
     let stepOrd = 0;
     let prevStepId = '';
@@ -988,6 +1054,7 @@ export async function parseCyclingDatasetBytes(fileName: string, bytes: Uint8Arr
   } else if (lowerName.endsWith('.mpt') || isBiologicHeader(bytes)) {
     sourceFormat = 'biologic_mpt';
     const parsed = parseBiologicMpt(bytes);
+    throwIfAborted(signal);
     warnings = [...parsed.warnings];
     const sidecar = extractBiologicSidecarColumns(bytes, parsed.records.length);
     const timeScaleOf = (u: string) => (u === 'ms' ? 1e-3 : u === 'min' ? 60 : u === 'h' ? 3600 : 1);
@@ -1020,23 +1087,20 @@ export async function parseCyclingDatasetBytes(fileName: string, bytes: Uint8Arr
 
     let unifiedTable: { table: string[][]; headerRowIndex: number; columns: TabularColumnMap; extraMetaRows: string[][] } | null = null;
     if (isXlsx) {
-      unifiedTable = await readXlsxCyclingSheet(bytes);
+      unifiedTable = await readXlsxCyclingSheet(bytes, signal);
     } else {
-      const lines = decodeTextPreview(bytes).split(/\r\n|\n|\r/);
-      const nonEmpty = lines.filter((l) => l.trim().length > 0);
-      if (nonEmpty.length >= 2) {
-        const headText = nonEmpty.slice(0, Math.min(20, nonEmpty.length)).join('\n');
-        const delimiter: ',' | '\t' | ';' = headText.includes('\t') ? '\t' : headText.includes(';') && !headText.includes(',') ? ';' : ',';
-        const table = lines.map((l) => (l.trim() ? splitDelimitedRowSimple(l, delimiter) : [])).filter((r) => r.length > 0);
+      const table = parseDelimitedTextTable(decodeTextPreview(bytes), signal);
+      if (table.length >= 2) {
         for (let r = 0; r < Math.min(table.length, 50); r += 1) {
           const cols = matchCyclingTabularColumns(table[r]);
           if (cols) { unifiedTable = { table, headerRowIndex: r, columns: cols, extraMetaRows: [] }; break; }
         }
       }
     }
+    throwIfAborted(signal);
 
     if (unifiedTable) {
-      const extracted = parseUnifiedTabularSamples(unifiedTable);
+      const extracted = parseUnifiedTabularSamples({ ...unifiedTable, signal });
       if (extracted.samples.length > 0) {
         samples = extracted.samples;
         cycleNumberSource = extracted.hasExplicitCycleCol ? 'explicit_column' : 'reconstructed_polarity';
@@ -1051,6 +1115,7 @@ export async function parseCyclingDatasetBytes(fileName: string, bytes: Uint8Arr
 
     if (!unifiedTable) {
       const parsed = await parseCyclerTabular(bytes, fileName);
+      throwIfAborted(signal);
       warnings = [...parsed.warnings];
       const t0Ns = parsed.records.length > 0 ? parsed.records[0].timeNs : 0n;
       let stepOrd = 0;
@@ -1077,6 +1142,7 @@ export async function parseCyclingDatasetBytes(fileName: string, bytes: Uint8Arr
     }
   }
 
+  throwIfAborted(signal);
   const segments = groupIntoActiveSegments(samples);
   if (segments.length === 0) throw new Error('cycling_dataset_no_active_charge_discharge_steps');
 
@@ -1085,22 +1151,14 @@ export async function parseCyclingDatasetBytes(fileName: string, bytes: Uint8Arr
 
   const capacityConvention = detectCapacityConvention(halfCycles);
   const branches = materializeBranches({ halfCycles, convention: capacityConvention, warnings });
+  throwIfAborted(signal);
   const cycleNumbers = [...new Set(branches.map((b) => b.cycleNumber))].sort((a, b) => a - b);
   const firstActivePolarity = branches.length > 0 ? branches[0].polarity : null;
 
   return {
-    schemaVersion: 'cycling-dataset-v1',
-    datasetId,
-    fileName: fileName.replace(/^.*[\\/]/, ''),
-    contentSignature,
-    sourceFormat,
-    capacityConvention,
-    cycleNumberSource,
-    totalRecords: samples.length,
-    cycleNumbers,
-    firstActivePolarity,
-    branches,
-    metadata,
-    warnings,
+    schemaVersion: 'cycling-dataset-v1', datasetId,
+    fileName: sourcePath.replace(/^.*\//, '') || sourcePath, sourcePath,
+    contentSignature, sourceFormat, capacityConvention, cycleNumberSource,
+    totalRecords: samples.length, cycleNumbers, firstActivePolarity, branches, metadata, warnings,
   };
 }

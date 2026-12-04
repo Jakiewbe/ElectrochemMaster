@@ -31,6 +31,7 @@ export interface CvParsedCurve {
   curveId: string;
   label?: string;
   fileName: string;
+  sourcePath?: string;
   contentSignature: string;
   sourceFormat?: 'biologic_mpt' | 'chi_txt' | 'tabular' | 'synthetic';
   nominalScanRateMvPerS: number | null;
