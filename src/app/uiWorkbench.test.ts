@@ -826,4 +826,34 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
     expect(pulseWorkbench).toContain('STORAGE_KEYS.pulseRecipe');
     expect(crossModal).toContain('hasExplicitSampleId');
   });
+
+  it('guards compact 1180x800 chip truncation, inline segmented-tab wrapping, select chevron clearance, and rail badge visibility', () => {
+    const indexCss = readProjectFile('index.css');
+    const multiDiffTsx = readProjectFile('workspaces/crossModal/MultiDiffusivitySection.tsx');
+    const kineticsTsx = readProjectFile('workspaces/KineticsWorkbench.tsx');
+
+    // [DEFECT-1] .ecm-chip-btn max-width + ellipsis & <=1280px .ecm-cross-grid 1fr stack
+    expect(indexCss).toMatch(/\.ecm-chip-btn\s*\{[^}]*max-width:\s*100%;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/s);
+    expect(indexCss).toMatch(/\.ecm-cross-grid\s*>\s*\*\s*\{\s*min-width:\s*0;\s*\}/);
+    expect(indexCss).toMatch(/@media\s*\(max-width:\s*1280px\)\s*\{\s*\.ecm-cross-grid\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+    expect(multiDiffTsx).toContain("textOverflow: 'ellipsis'");
+
+    // [DEFECT-2] .ecm-segmented-tabs--inline wraps instead of clipping 4th tab, and compact EIS studio narrows sidebars
+    expect(indexCss).toMatch(/\.ecm-segmented-tabs--inline\s*\{[^}]*display:\s*inline-flex;[^}]*flex-wrap:\s*wrap;/s);
+    expect(indexCss).toMatch(/@media\s*\(min-width:\s*1121px\)\s*and\s*\(max-width:\s*1280px\)\s*\{[\s\S]*?\.ecm-eis-studio\s*\{\s*grid-template-columns:\s*208px\s+minmax\(0,\s*1fr\)\s+296px;/);
+
+    // [DEFECT-3] All .ecm-select padding rules preserve 28px right clearance for custom chevron; rail item truncates before badge
+    const selectBlocks = indexCss.match(/\.ecm-[^{]*\.ecm-select[^{]*\{[^}]*\}|^\.ecm-select(?:\.ecm-input--sm)?\s*\{[^}]*\}/gm) ?? [];
+    expect(selectBlocks.length).toBeGreaterThanOrEqual(4);
+    for (const block of selectBlocks) {
+      if (/\bpadding\s*:/.test(block)) {
+        expect(block, `Select rule must preserve 28px right chevron clearance:\n${block}`).toMatch(
+          /padding\s*:\s*\d+px\s+28px\s+\d+px\s+\d+px/,
+        );
+      }
+    }
+    expect(kineticsTsx).toContain("padding: '4px 28px 4px 8px'");
+    expect(indexCss).toMatch(/\.ecm-rail__item\s*>\s*span\s*\{[^}]*flex:\s*1;[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis;/s);
+    expect(indexCss).toMatch(/\.ecm-rail__badge\s*\{[^}]*flex-shrink:\s*0;/s);
+  });
 });

@@ -742,11 +742,12 @@ export function MultiDiffusivitySection({
                 className={`ecm-chip-btn ${isHidden ? '' : 'is-active'}`}
                 aria-pressed={!isHidden}
                 onClick={() => toggleSeriesVisibility(s.id)}
-                title={isHidden ? '点击恢复显示该序列' : '点击临时隐藏该序列并自适应缩放坐标轴'}
+                title={`${s.label} (${s.points.length}) — ${isHidden ? '点击恢复显示该序列' : '点击临时隐藏该序列并自适应缩放坐标轴'}`}
                 style={{
                   gap: 8,
                   padding: '4px 12px',
                   borderRadius: 8,
+                  maxWidth: '100%',
                   opacity: isHidden ? 0.48 : 1,
                 }}
               >
@@ -764,7 +765,7 @@ export function MultiDiffusivitySection({
                   )}
                   <SeriesMarkerGlyph method={s.method} cx={8} cy={8} color={s.color} />
                 </svg>
-                <span>
+                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {s.label} ({s.points.length})
                 </span>
               </button>

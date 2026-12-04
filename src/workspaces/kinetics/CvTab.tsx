@@ -984,7 +984,7 @@ export function CvTab({
                   </label>
                 </div>
 
-                <div className="ecm-two-col" style={{ gap: 8 }}>
+                <div className="ecm-two-col" style={{ gap: 8, gridTemplateColumns: 'minmax(0, 0.82fr) minmax(0, 1.18fr)' }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
                     <span>体相活性浓度 c</span>
                     <input

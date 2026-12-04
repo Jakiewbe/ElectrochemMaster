@@ -403,7 +403,7 @@ export function KineticsWorkbench({
           <select
             className="ecm-select ecm-select--compact"
             aria-label="Origin 出版样式预设"
-            style={{ width: 124, padding: '4px 8px' }}
+            style={{ width: 'auto', minWidth: 148, padding: '4px 28px 4px 8px' }}
             value={originPreset}
             onChange={(e) => {
               const next = parseOriginStylePreset(e.target.value, 'acs_modern');

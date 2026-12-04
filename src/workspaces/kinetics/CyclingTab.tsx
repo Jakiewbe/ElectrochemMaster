@@ -1081,7 +1081,7 @@ export function CyclingTab({
                   </select>
                 </label>
 
-                <div className="ecm-two-col" style={{ gap: 8 }}>
+                <div className="ecm-two-col" style={{ gap: 8, gridTemplateColumns: activeSettings.config.retentionBaselineMode === 'custom' ? 'minmax(0, 1.25fr) minmax(0, 0.75fr)' : 'minmax(0, 1fr)' }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
                     <span style={BODY_14_STYLE}>保持率基准圈</span>
                     <select
@@ -1109,7 +1109,7 @@ export function CyclingTab({
 
               <div className="ecm-section-box" style={{ padding: 12, gap: 12 }}>
                 <div className="ecm-section-head"><strong style={HEADING_18_STYLE}>ICA / DVA 微分滤波设置</strong></div>
-                <div className="ecm-two-col" style={{ gap: 8 }}>
+                <div className="ecm-two-col" style={{ gap: 8, gridTemplateColumns: 'minmax(0, 0.72fr) minmax(0, 1.28fr)' }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
                     <span style={BODY_14_STYLE}>电压分箱 ΔV (mV)</span>
                     <input
