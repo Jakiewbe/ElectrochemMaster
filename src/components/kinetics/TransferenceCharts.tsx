@@ -15,7 +15,7 @@ function usePlotWidth(defaultWidth = 560): [React.RefObject<HTMLDivElement | nul
     if (!el) return undefined;
     const update = () => {
       const w = Math.round(el.getBoundingClientRect().width);
-      if (w >= 260) setWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
+      if (w >= 180) setWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
     };
     update();
     if (typeof ResizeObserver === 'undefined') return undefined;
@@ -135,7 +135,20 @@ const CHART_CARD_STYLE = { padding: 16, gap: 12, borderRadius: 12 } as const;
 const CHART_HEAD_STYLE = { gap: 12, alignItems: 'center' } as const;
 const CHART_TITLE_STYLE = { margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.3 } as const;
 const CHART_LEGEND_STYLE = { gap: 12, fontSize: 14, fontVariantNumeric: 'tabular-nums' } as const;
-const CHART_READOUT_STYLE = { gap: 12, fontSize: 14, fontVariantNumeric: 'tabular-nums' } as const;
+const HOVER_OVERLAY_STYLE = {
+  position: 'absolute',
+  top: 20,
+  right: 24,
+  zIndex: 2,
+  minHeight: 0,
+  padding: '4px 8px',
+  gap: 8,
+  borderRadius: 8,
+  fontSize: 14,
+  fontVariantNumeric: 'tabular-nums',
+  pointerEvents: 'none',
+  maxWidth: 'calc(100% - 96px)',
+} as const;
 
 function ScientificSvgFrame({
   width,
@@ -373,7 +386,7 @@ export function PolarizationTransientChart({
         </div>
       </div>
 
-      <div ref={wrapRef} className="ecm-svg-wrap">
+      <div ref={wrapRef} className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <ScientificSvgFrame
           width={W}
           height={H}
@@ -480,32 +493,19 @@ export function PolarizationTransientChart({
           )}
         </ScientificSvgFrame>
 
-        <div
-          className={`ecm-hover-readout ${hoverPoint ? '' : 'is-idle'}`}
-          style={CHART_READOUT_STYLE}
-        >
-          {hoverPoint ? (
-            <>
-              <span>t = {hoverPoint.t.toFixed(2)} s</span>
-              <span>
-                I = {fmtCur(hoverPoint.iNorm)} {unitLabel}
-              </span>
-              {ssWin && (
-                <span>
-                  稳态窗口 [{ssWin.windowStartS.toFixed(0)} ~ {ssWin.windowEndS.toFixed(0)} s] 漂移{' '}
-                  {(ssWin.relativeDrift * 100).toFixed(2)}%
-                </span>
-              )}
-            </>
-          ) : (
+        {hoverPoint && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <span>t = {hoverPoint.t.toFixed(2)} s</span>
             <span>
-              高亮带为稳态电流评估窗口，实心圆点标识采信初值 I_0
-              {result.i0OhmicCeilingA !== null
-                ? `（虚线圆圈为欧姆参考初值 ${fmtCur(result.i0OhmicCeilingA)} ${unitLabel}）`
-                : ''}
+              I = {fmtCur(hoverPoint.iNorm)} {unitLabel}
             </span>
-          )}
-        </div>
+            {ssWin && (
+              <span>
+                漂移 {(ssWin.relativeDrift * 100).toFixed(2)}%
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -601,7 +601,7 @@ export function ShortTimeLogDecayChart({ result }: ShortTimeLogDecayChartProps) 
         </div>
       </div>
 
-      <div ref={wrapRef} className="ecm-svg-wrap">
+      <div ref={wrapRef} className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <ScientificSvgFrame
           width={W}
           height={H}
@@ -667,22 +667,13 @@ export function ShortTimeLogDecayChart({ result }: ShortTimeLogDecayChartProps) 
           )}
         </ScientificSvgFrame>
 
-        <div
-          className={`ecm-hover-readout ${hoverPoint ? '' : 'is-idle'}`}
-          style={CHART_READOUT_STYLE}
-        >
-          {hoverPoint ? (
-            <>
-              <span>t − t_0 = {hoverPoint.t.toFixed(2)} s</span>
-              <span>ln|I − I_ss| = {hoverPoint.lnVal.toFixed(3)}</span>
-              <span>{hoverPoint.inFit ? '纳入前段线性反推' : '平台逼近区'}</span>
-            </>
-          ) : (
-            <span>
-              高亮圆点为前段指数衰减线性拟合区间，空心端点标识 t → t_0⁺ 反推截距 ln(I_0 − I_ss)
-            </span>
-          )}
-        </div>
+        {hoverPoint && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <span>t − t_0 = {hoverPoint.t.toFixed(2)} s</span>
+            <span>ln|I − I_ss| = {hoverPoint.lnVal.toFixed(3)}</span>
+            <span>{hoverPoint.inFit ? '线性拟合段' : '平台逼近区'}</span>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -16,9 +16,6 @@ import {
 } from '../../components/kinetics/PittCharts';
 import { ConfirmActionButton } from '../../components/ui/motionPrimitives';
 import { saveBlobWithNativeDialog } from '../../platform/nativeFiles';
-import { exportKineticsOriginOpju, parseOriginStylePreset } from '../../platform/originBridge';
-import { STORAGE_KEYS, readStorageString } from '../../platform/storage';
-import { isTauriRuntime } from '../../platform/tauriRuntime';
 import {
   DEFAULT_PITT_ANALYSIS_CONFIG,
   analyzePittDataset,
@@ -505,37 +502,13 @@ export function PittTab({
     }
   };
 
-  const handleExportOrigin = async () => {
-    if (!activeDataset || !activeAnalysis) return;
-    const startedEpoch = projectEpochRef.current;
-    const canContinue = () => mountedRef.current && projectEpochRef.current === startedEpoch;
-    try {
-      setBusy(true);
-      const stylePreset = parseOriginStylePreset(
-        readStorageString(STORAGE_KEYS.originStylePresetKinetics),
-        'acs_modern',
-      );
-      const payload = buildPittOriginPayload(activeDataset, activeAnalysis, {
-        selectedStepNumber,
-        stylePreset,
-      });
-      const stem = activeDataset.fileName.replace(/\.[^.]+$/, '') || 'ElectrochemMaster_PITT';
-      const saved = await exportKineticsOriginOpju(payload, `${stem}_Origin`, canContinue);
-      if (canContinue() && saved) onNotify(`已导出 PITT Origin 工程：${saved}`, 'ok');
-    } catch (err) {
-      if (canContinue()) onNotify(`导出 Origin 失败：${err instanceof Error ? err.message : String(err)}`, 'err');
-    } finally {
-      if (mountedRef.current && projectEpochRef.current === startedEpoch && !importAbortRef.current) setBusy(false);
-    }
-  };
-
   const stepOverride =
     activeStepResult && activeSettings ? activeSettings.config.stepOverrides[activeStepResult.stepNumber] : undefined;
 
   return (
     <div
       className="ecm-eis-studio"
-      style={{ background: 'var(--ecm-surface)', fontSize: 14 }}
+      style={{ background: 'var(--ecm-surface)', fontSize: 14, height: '100%', minHeight: 0 }}
       onDragOver={(e) => {
         e.preventDefault();
         if (!dragOver) setDragOver(true);
@@ -594,7 +567,7 @@ export function PittTab({
         <div className="ecm-queue-list" style={{ gap: 8, padding: '8px 12px' }}>
           {datasets.length === 0 ? (
             <div className="ecm-empty-box" style={{ margin: '16px 4px', padding: 16, fontSize: 14 }}>
-              支持拖入或选择 BioLogic `.mpt`、CHI 多阶跃 `.txt/.csv` 及通用 `.csv/.tsv` 恒电位间歇滴定记录。
+              支持拖入或选择 BioLogic .mpt、CHI 多阶跃 .txt / .csv 及通用 .csv / .tsv 恒电位间歇滴定记录。
             </div>
           ) : (
             datasets.map((ds) => {
@@ -695,7 +668,7 @@ export function PittTab({
 
       <section
         className="ecm-canvas-pane"
-        style={{ gap: 16, padding: '16px 20px 24px', outline: dragOver ? '2px dashed var(--ecm-accent)' : 'none', outlineOffset: -8 }}
+        style={{ gap: 16, padding: '16px 12px 24px', outline: dragOver ? '2px dashed var(--ecm-accent)' : 'none', outlineOffset: -8 }}
       >
         {!activeDataset || !activeAnalysis || !activeSettings ? (
           <div className="ecm-canvas-empty" style={{ padding: 32, gap: 16 }}>
@@ -723,41 +696,34 @@ export function PittTab({
                   L = {activeAnalysis.thicknessUm !== null ? `${formatCompactNumber(activeAnalysis.thicknessUm, 4)} μm` : '未设置'}
                 </span>
               </div>
-              <div className="ecm-row-gap" style={{ gap: 8 }}>
-                {isTauriRuntime() && (
-                  <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={() => void handleExportOrigin()}>
-                    <IconBox><Download size={18} strokeWidth={1.5} /></IconBox>导出 Origin (.opju)
-                  </button>
-                )}
-                <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={() => void handleExportWorkbook()}>
-                  <IconBox><Download size={18} strokeWidth={1.5} /></IconBox>导出工作簿 (.xlsx)
-                </button>
-              </div>
+              <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={() => void handleExportWorkbook()}>
+                <IconBox><Download size={18} strokeWidth={1.5} /></IconBox>导出工作簿 (.xlsx)
+              </button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
-              <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: 8 }}>
+              <div className="ecm-kpi-tile" style={{ padding: 12, gap: 4 }}>
                 <small style={BODY_14_STYLE}>平均短时 D_short</small>
                 <strong style={NUM_14_STYLE}>
                   {activeAnalysis.meanDShortCm2PerS !== null ? `${activeAnalysis.meanDShortCm2PerS.toExponential(3)} cm²/s` : '—'}
                 </strong>
               </div>
-              <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
+              <div className="ecm-kpi-tile" style={{ padding: 12, gap: 4 }}>
                 <small style={BODY_14_STYLE}>平均长时 D_long</small>
                 <strong style={NUM_14_STYLE}>
                   {activeAnalysis.meanDLongCm2PerS !== null ? `${activeAnalysis.meanDLongCm2PerS.toExponential(3)} cm²/s` : '—'}
                 </strong>
               </div>
-              <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
-                <small style={NUM_14_STYLE}>当前阶跃 (#{activeStepResult?.stepNumber ?? 1}) 比值</small>
+              <div className="ecm-kpi-tile" style={{ padding: 12, gap: 4 }}>
+                <small style={NUM_14_STYLE}>Step #{activeStepResult?.stepNumber ?? 1} D_L/D_S</small>
                 <strong style={NUM_14_STYLE}>
                   {activeStepResult?.dLongOverDShortRatio !== null && activeStepResult?.dLongOverDShortRatio !== undefined
-                    ? `${activeStepResult.dLongOverDShortRatio.toFixed(3)} (D_L / D_S)`
+                    ? activeStepResult.dLongOverDShortRatio.toFixed(3)
                     : '—'}
                 </strong>
               </div>
-              <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
-                <small style={BODY_14_STYLE}>质控通过 / 复核 / 拒算</small>
+              <div className="ecm-kpi-tile" style={{ padding: 12, gap: 4 }}>
+                <small style={BODY_14_STYLE}>通过/复核/拒算</small>
                 <strong style={NUM_14_STYLE}>
                   {activeAnalysis.passedStepCount} / {activeAnalysis.reviewStepCount} / {activeAnalysis.rejectedStepCount}
                 </strong>
@@ -840,10 +806,7 @@ export function PittTab({
 
       <aside className="ecm-pane ecm-inspector-pane">
         <div className="ecm-pane__header" style={{ padding: 16, gap: 8 }}>
-          <div>
-            <h2 style={HEADING_18_STYLE}>薄膜几何与窗口参数</h2>
-            <p style={{ margin: '4px 0 0', fontSize: 14, color: 'var(--ecm-muted)' }}>参数修改后实时重算全阶跃</p>
-          </div>
+          <h2 style={HEADING_18_STYLE}>薄膜几何与窗口参数</h2>
         </div>
 
         <div className="ecm-inspector-body" style={{ padding: 12 }}>
@@ -884,8 +847,8 @@ export function PittTab({
                     className="ecm-select" style={BODY_14_STYLE} value={activeSettings.config.shortTimeChargeMode}
                     onChange={(e) => updateActiveConfig({ shortTimeChargeMode: e.target.value as PittShortTimeChargeMode })}
                   >
-                    <option value="integrated_charge">阶跃法拉第积分电量 ΔQ = ∫I_F dτ</option>
-                    <option value="concentration_increment">电极面积 A 与浓度增量 Δc (nFALΔc)</option>
+                    <option value="integrated_charge">阶跃积分电量 ΔQ = ∫I_F dτ</option>
+                    <option value="concentration_increment">面积与浓度增量 nFALΔc</option>
                   </select>
                 </label>
 
@@ -953,8 +916,8 @@ export function PittTab({
                     className="ecm-select" style={BODY_14_STYLE} value={activeSettings.config.backgroundMode}
                     onChange={(e) => updateActiveConfig({ backgroundMode: e.target.value as PittBackgroundMode })}
                   >
-                    <option value="none">不扣除背景电流 (默认防截断伪影)</option>
-                    <option value="auto_tail_steady">末段近零斜率且 ≤2% 峰值时自动扣除</option>
+                    <option value="none">不扣除背景电流 (默认)</option>
+                    <option value="auto_tail_steady">末段稳态自动扣除 (≤2% 峰值)</option>
                     <option value="manual">手动指定稳态漏电流 I_bg</option>
                   </select>
                 </label>

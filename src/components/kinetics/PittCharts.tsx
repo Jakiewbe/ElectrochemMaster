@@ -16,7 +16,7 @@ function usePlotWidth(defaultWidth = 560): [React.RefObject<HTMLDivElement | nul
     if (!el) return undefined;
     const update = () => {
       const w = Math.round(el.getBoundingClientRect().width);
-      if (w >= 260) setWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
+      if (w >= 180) setWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
     };
     update();
     if (typeof ResizeObserver === 'undefined') return undefined;
@@ -234,7 +234,6 @@ export function PittTitrationStaircaseChart({
         <h3 style={TITLE_STYLE}>恒电位滴定阶梯与电流响应曲线</h3>
         <div className="ecm-row-gap" style={READOUT_STYLE}>
           <span>{dataset.steps.length} 个阶跃</span>
-          <span>点击阶跃带切换单步诊断</span>
         </div>
       </div>
 

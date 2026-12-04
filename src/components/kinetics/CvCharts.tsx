@@ -18,7 +18,7 @@ function usePlotWidth(defaultWidth = 560): [React.RefObject<HTMLDivElement | nul
     if (!el) return undefined;
     const update = () => {
       const w = Math.round(el.getBoundingClientRect().width);
-      if (w >= 260) setWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
+      if (w >= 180) setWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
     };
     update();
     if (typeof ResizeObserver === 'undefined') return undefined;
@@ -64,7 +64,20 @@ const CHART_CARD_STYLE = { padding: 16, gap: 12, borderRadius: 12 } as const;
 const CHART_HEAD_STYLE = { gap: 12, alignItems: 'center' } as const;
 const CHART_TITLE_STYLE = { margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.3 } as const;
 const CHART_LEGEND_STYLE = { gap: 8, fontVariantNumeric: 'tabular-nums' } as const;
-const CHART_READOUT_STYLE = { gap: 12, fontVariantNumeric: 'tabular-nums' } as const;
+const HOVER_OVERLAY_STYLE = {
+  position: 'absolute',
+  top: 20,
+  right: 24,
+  zIndex: 2,
+  minHeight: 0,
+  padding: '4px 8px',
+  gap: 8,
+  borderRadius: 8,
+  fontSize: 14,
+  fontVariantNumeric: 'tabular-nums',
+  pointerEvents: 'none',
+  maxWidth: 'calc(100% - 96px)',
+} as const;
 
 function ScientificSvgFrame({
   width,
@@ -248,7 +261,7 @@ export function MultiScanCvChart({
         </div>
       </div>
 
-      <div ref={wrapRef} className="ecm-svg-wrap">
+      <div ref={wrapRef} className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <ScientificSvgFrame
           width={W}
           height={H}
@@ -295,18 +308,14 @@ export function MultiScanCvChart({
           })}
         </ScientificSvgFrame>
 
-        <div className={`ecm-hover-readout ${hoverInfo ? '' : 'is-idle'}`} style={CHART_READOUT_STYLE}>
-          {hoverInfo ? (
-            <>
-              <strong>{hoverInfo.label}</strong>
-              <span>E = {hoverInfo.eV.toFixed(4)} V</span>
-              <span>I = {fmtSci(hoverInfo.yVal, 4)} {yUnit}</span>
-              {hoverInfo.deltaEpMv !== null && <span>ΔE_p = {hoverInfo.deltaEpMv.toFixed(1)} mV</span>}
-            </>
-          ) : (
-            <span>悬停查看各扫速伏安点电位、电流及氧化还原峰圆点标记（实心阳极峰 / 空心阴极峰）</span>
-          )}
-        </div>
+        {hoverInfo && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <strong>{hoverInfo.label}</strong>
+            <span>E = {hoverInfo.eV.toFixed(4)} V</span>
+            <span>I = {fmtSci(hoverInfo.yVal, 4)} {yUnit}</span>
+            {hoverInfo.deltaEpMv !== null && <span>ΔE_p = {hoverInfo.deltaEpMv.toFixed(1)} mV</span>}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -345,11 +354,12 @@ export function BValueLogLogChart({ bValue }: { bValue: CvBValueSuiteResult }) {
         <div className="ecm-chart-card__legend" style={CHART_LEGEND_STYLE}>
           <span className="ecm-legend-dot is-cyan">阳极 b_a = {fmtB(bValue.anodic)}</span>
           <span className="ecm-legend-dot is-coral">阴极 b_c = {fmtB(bValue.cathodic)}</span>
+          {bValue.anodic.rSquared !== null && <span>R² = {bValue.anodic.rSquared.toFixed(3)}</span>}
           <QcBadge status={bValue.qcStatus} />
         </div>
       </div>
 
-      <div ref={wrapRef} className="ecm-svg-wrap">
+      <div ref={wrapRef} className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <ScientificSvgFrame
           width={W}
           height={H}
@@ -395,14 +405,11 @@ export function BValueLogLogChart({ bValue }: { bValue: CvBValueSuiteResult }) {
           ))}
         </ScientificSvgFrame>
 
-        <div className={`ecm-hover-readout ${hoverText ? '' : 'is-idle'}`} style={CHART_READOUT_STYLE}>
-          <span>
-            {hoverText ??
-              (bValue.anodic.bValue !== null
-                ? `${bValue.anodic.regimeLabel} · R²(阳) = ${bValue.anodic.rSquared?.toFixed(4) ?? '—'} · LOO max|Δb| = ${bValue.anodic.looMaxAbsDeltaB?.toFixed(4) ?? '—'}`
-                : bValue.qcMessages[0] ?? '需至少 3 个检出真峰的独立正扫速 (跨度 ≥ 0.30 decades) 拟合 b 值')}
-          </span>
-        </div>
+        {hoverText && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <span>{hoverText}</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -485,9 +492,10 @@ export function DunnEnvelopeChart({
         <h3 style={CHART_TITLE_STYLE}>{dunn.label}</h3>
         <div className="ecm-chart-card__legend" style={CHART_LEGEND_STYLE}>
           <span className="ecm-legend-dot is-cyan">
-            包络 {dunn.boundedEnvelopeCapPct !== null ? `${dunn.boundedEnvelopeCapPct.toFixed(1)}%` : '—'} · 代数{' '}
+            包络 {dunn.boundedEnvelopeCapPct !== null ? `${dunn.boundedEnvelopeCapPct.toFixed(1)}%` : '—'} / 代数{' '}
             {dunn.rawAlgebraicCapPct !== null ? `${dunn.rawAlgebraicCapPct.toFixed(1)}%` : '—'}
           </span>
+          {dunn.medianR2 !== null && <span>R² = {dunn.medianR2.toFixed(3)}</span>}
           {availableRatesMvS.length > 0 && onSelectReferenceRate && (
             <select
               className="ecm-select ecm-select--compact"
@@ -513,7 +521,7 @@ export function DunnEnvelopeChart({
         </div>
       </div>
 
-      <div ref={wrapRef} className="ecm-svg-wrap">
+      <div ref={wrapRef} className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <ScientificSvgFrame
           width={W}
           height={H}
@@ -550,24 +558,14 @@ export function DunnEnvelopeChart({
           )}
         </ScientificSvgFrame>
 
-        <div className={`ecm-hover-readout ${hp ? '' : 'is-idle'}`} style={CHART_READOUT_STYLE}>
-          {hp ? (
-            <>
-              <strong>E = {hp.potentialV.toFixed(4)} V</strong>
-              <span>i_总(阳) = {fmtSci(hp.iTotalAnodicA * 1000, 4)} mA</span>
-              <span>k₁v(阳) = {fmtSci(hp.iCapAnodicA * 1000, 4)} mA</span>
-              <span>R²(阳/阴) = {hp.r2Anodic.toFixed(3)} / {hp.r2Cathodic.toFixed(3)}</span>
-            </>
-          ) : (
-            <span>
-              {pts.length > 0
-                ? `等电位回归中位 R² = ${dunn.medianR2?.toFixed(3) ?? '—'} · 越界网格占比 ${
-                    dunn.overshootGridFraction !== null ? `${(dunn.overshootGridFraction * 100).toFixed(1)}%` : '—'
-                  }`
-                : dunn.qcMessages[0] ?? '需至少 3 个独立正扫速及公共电位窗口 ≥ 0.15 V'}
-            </span>
-          )}
-        </div>
+        {hp && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <strong>E = {hp.potentialV.toFixed(4)} V</strong>
+            <span>i_总(阳) = {fmtSci(hp.iTotalAnodicA * 1000, 4)} mA</span>
+            <span>k₁v(阳) = {fmtSci(hp.iCapAnodicA * 1000, 4)} mA</span>
+            <span>R² = {hp.r2Anodic.toFixed(3)} / {hp.r2Cathodic.toFixed(3)}</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -624,7 +622,7 @@ export function RandlesSevcikChart({ randlesSevcik }: { randlesSevcik: CvRandles
         </div>
       </div>
 
-      <div ref={wrapRef} className="ecm-svg-wrap">
+      <div ref={wrapRef} className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <ScientificSvgFrame
           width={W}
           height={H}
@@ -671,13 +669,11 @@ export function RandlesSevcikChart({ randlesSevcik }: { randlesSevcik: CvRandles
           ))}
         </ScientificSvgFrame>
 
-        <div className={`ecm-hover-readout ${hoverText ? '' : 'is-idle'}`} style={CHART_READOUT_STYLE}>
-          <span>
-            {hoverText ??
-              (randlesSevcik.qcMessages[0] ??
-                `R²(阳/阴) = ${randlesSevcik.anodic.rSquared?.toFixed(4) ?? '—'} / ${randlesSevcik.cathodic.rSquared?.toFixed(4) ?? '—'} · Nernst 可逆判据 ${randlesSevcik.reversibleDeltaEpMv !== null ? `${randlesSevcik.reversibleDeltaEpMv.toFixed(1)} mV` : '—'}`)}
-          </span>
-        </div>
+        {hoverText && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <span>{hoverText}</span>
+          </div>
+        )}
       </div>
     </div>
   );

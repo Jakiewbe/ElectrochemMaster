@@ -51,11 +51,15 @@ export interface KineticsWorkbenchProps {
   onNotify: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err', options?: NotifyOptions) => void;
 }
 
-const SUB_TABS: ReadonlyArray<{ key: KineticsSubTab; label: string }> = [
-  { key: 'cycling', label: '循环与倍率 · ICA/DVA' },
-  { key: 'cv', label: '多扫速 CV · Dunn 分离' },
-  { key: 'transference', label: '迁移数 t+ · 恒压极化' },
-  { key: 'pitt', label: '平面 PITT · 双区扩散' },
+const SUB_TABS: ReadonlyArray<{
+  key: KineticsSubTab;
+  label: string;
+  countOf: (s: KineticsPersistedStateV1) => number;
+}> = [
+  { key: 'cycling', label: '循环与倍率', countOf: (s) => s.cyclingDatasets.length },
+  { key: 'cv', label: '多扫速 CV', countOf: (s) => s.cvCurves.length },
+  { key: 'transference', label: '迁移数 t+', countOf: (s) => s.caDatasets.length },
+  { key: 'pitt', label: '平面 PITT', countOf: (s) => s.pittDatasets.length },
 ];
 
 export function KineticsWorkbench({
@@ -345,43 +349,30 @@ export function KineticsWorkbench({
           alignItems: 'center',
           justifyContent: 'space-between',
           flexWrap: 'wrap',
-          gap: 16,
-          padding: '12px 20px',
+          gap: 8,
+          padding: '8px 16px',
           borderBottom: '1px solid var(--ecm-border)',
           background: 'var(--ecm-surface)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <span
-            aria-hidden="true"
-            style={{
-              width: 24,
-              height: 24,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--ecm-accent-strong)',
-            }}
-          >
-            <FlaskConical size={18} strokeWidth={1.5} />
-          </span>
-          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.3 }}>
-            循环充放电与伏安动力学工作台
-          </h1>
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-              fontSize: 14,
-              color: 'var(--ecm-muted)',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            <span>循环 {state.cyclingDatasets.length}</span>
-            <span>CV {state.cvCurves.length}</span>
-            <span>迁移数 {state.caDatasets.length}</span>
-            <span>PITT {state.pittDatasets.length}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', minWidth: 0 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <span
+              aria-hidden="true"
+              style={{
+                width: 24,
+                height: 24,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: 'var(--ecm-accent-strong)',
+              }}
+            >
+              <FlaskConical size={18} strokeWidth={1.5} />
+            </span>
+            <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.3, whiteSpace: 'nowrap' }}>
+              动力学分析
+            </h1>
           </div>
 
           <div
@@ -399,9 +390,10 @@ export function KineticsWorkbench({
                 data-tab-key={tab.key}
                 aria-selected={state.activeSubTab === tab.key}
                 className={state.activeSubTab === tab.key ? 'is-active' : ''}
+                style={{ padding: '4px 8px', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
                 onClick={() => setState((prev) => ({ ...prev, activeSubTab: tab.key }))}
               >
-                {tab.label}
+                {`${tab.label} (${tab.countOf(state)})`}
               </button>
             ))}
           </div>
@@ -411,6 +403,7 @@ export function KineticsWorkbench({
           <select
             className="ecm-select ecm-select--compact"
             aria-label="Origin 出版样式预设"
+            style={{ width: 124, padding: '4px 8px' }}
             value={originPreset}
             onChange={(e) => {
               const next = parseOriginStylePreset(e.target.value, 'acs_modern');
@@ -428,11 +421,12 @@ export function KineticsWorkbench({
           <button
             type="button"
             className="ecm-btn"
+            style={{ padding: '4px 8px', whiteSpace: 'nowrap' }}
             disabled={!anyData || !isTauriRuntime() || exportingOrigin}
             onClick={() => void handleExportCombinedOrigin()}
             title={
               isTauriRuntime()
-                ? '将当前动力学数据导出为可编辑 OriginPro (.opju) 工程'
+                ? '合并导出当前选中的循环、多扫速 CV、迁移数 t+ 与平面 PITT 可编辑 OriginPro (.opju) 工程'
                 : '桌面端应用中支持直接调用 OriginPro 导出 (.opju)'
             }
           >
@@ -454,9 +448,10 @@ export function KineticsWorkbench({
           <button
             type="button"
             className="ecm-btn"
+            style={{ padding: '4px 8px', whiteSpace: 'nowrap' }}
             disabled={!anyData || exportingBundle}
             onClick={() => void handleExportCombinedWorkbook()}
-            title="将循环、CV、迁移数与 PITT 分析合并导出为单一 Excel 工作簿"
+            title="合并导出当前选中的循环与倍率、多扫速 CV、迁移数 t+ 与平面 PITT 分析结果至同一 Excel 工作簿"
           >
             <span
               aria-hidden="true"
@@ -470,7 +465,7 @@ export function KineticsWorkbench({
             >
               <Download size={18} strokeWidth={1.5} />
             </span>
-            <span>{exportingBundle ? '生成中…' : '导出综合工作簿 (.xlsx)'}</span>
+            <span>{exportingBundle ? '生成中…' : '导出全套工作簿 (.xlsx)'}</span>
           </button>
         </div>
       </header>

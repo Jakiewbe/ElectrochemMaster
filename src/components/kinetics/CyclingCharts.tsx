@@ -38,6 +38,21 @@ function decimateIndices(length: number, maxPoints: number): number[] {
   return out;
 }
 
+const HOVER_OVERLAY_STYLE = {
+  position: 'absolute',
+  top: 20,
+  right: 24,
+  zIndex: 2,
+  minHeight: 0,
+  padding: '4px 8px',
+  gap: 8,
+  borderRadius: 8,
+  fontSize: 14,
+  fontVariantNumeric: 'tabular-nums',
+  pointerEvents: 'none',
+  maxWidth: 'calc(100% - 96px)',
+} as const;
+
 export interface CycleRetentionChartProps {
   cycleRows: readonly CycleSummaryRow[];
   rateStages: readonly RateStageSummary[];
@@ -158,9 +173,6 @@ export function CycleRetentionChart({
     }
   }
 
-  const ceLabel =
-    resolvedCeConvention === 'chg_over_dchg' ? '库仑效率 CE = Q_chg/Q_dchg (%)' : '库仑效率 CE = Q_dchg/Q_chg (%)';
-
   return (
     <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
       <div className="ecm-chart-card__head" style={{ gap: 12 }}>
@@ -229,7 +241,7 @@ export function CycleRetentionChart({
         </div>
       </div>
 
-      <div className="ecm-svg-wrap">
+      <div className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <svg
           viewBox={`0 0 ${W} ${H}`}
           className="ecm-svg"
@@ -338,7 +350,19 @@ export function CycleRetentionChart({
             <path d={effPathParts.join(' ')} fill="none" stroke="var(--ecm-ok)" strokeWidth={1.5} strokeDasharray="4 2" />
           )}
 
-          {cycleRows.map((r) => {
+          {(cycleRows.length > 120
+            ? cycleRows.filter((r, idx) => {
+                const stride = Math.ceil(cycleRows.length / 96);
+                return (
+                  idx === 0 ||
+                  idx === cycleRows.length - 1 ||
+                  idx % stride === 0 ||
+                  selectedSet.has(r.cycleNumber) ||
+                  hoverCycle === r.cycleNumber
+                );
+              })
+            : cycleRows
+          ).map((r) => {
             const x = toX(r.cycleNumber);
             const isSelected = selectedSet.has(r.cycleNumber);
             const isHover = hoverCycle === r.cycleNumber;
@@ -378,7 +402,7 @@ export function CycleRetentionChart({
           })}
 
           <text x={pad.l + plotW / 2} y={H - 8} textAnchor="middle" className="ecm-axis-label">
-            循环圈数 Cycle #（点击数据点可切换下方曲线叠加）
+            循环圈数 Cycle #
           </text>
           <text x={16} y={pad.t + plotH / 2} textAnchor="middle" transform={`rotate(-90 16 ${pad.t + plotH / 2})`} className="ecm-axis-label">
             {leftAxisMode === 'capacity' ? (useSpecific ? '比容量 q / (mAh·g⁻¹)' : '容量 Q / mAh') : '容量保持率 Retention / %'}
@@ -388,20 +412,16 @@ export function CycleRetentionChart({
           </text>
         </svg>
 
-        <div className={`ecm-hover-readout ${inspectedRow ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>
-          {inspectedRow ? (
-            <>
-              <span>Cycle #{inspectedRow.cycleNumber}</span>
-              <span>Q_dchg: {formatCompactNumber(useSpecific ? inspectedRow.qDischargeMahPerG : inspectedRow.qDischargeMah, 4)} {capacityUnit}</span>
-              <span>Q_chg: {formatCompactNumber(useSpecific ? inspectedRow.qChargeMahPerG : inspectedRow.qChargeMah, 4)} {capacityUnit}</span>
-              <span>CE: {formatCompactNumber(inspectedRow.coulombicEfficiencyPct, 4)}%</span>
-              <span>保持率: {formatCompactNumber(inspectedRow.retentionPct, 4)}%</span>
-              {inspectedRow.deltaVMidV !== null && <span>ΔV_mid: {(inspectedRow.deltaVMidV * 1000).toFixed(1)} mV</span>}
-            </>
-          ) : (
-            <span>悬停查看单圈充放电容量、{ceLabel} 与中值极化电压差 ΔV_mid</span>
-          )}
-        </div>
+        {inspectedRow && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <span>Cycle #{inspectedRow.cycleNumber}</span>
+            <span>Q_dchg: {formatCompactNumber(useSpecific ? inspectedRow.qDischargeMahPerG : inspectedRow.qDischargeMah, 4)} {capacityUnit}</span>
+            <span>Q_chg: {formatCompactNumber(useSpecific ? inspectedRow.qChargeMahPerG : inspectedRow.qChargeMah, 4)} {capacityUnit}</span>
+            <span>CE: {formatCompactNumber(inspectedRow.coulombicEfficiencyPct, 4)}%</span>
+            <span>保持率: {formatCompactNumber(inspectedRow.retentionPct, 4)}%</span>
+            {inspectedRow.deltaVMidV !== null && <span>ΔV_mid: {(inspectedRow.deltaVMidV * 1000).toFixed(1)} mV</span>}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -496,7 +516,7 @@ export function VoltageProfileOverlayChart({ profiles, capacityUnit }: VoltagePr
         </div>
       </div>
 
-      <div className="ecm-svg-wrap">
+      <div className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <svg
           viewBox={`0 0 ${W} ${H}`}
           className="ecm-svg"
@@ -575,17 +595,13 @@ export function VoltageProfileOverlayChart({ profiles, capacityUnit }: VoltagePr
           </text>
         </svg>
 
-        <div className={`ecm-hover-readout ${hoverInfo ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>
-          {hoverInfo ? (
-            <>
-              <span>Cycle #{hoverInfo.cycleNumber} ({hoverInfo.polarity === 'charge' ? '充电' : '放电'})</span>
-              <span>E = {hoverInfo.v.toFixed(4)} V</span>
-              <span>Q = {formatCompactNumber(hoverInfo.q, 4)} {capacityUnit}</span>
-            </>
-          ) : (
-            <span>悬停读取各代表圈数的电位平台与极化演变轨迹</span>
-          )}
-        </div>
+        {hoverInfo && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <span>Cycle #{hoverInfo.cycleNumber} ({hoverInfo.polarity === 'charge' ? '充电' : '放电'})</span>
+            <span>E = {hoverInfo.v.toFixed(4)} V</span>
+            <span>Q = {formatCompactNumber(hoverInfo.q, 4)} {capacityUnit}</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -701,7 +717,7 @@ export function IcaDvaOverlayChart({ curves, peaks }: IcaDvaOverlayChartProps) {
         </div>
       </div>
 
-      <div className="ecm-svg-wrap">
+      <div className="ecm-svg-wrap" style={{ position: 'relative' }}>
         <svg
           viewBox={`0 0 ${W} ${H}`}
           className="ecm-svg"
@@ -826,24 +842,16 @@ export function IcaDvaOverlayChart({ curves, peaks }: IcaDvaOverlayChartProps) {
           </text>
         </svg>
 
-        <div className={`ecm-hover-readout ${hoverPoint ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>
-          {hoverPoint ? (
-            <>
-              <span>Cycle #{hoverPoint.cycleNumber} ({hoverPoint.polarity === 'charge' ? '充电支路' : '放电支路'})</span>
-              <span>{mode === 'ica' ? `E = ${hoverPoint.x.toFixed(4)} V` : `Q = ${formatCompactNumber(hoverPoint.x, 4)}`}</span>
-              <span>{mode === 'ica' ? 'dQ/dV' : 'dV/dQ'} = {formatCompactNumber(hoverPoint.y, 4)}</span>
-              {hoverPoint.peakShiftMv !== undefined && hoverPoint.peakShiftMv !== null && (
-                <span>峰位漂移 ΔE = {hoverPoint.peakShiftMv >= 0 ? '+' : ''}{hoverPoint.peakShiftMv.toFixed(1)} mV</span>
-              )}
-            </>
-          ) : (
-            <span>
-              {mode === 'ica'
-                ? '悬停圆点查看各相变氧化还原峰电位 E_peak、半峰宽 FWHM 与循环极化漂移 ΔE'
-                : '悬停查看恒流相边界特征斜率突变点 dV/dQ'}
-            </span>
-          )}
-        </div>
+        {hoverPoint && (
+          <div className="ecm-hover-readout" style={HOVER_OVERLAY_STYLE}>
+            <span>Cycle #{hoverPoint.cycleNumber} ({hoverPoint.polarity === 'charge' ? '充电支路' : '放电支路'})</span>
+            <span>{mode === 'ica' ? `E = ${hoverPoint.x.toFixed(4)} V` : `Q = ${formatCompactNumber(hoverPoint.x, 4)}`}</span>
+            <span>{mode === 'ica' ? 'dQ/dV' : 'dV/dQ'} = {formatCompactNumber(hoverPoint.y, 4)}</span>
+            {hoverPoint.peakShiftMv !== undefined && hoverPoint.peakShiftMv !== null && (
+              <span>ΔE = {hoverPoint.peakShiftMv >= 0 ? '+' : ''}{hoverPoint.peakShiftMv.toFixed(1)} mV</span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

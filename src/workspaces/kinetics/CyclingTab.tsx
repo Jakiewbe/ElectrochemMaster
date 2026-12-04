@@ -30,6 +30,7 @@ import {
   type RetentionBaselineMode,
   type SavitzkyGolayWindow,
 } from '../../science/cycling';
+import { CyclingRepPicker, CyclingTablePager, sliceCycleRowsPage } from './CyclingRepPicker';
 import {
   createDefaultCyclingDatasetSettings,
   pickNativeKineticsPayloads,
@@ -229,6 +230,7 @@ export function CyclingTab({
   const [focusedQueueId, setFocusedQueueId] = useState<string | null>(null);
   const [hoveredCycleRow, setHoveredCycleRow] = useState<number | null>(null);
   const [focusedCycleRow, setFocusedCycleRow] = useState<number | null>(null);
+  const [cyclePage, setCyclePage] = useState(0);
   const [analysisByKey, setAnalysisByKey] = useState<Record<string, CyclingAnalysisResult>>({});
 
   useEffect(() => {
@@ -654,7 +656,7 @@ export function CyclingTab({
   return (
     <div
       className="ecm-eis-studio"
-      style={{ background: 'var(--ecm-surface)', fontSize: 14 }}
+      style={{ background: 'var(--ecm-surface)', fontSize: 14, height: '100%', minHeight: 0 }}
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -710,7 +712,7 @@ export function CyclingTab({
         <div className="ecm-queue-list" style={{ gap: 8, padding: '8px 12px' }}>
           {datasets.length === 0 ? (
             <div className="ecm-empty-box" style={{ margin: '16px 4px', padding: 16, fontSize: 14 }}>
-              支持拖入或选择新威 `.ndax`、蓝电 `.cex`、BioLogic `.mpt` 及 `.csv/.xlsx` 多圈充放电记录。
+              支持拖入或选择新威 .ndax、蓝电 .cex、BioLogic .mpt 及 .csv / .xlsx 多圈充放电记录。
             </div>
           ) : (
             datasets.map((ds) => {
@@ -803,7 +805,7 @@ export function CyclingTab({
 
       <section
         className="ecm-canvas-pane"
-        style={{ gap: 16, padding: '16px 20px 24px', outline: dragOver ? '2px dashed var(--ecm-accent)' : 'none', outlineOffset: -8 }}
+        style={{ gap: 16, padding: '16px 12px 24px', outline: dragOver ? '2px dashed var(--ecm-accent)' : 'none', outlineOffset: -8 }}
       >
         {!activeDataset || !activeAnalysis || !activeSettings ? (
           <div className="ecm-canvas-empty" style={{ padding: 32, gap: 16 }}>
@@ -838,27 +840,27 @@ export function CyclingTab({
             </div>
 
             {kpiSummary && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(156px, 1fr))', gap: 12 }}>
-                <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: 8 }}>
+                <div className="ecm-kpi-tile" style={{ padding: 12, gap: 4 }}>
                   <small style={BODY_14_STYLE}>首圈可逆容量</small>
                   <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
                     {formatCompactNumber(kpiSummary.initialCap, 4)} {activeAnalysis.capacityUnit}
                   </strong>
                 </div>
-                <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
+                <div className="ecm-kpi-tile" style={{ padding: 12, gap: 4 }}>
                   <small style={NUM_14_STYLE}>末圈容量 (C{kpiSummary.finalCycle})</small>
                   <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
                     {formatCompactNumber(kpiSummary.finalCap, 4)} {activeAnalysis.capacityUnit}
                   </strong>
                 </div>
-                <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
-                  <small style={NUM_14_STYLE}>容量保持率 (vs C{activeAnalysis.baselineCycleUsed ?? 1})</small>
+                <div className="ecm-kpi-tile" style={{ padding: 12, gap: 4 }}>
+                  <small style={NUM_14_STYLE}>保持率 (vs C{activeAnalysis.baselineCycleUsed ?? 1})</small>
                   <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
                     {formatCompactNumber(kpiSummary.finalRetentionPct, 4)}%
                   </strong>
                 </div>
-                <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
-                  <small style={BODY_14_STYLE}>{kpiSummary.recoveryPct !== null ? '低倍率容量恢复率' : '稳定期平均库仑效率'}</small>
+                <div className="ecm-kpi-tile" style={{ padding: 12, gap: 4 }}>
+                  <small style={BODY_14_STYLE}>{kpiSummary.recoveryPct !== null ? '低倍率恢复率' : '稳定期平均 CE'}</small>
                   <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
                     {formatCompactNumber(kpiSummary.recoveryPct !== null ? kpiSummary.recoveryPct : kpiSummary.meanCePct, 4)}%
                   </strong>
@@ -894,6 +896,14 @@ export function CyclingTab({
                 </div>
               </div>
 
+              {activeTable === 'cycles' && (
+                <CyclingTablePager
+                  totalRows={activeAnalysis.cycleRows.length}
+                  page={cyclePage}
+                  onChangePage={setCyclePage}
+                />
+              )}
+
               <div className="ecm-table-scroll">
                 {activeTable === 'cycles' && (
                   <table className="ecm-data-table" style={NUM_14_STYLE}>
@@ -910,13 +920,14 @@ export function CyclingTab({
                       </tr>
                     </thead>
                     <tbody>
-                      {activeAnalysis.cycleRows.map((row) => {
+                      {sliceCycleRowsPage(activeAnalysis.cycleRows, cyclePage).map((row) => {
                         const useSpec = activeAnalysis.capacityUnit === 'mAh/g';
                         const isChecked = activeAnalysis.selectedOverlayCycles.includes(row.cycleNumber);
                         const showAction = isChecked || hoveredCycleRow === row.cycleNumber || focusedCycleRow === row.cycleNumber;
                         return (
                           <tr
                             key={row.cycleNumber}
+                            tabIndex={0}
                             className={isChecked ? 'is-selected-row' : ''}
                             onMouseEnter={() => setHoveredCycleRow(row.cycleNumber)}
                             onMouseLeave={() => setHoveredCycleRow((c) => (c === row.cycleNumber ? null : c))}
@@ -935,14 +946,16 @@ export function CyclingTab({
                             <td className="is-num">{formatCompactNumber(row.energyEfficiencyPct, 4)}</td>
                             <td className="is-num">{row.deltaVMidV !== null ? (row.deltaVMidV * 1000).toFixed(1) : '—'}</td>
                             <td className="is-num">
-                              <button
-                                type="button"
-                                className={`ecm-chip-btn ${isChecked ? 'is-active' : ''}`}
-                                style={{ padding: '4px 8px', fontSize: 14, opacity: showAction ? 1 : 0, pointerEvents: showAction ? 'auto' : 'none' }}
-                                onClick={() => toggleOverlayCycle(row.cycleNumber)}
-                              >
-                                {isChecked ? '已叠加' : '叠加'}
-                              </button>
+                              {showAction && (
+                                <button
+                                  type="button"
+                                  className={`ecm-chip-btn ${isChecked ? 'is-active' : ''}`}
+                                  style={{ padding: '4px 8px', fontSize: 14 }}
+                                  onClick={() => toggleOverlayCycle(row.cycleNumber)}
+                                >
+                                  {isChecked ? '已叠加' : '叠加'}
+                                </button>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1019,10 +1032,7 @@ export function CyclingTab({
 
       <aside className="ecm-pane ecm-inspector-pane">
         <div className="ecm-pane__header" style={{ padding: 16, gap: 8 }}>
-          <div>
-            <h2 style={HEADING_18_STYLE}>分析参数与代表圈</h2>
-            <p style={{ margin: '4px 0 0', fontSize: 14, color: 'var(--ecm-muted)' }}>修改后由后台 Worker 实时重算</p>
-          </div>
+          <h2 style={HEADING_18_STYLE}>分析参数与代表圈</h2>
         </div>
 
         <div className="ecm-inspector-body" style={{ padding: 12 }}>
@@ -1066,8 +1076,8 @@ export function CyclingTab({
                     value={activeSettings.config.ceConvention === 'chg_over_dchg' ? 'chg_over_dchg' : 'dchg_over_chg'}
                     onChange={(e) => updateActiveConfig({ ceConvention: e.target.value as CeConventionMode })}
                   >
-                    <option value="dchg_over_chg">全电池 / 正极标准口径：Q_dchg / Q_chg</option>
-                    <option value="chg_over_dchg">负极半电池（嵌锂后脱锂口径）：Q_chg / Q_dchg</option>
+                    <option value="dchg_over_chg">全电池 / 正极：Q_dchg / Q_chg</option>
+                    <option value="chg_over_dchg">负极半电池：Q_chg / Q_dchg</option>
                   </select>
                 </label>
 
@@ -1078,8 +1088,8 @@ export function CyclingTab({
                       className="ecm-select" style={BODY_14_STYLE} value={activeSettings.config.retentionBaselineMode}
                       onChange={(e) => updateActiveConfig({ retentionBaselineMode: e.target.value as RetentionBaselineMode })}
                     >
-                      <option value="cycle_1">第 1 圈 (Cycle 1)</option>
-                      <option value="cycle_2_post_formation">第 2 圈 (扣除首圈化成)</option>
+                      <option value="cycle_1">第 1 圈</option>
+                      <option value="cycle_2_post_formation">第 2 圈 (扣化成)</option>
                       <option value="custom">自定义圈数</option>
                     </select>
                   </label>
@@ -1118,7 +1128,7 @@ export function CyclingTab({
                       onChange={(e) => updateActiveConfig({ sgWindow: Number(e.target.value) as SavitzkyGolayWindow })}
                     >
                       {SG_WINDOW_OPTIONS.map((w) => (
-                        <option key={w} value={w}>{w} 点二次拟合法向导数</option>
+                        <option key={w} value={w}>{w} 点 SG 二次导数</option>
                       ))}
                     </select>
                   </label>
@@ -1133,32 +1143,14 @@ export function CyclingTab({
                 </label>
               </div>
 
-              <div className="ecm-section-box" style={{ padding: 12, gap: 12 }}>
-                <div className="ecm-section-head">
-                  <strong style={HEADING_18_STYLE}>代表圈叠加 ({activeAnalysis.selectedOverlayCycles.length})</strong>
-                  <button
-                    type="button" className="ecm-chip-btn" style={{ padding: '4px 8px', fontSize: 14 }}
-                    onClick={() => updateActiveConfig({ selectedOverlayCycles: selectDefaultOverlayCycles(activeDataset.cycleNumbers) })}
-                  >
-                    重置推荐圈
-                  </button>
-                </div>
-
-                <div className="ecm-row-gap" style={{ gap: 8 }}>
-                  {activeDataset.cycleNumbers.map((cyc) => {
-                    const active = activeAnalysis.selectedOverlayCycles.includes(cyc);
-                    return (
-                      <button
-                        key={cyc} type="button" className={`ecm-chip-btn ${active ? 'is-active' : ''}`}
-                        style={{ padding: '4px 8px', fontSize: 14, fontVariantNumeric: 'tabular-nums' }}
-                        onClick={() => toggleOverlayCycle(cyc)}
-                      >
-                        C{cyc}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <CyclingRepPicker
+                cycleNumbers={activeDataset.cycleNumbers}
+                selectedOverlayCycles={activeAnalysis.selectedOverlayCycles}
+                onToggleCycle={toggleOverlayCycle}
+                onResetRecommended={() =>
+                  updateActiveConfig({ selectedOverlayCycles: selectDefaultOverlayCycles(activeDataset.cycleNumbers) })
+                }
+              />
 
               {activeAnalysis.warnings.length > 0 && (
                 <div className="ecm-section-box" style={{ padding: 12, gap: 8 }}>

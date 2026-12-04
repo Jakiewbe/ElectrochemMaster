@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Download, FilePlus2, FlaskConical, Trash2 } from 'lucide-react';
+import { Activity, Download, FilePlus2, FlaskConical, Trash2, X } from 'lucide-react';
 import { createPotentiostaticDemoDataset } from '../../adapters/potentiostatic/caDemo';
 import { parseCaTransientBytes } from '../../adapters/potentiostatic/parseCaTransient';
 import type { NotifyOptions } from '../../app/workbenchTypes';
@@ -8,6 +8,7 @@ import {
   PolarizationTransientChart,
   ShortTimeLogDecayChart,
 } from '../../components/kinetics/TransferenceCharts';
+import { ConfirmActionButton } from '../../components/ui/motionPrimitives';
 import {
   getSpectrumFitBadgeState,
   getSpectrumSettings,
@@ -417,7 +418,7 @@ export function TransferenceTab({
   return (
     <div
       className={`ecm-eis-studio ${dragOver ? 'is-drag-over' : ''}`}
-      style={{ background: 'var(--ecm-surface)', fontSize: 14 }}
+      style={{ background: 'var(--ecm-surface)', fontSize: 14, height: '100%', minHeight: 0 }}
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -478,7 +479,7 @@ export function TransferenceTab({
         <div className="ecm-queue-list" style={{ gap: 8, padding: '8px 12px' }}>
           {datasets.length === 0 ? (
             <div className="ecm-empty-box" style={{ margin: '16px 4px', padding: 16, fontSize: 14 }}>
-              拖入或选择 BioLogic `.mpt`、CHI `Chronoamperometry` `.txt` 或通用 `.csv/.tsv` 恒电位极化曲线。
+              拖入或选择 BioLogic .mpt、CHI 计时电流 .txt 或通用 .csv / .tsv 恒电位极化曲线。
             </div>
           ) : (
             datasets.map((ds) => {
@@ -513,6 +514,10 @@ export function TransferenceTab({
                         padding: 0,
                         border: 'none',
                         background: 'transparent',
+                        boxShadow: 'none',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
                         opacity: showRemove ? 1 : 0,
                         pointerEvents: showRemove ? 'auto' : 'none',
                       }}
@@ -521,7 +526,7 @@ export function TransferenceTab({
                         handleRemoveDataset(ds.datasetId);
                       }}
                     >
-                      <IconBox><Trash2 size={18} strokeWidth={1.5} /></IconBox>
+                      <X size={18} strokeWidth={1.5} />
                     </button>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, color: 'var(--ecm-muted)', ...NUM_14_STYLE }}>
@@ -533,22 +538,60 @@ export function TransferenceTab({
             })
           )}
         </div>
+
+        {datasets.length > 0 && (
+          <div className="ecm-queue-footer" style={{ padding: 12 }}>
+            <ConfirmActionButton
+              label="清空极化队列"
+              confirmLabel={`确认清空 ${datasets.length} 组数据？`}
+              icon={<IconBox><Trash2 size={18} strokeWidth={1.5} /></IconBox>}
+              onConfirm={() => {
+                importAbortRef.current?.abort();
+                importAbortRef.current = null;
+                importSeqRef.current += 1;
+                setBusy(false);
+                const clearedEpoch = projectEpochRef.current;
+                const snapDatasets = [...datasets];
+                const snapSettings = { ...settingsByDatasetId };
+                const snapSelected = selectedDatasetId;
+                datasetsRef.current = [];
+                settingsRef.current = {};
+                setDatasets([]);
+                setSettingsByDatasetId({});
+                setSelectedDatasetId(null);
+                onNotify(`已清空 ${snapDatasets.length} 组恒电位极化数据`, 'info', {
+                  actionLabel: '撤销清空',
+                  durationMs: 6000,
+                  onAction: () => {
+                    if (!mountedRef.current || projectEpochRef.current !== clearedEpoch) return;
+                    datasetsRef.current = snapDatasets;
+                    settingsRef.current = snapSettings;
+                    setDatasets(snapDatasets);
+                    setSettingsByDatasetId(snapSettings);
+                    setSelectedDatasetId(snapSelected);
+                  },
+                });
+              }}
+            />
+          </div>
+        )}
       </aside>
 
       <section
-        className="ecm-pane ecm-canvas-pane"
-        style={{ padding: 16, gap: 16, display: 'flex', flexDirection: 'column', minWidth: 0 }}
+        className="ecm-canvas-pane"
+        style={{ padding: '16px 20px 24px', gap: 16, display: 'flex', flexDirection: 'column', minWidth: 0 }}
       >
         {!activeDataset || !activeSettings || !activeResult ? (
           <div
-            className="ecm-empty-box"
-            style={{ padding: 32, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, fontSize: 14 }}
+            className="ecm-canvas-empty"
+            style={{ padding: 32, gap: 16 }}
           >
-            <h2 style={HEADING_18_STYLE}>Bruce-Vincent 阳离子迁移数工作台</h2>
+            <IconBox><Activity size={18} strokeWidth={1.5} /></IconBox>
+            <h3 style={HEADING_18_STYLE}>Bruce-Vincent 阳离子迁移数工作台</h3>
             <p style={{ margin: 0, color: 'var(--ecm-muted)', ...BODY_14_STYLE }}>
               导入对称电池恒电位极化 I-t 数据并配对极化前后界面电阻 R_0 / R_ss，自动完成稳态漂移与欧姆压降审计。
             </p>
-            <div style={{ display: 'flex', gap: 12 }}>
+            <div className="ecm-row-gap" style={{ gap: 12 }}>
               <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} onClick={() => void handleOpenCaFiles()}>
                 <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>选择极化数据文件
               </button>
@@ -635,7 +678,14 @@ export function TransferenceTab({
               </div>
             )}
 
-            <div className="ecm-bode-grid" style={{ gap: 16 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 372px), 1fr))',
+                gap: 16,
+                minWidth: 0,
+              }}
+            >
               <PolarizationTransientChart dataset={activeDataset} result={activeResult} />
               <ShortTimeLogDecayChart result={activeResult} />
             </div>

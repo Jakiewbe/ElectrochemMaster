@@ -622,7 +622,14 @@ export function CvTab({
 
   return (
     <div
-      style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 16,
+        padding: '16px 20px 24px',
+        outline: dragOver ? '2px dashed var(--ecm-accent)' : 'none',
+        outlineOffset: -8,
+      }}
       onDragOver={(ev) => {
         ev.preventDefault();
         if (!dragOver) setDragOver(true);
@@ -730,9 +737,23 @@ export function CvTab({
                 icon={<IconBox><Trash2 size={18} strokeWidth={1.5} /></IconBox>}
                 onConfirm={() => {
                   importSeqRef.current += 1;
+                  setBusy(false);
+                  const clearedEpoch = projectEpochRef.current;
+                  const snapCurves = [...curves];
+                  const snapOverrides = { ...scanRateOverrides };
+                  curvesRef.current = [];
                   setCurves([]);
                   setScanRateOverrides({});
-                  onNotify('已清空 CV 曲线队列', 'info');
+                  onNotify(`已清空 ${snapCurves.length} 条 CV 曲线`, 'info', {
+                    actionLabel: '撤销清空',
+                    durationMs: 6000,
+                    onAction: () => {
+                      if (!mountedRef.current || projectEpochRef.current !== clearedEpoch) return;
+                      curvesRef.current = snapCurves;
+                      setCurves(snapCurves);
+                      setScanRateOverrides(snapOverrides);
+                    },
+                  });
                 }}
               />
               <button type="button" className="ecm-btn ecm-btn--primary" disabled={busy} onClick={handleExportWorkbook}>
@@ -772,7 +793,7 @@ export function CvTab({
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 336px', gap: 16, alignItems: 'start' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 304px', gap: 16, alignItems: 'start' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
               {activeChartView === 'all' && (
                 <>
@@ -806,147 +827,6 @@ export function CvTab({
                   <RandlesSevcikChart randlesSevcik={suiteResult.randlesSevcik} />
                 </div>
               )}
-
-              <div className="ecm-chart-card" style={{ padding: 16, gap: 12, borderRadius: 12 }}>
-                <div className="ecm-chart-card__head" style={{ gap: 12, alignItems: 'center' }}>
-                  <h3 style={SECTION_TITLE_STYLE}>多扫速特征峰与队列核验明细</h3>
-                </div>
-                <div className="ecm-table-scroll">
-                  <table className="ecm-data-table">
-                    <thead>
-                      <tr>
-                        <th>纳入</th>
-                        <th>文件 / 曲线</th>
-                        <th className="is-num">扫速 / mV·s⁻¹</th>
-                        <th>来源</th>
-                        <th>极性约定</th>
-                        <th className="is-num">循环</th>
-                        <th className="is-num">E_pa / V</th>
-                        <th className="is-num">i_pa / mA</th>
-                        <th className="is-num">E_pc / V</th>
-                        <th className="is-num">i_pc / mA</th>
-                        <th className="is-num">ΔE_p / mV</th>
-                        <th className="is-num">|i_pa/i_pc|</th>
-                        <th>状态 / 操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {suiteResult.curves.map((entry, idx) => {
-                        const rawCurve = curves[idx];
-                        const ov =
-                          rawCurve && scanRateOverrides[entry.curveId]?.contentSignature === entry.contentSignature
-                            ? scanRateOverrides[entry.curveId]
-                            : undefined;
-                        const rowActive = activeRowId === entry.curveId;
-                        const tone = entry.qcStatus === 'pass' ? 'ok' : entry.qcStatus === 'review' ? 'warn' : 'err';
-                        const srcText =
-                          entry.scanRateSource === 'override' ? '手动' : entry.scanRateSource === 'header' ? '表头' : entry.scanRateSource === 'filename' ? '文件名' : entry.scanRateSource === 'empirical_dt' ? 'dE/dt' : '缺失';
-                        return (
-                          <tr
-                            key={entry.curveId}
-                            onMouseEnter={() => setActiveRowId(entry.curveId)}
-                            onMouseLeave={() => setActiveRowId((cur) => (cur === entry.curveId ? null : cur))}
-                            onFocus={() => setActiveRowId(entry.curveId)}
-                            onBlur={(ev) => {
-                              if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
-                                setActiveRowId((cur) => (cur === entry.curveId ? null : cur));
-                              }
-                            }}
-                          >
-                            <td>
-                              <input
-                                type="checkbox"
-                                className="ecm-queue-overlay-check"
-                                checked={entry.includedInFit}
-                                disabled={!rawCurve}
-                                onChange={(e) => rawCurve && upsertCurveOverride(rawCurve, { excluded: !e.target.checked })}
-                                aria-label={`纳入拟合 ${entry.label}`}
-                              />
-                            </td>
-                            <td title={rawCurve?.sourcePath ?? entry.fileName}>{formatShortFileName(entry.label, 28)}</td>
-                            <td className="is-num">
-                              <input
-                                type="text"
-                                className="ecm-inline-input"
-                                style={{ width: 72, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
-                                placeholder={entry.effectiveScanRateMvPerS !== null ? formatCompactNumber(entry.effectiveScanRateMvPerS, 4) : '必填'}
-                                value={ov?.scanRateMvPerS ?? ''}
-                                onChange={(e) => rawCurve && upsertCurveOverride(rawCurve, { scanRateMvPerS: e.target.value })}
-                                aria-label={`${entry.label} 扫速覆盖`}
-                              />
-                            </td>
-                            <td>{srcText}</td>
-                            <td>
-                              <select
-                                className="ecm-select ecm-select--compact"
-                                style={{ padding: '4px 8px' }}
-                                value={ov?.signConventionOverride ?? 'auto'}
-                                disabled={!rawCurve}
-                                onChange={(e) =>
-                                  rawCurve &&
-                                  upsertCurveOverride(rawCurve, {
-                                    signConventionOverride: e.target.value as CvSignConventionMode,
-                                  })
-                                }
-                                aria-label={`${entry.label} 单条极性约定`}
-                              >
-                                <option value="auto">
-                                  跟随全局 ({entry.effectiveSignConvention === 'polarographic_cathodic_pos' ? '极谱' : 'IUPAC'})
-                                </option>
-                                <option value="iupac_anodic_pos">IUPAC (阳极+)</option>
-                                <option value="polarographic_cathodic_pos">极谱 (阴极+)</option>
-                              </select>
-                            </td>
-                            <td className="is-num">#{entry.selectedCycleNumber ?? 1}</td>
-                            <td className="is-num">{entry.epaV !== null ? entry.epaV.toFixed(4) : '—'}</td>
-                            <td className="is-num">{entry.ipaA !== null ? formatCompactNumber(entry.ipaA * 1000, 4) : '—'}</td>
-                            <td className="is-num">{entry.epcV !== null ? entry.epcV.toFixed(4) : '—'}</td>
-                            <td className="is-num">{entry.ipcA !== null ? formatCompactNumber(entry.ipcA * 1000, 4) : '—'}</td>
-                            <td className="is-num">{entry.deltaEpMv !== null ? entry.deltaEpMv.toFixed(1) : '—'}</td>
-                            <td className="is-num">{entry.peakCurrentRatio !== null ? entry.peakCurrentRatio.toFixed(3) : '—'}</td>
-                            <td>
-                              <div className="ecm-row-gap" style={{ gap: 8 }}>
-                                <span className={`ecm-mini-pill is-${tone}`} title={entry.warnings.join(' | ') || undefined}>
-                                  {entry.qcStatus === 'pass' ? '正常' : entry.qcStatus === 'review' ? '复核' : '缺扫速'}
-                                </span>
-                                <div className="ecm-row-gap" style={{ gap: 4, opacity: rowActive ? 1 : 0, pointerEvents: rowActive ? 'auto' : 'none' }}>
-                                  {(ov?.scanRateMvPerS || (ov?.signConventionOverride && ov.signConventionOverride !== 'auto')) && rawCurve && (
-                                    <button
-                                      type="button"
-                                      className="ecm-icon-btn"
-                                      style={INLINE_ICON_BTN_STYLE}
-                                      title="恢复自动扫速与全局极性"
-                                      aria-label={`恢复默认设置 ${entry.label}`}
-                                      onClick={() =>
-                                        upsertCurveOverride(rawCurve, {
-                                          scanRateMvPerS: '',
-                                          signConventionOverride: 'auto',
-                                        })
-                                      }
-                                    >
-                                      <RotateCcw size={18} strokeWidth={1.5} />
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="ecm-icon-btn"
-                                    style={INLINE_ICON_BTN_STYLE}
-                                    title="移除该曲线"
-                                    aria-label={`移除曲线 ${entry.label}`}
-                                    onClick={() => handleRemoveCurve(entry.curveId)}
-                                  >
-                                    <Trash2 size={18} strokeWidth={1.5} />
-                                  </button>
-                                </div>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
             </div>
 
             <aside style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -962,9 +842,9 @@ export function CvTab({
                       value={config.signConvention}
                       onChange={(e) => setConfig((p) => ({ ...p, signConvention: e.target.value as CvSignConventionMode }))}
                     >
-                      <option value="auto">按表头声明 (默认 IUPAC)</option>
-                      <option value="iupac_anodic_pos">全部按 IUPAC (阳极+)</option>
-                      <option value="polarographic_cathodic_pos">全部按极谱翻转 (阴极+)</option>
+                      <option value="auto">自动 (按表头)</option>
+                      <option value="iupac_anodic_pos">IUPAC (阳极+)</option>
+                      <option value="polarographic_cathodic_pos">极谱 (阴极+)</option>
                     </select>
                   </label>
                   <label className="ecm-field" style={{ gap: 4 }}>
@@ -974,7 +854,7 @@ export function CvTab({
                       value={config.targetCycleMode}
                       onChange={(e) => setConfig((p) => ({ ...p, targetCycleMode: e.target.value as CvTargetCycleMode }))}
                     >
-                      <option value="last_complete">末个完整循环 (推荐)</option>
+                      <option value="last_complete">末个完整循环</option>
                       <option value="cycle_1">首循环</option>
                       <option value="custom">指定循环号</option>
                     </select>
@@ -1004,8 +884,8 @@ export function CvTab({
                       value={config.baselineMode}
                       onChange={(e) => setConfig((p) => ({ ...p, baselineMode: e.target.value as CvBaselineMode }))}
                     >
-                      <option value="raw_zero">零电流基线 (i_p)</option>
-                      <option value="linear_prepeak">峰前线性切线扣除</option>
+                      <option value="raw_zero">零电流基线</option>
+                      <option value="linear_prepeak">峰前线性切线</option>
                     </select>
                   </label>
                   <label className="ecm-field" style={{ gap: 4 }}>
@@ -1123,9 +1003,9 @@ export function CvTab({
                       value={config.concentrationUnit}
                       onChange={(e) => setConfig((p) => ({ ...p, concentrationUnit: e.target.value as CvSuiteConfig['concentrationUnit'] }))}
                     >
-                      <option value="mol_cm3">mol·cm⁻³ (固相)</option>
-                      <option value="mol_L">mol·L⁻¹ (液相)</option>
-                      <option value="mol_m3">mol·m⁻³</option>
+                      <option value="mol_cm3">mol/cm³ (固相)</option>
+                      <option value="mol_L">mol/L (液相)</option>
+                      <option value="mol_m3">mol/m³</option>
                     </select>
                   </label>
                 </div>
@@ -1138,12 +1018,154 @@ export function CvTab({
                   </div>
                   {allQcNotes.map((msg) => (
                     <p key={msg} className="ecm-diag-note">
-                      • {msg}
+                      {msg}
                     </p>
                   ))}
                 </div>
               )}
             </aside>
+          </div>
+
+          <div className="ecm-chart-card" style={{ padding: 16, gap: 12, borderRadius: 12 }}>
+            <div className="ecm-chart-card__head" style={{ gap: 12, alignItems: 'center' }}>
+              <h3 style={SECTION_TITLE_STYLE}>多扫速特征峰与队列核验明细</h3>
+            </div>
+            <div className="ecm-table-scroll">
+              <table className="ecm-data-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                <thead>
+                  <tr style={{ whiteSpace: 'nowrap' }}>
+                    <th style={{ padding: 8 }}>纳入</th>
+                    <th style={{ padding: 8 }}>曲线</th>
+                    <th className="is-num" style={{ padding: 8 }}>扫速 (mV/s)</th>
+                    <th style={{ padding: 8 }}>来源</th>
+                    <th style={{ padding: 8 }}>极性</th>
+                    <th className="is-num" style={{ padding: 8 }}>周次</th>
+                    <th className="is-num" style={{ padding: 8 }}>E_pa (V)</th>
+                    <th className="is-num" style={{ padding: 8 }}>i_pa (mA)</th>
+                    <th className="is-num" style={{ padding: 8 }}>E_pc (V)</th>
+                    <th className="is-num" style={{ padding: 8 }}>i_pc (mA)</th>
+                    <th className="is-num" style={{ padding: 8 }}>ΔE_p (mV)</th>
+                    <th className="is-num" style={{ padding: 8 }}>|i_pa/i_pc|</th>
+                    <th style={{ padding: 8 }}>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {suiteResult.curves.map((entry, idx) => {
+                    const rawCurve = curves[idx];
+                    const ov =
+                      rawCurve && scanRateOverrides[entry.curveId]?.contentSignature === entry.contentSignature
+                        ? scanRateOverrides[entry.curveId]
+                        : undefined;
+                    const rowActive = activeRowId === entry.curveId;
+                    const tone = entry.qcStatus === 'pass' ? 'ok' : entry.qcStatus === 'review' ? 'warn' : 'err';
+                    const srcText =
+                      entry.scanRateSource === 'override' ? '手动' : entry.scanRateSource === 'header' ? '表头' : entry.scanRateSource === 'filename' ? '文件名' : entry.scanRateSource === 'empirical_dt' ? 'dE/dt' : '缺失';
+                    return (
+                      <tr
+                        key={entry.curveId}
+                        style={{ whiteSpace: 'nowrap' }}
+                        onMouseEnter={() => setActiveRowId(entry.curveId)}
+                        onMouseLeave={() => setActiveRowId((cur) => (cur === entry.curveId ? null : cur))}
+                        onFocus={() => setActiveRowId(entry.curveId)}
+                        onBlur={(ev) => {
+                          if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
+                            setActiveRowId((cur) => (cur === entry.curveId ? null : cur));
+                          }
+                        }}
+                      >
+                        <td style={{ padding: 8 }}>
+                          <input
+                            type="checkbox"
+                            className="ecm-queue-overlay-check"
+                            checked={entry.includedInFit}
+                            disabled={!rawCurve}
+                            onChange={(e) => rawCurve && upsertCurveOverride(rawCurve, { excluded: !e.target.checked })}
+                            aria-label={`纳入拟合 ${entry.label}`}
+                          />
+                        </td>
+                        <td style={{ padding: 8 }} title={rawCurve?.sourcePath ?? entry.fileName}>{formatShortFileName(entry.label, 18)}</td>
+                        <td className="is-num" style={{ padding: 8 }}>
+                          <input
+                            type="text"
+                            className="ecm-inline-input"
+                            style={{ width: 56, padding: '4px 8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
+                            placeholder={entry.effectiveScanRateMvPerS !== null ? formatCompactNumber(entry.effectiveScanRateMvPerS, 4) : '必填'}
+                            value={ov?.scanRateMvPerS ?? ''}
+                            onChange={(e) => rawCurve && upsertCurveOverride(rawCurve, { scanRateMvPerS: e.target.value })}
+                            aria-label={`${entry.label} 扫速覆盖`}
+                          />
+                        </td>
+                        <td style={{ padding: 8 }}>{srcText}</td>
+                        <td style={{ padding: 8 }}>
+                          <select
+                            className="ecm-select ecm-select--compact"
+                            style={{ padding: '4px 8px' }}
+                            value={ov?.signConventionOverride ?? 'auto'}
+                            disabled={!rawCurve}
+                            onChange={(e) =>
+                              rawCurve &&
+                              upsertCurveOverride(rawCurve, {
+                                signConventionOverride: e.target.value as CvSignConventionMode,
+                              })
+                            }
+                            aria-label={`${entry.label} 单条极性约定`}
+                          >
+                            <option value="auto">
+                              自动 ({entry.effectiveSignConvention === 'polarographic_cathodic_pos' ? '极谱' : 'IUPAC'})
+                            </option>
+                            <option value="iupac_anodic_pos">IUPAC (+)</option>
+                            <option value="polarographic_cathodic_pos">极谱 (+)</option>
+                          </select>
+                        </td>
+                        <td className="is-num" style={{ padding: 8 }}>#{entry.selectedCycleNumber ?? 1}</td>
+                        <td className="is-num" style={{ padding: 8 }}>{entry.epaV !== null ? entry.epaV.toFixed(4) : '—'}</td>
+                        <td className="is-num" style={{ padding: 8 }}>{entry.ipaA !== null ? formatCompactNumber(entry.ipaA * 1000, 4) : '—'}</td>
+                        <td className="is-num" style={{ padding: 8 }}>{entry.epcV !== null ? entry.epcV.toFixed(4) : '—'}</td>
+                        <td className="is-num" style={{ padding: 8 }}>{entry.ipcA !== null ? formatCompactNumber(entry.ipcA * 1000, 4) : '—'}</td>
+                        <td className="is-num" style={{ padding: 8 }}>{entry.deltaEpMv !== null ? entry.deltaEpMv.toFixed(1) : '—'}</td>
+                        <td className="is-num" style={{ padding: 8 }}>{entry.peakCurrentRatio !== null ? entry.peakCurrentRatio.toFixed(3) : '—'}</td>
+                        <td style={{ padding: 8 }}>
+                          <div className="ecm-row-gap" style={{ gap: 8 }}>
+                            <span className={`ecm-mini-pill is-${tone}`} title={entry.warnings.join(' | ') || undefined}>
+                              {entry.qcStatus === 'pass' ? '正常' : entry.qcStatus === 'review' ? '复核' : '缺扫速'}
+                            </span>
+                            <div className="ecm-row-gap" style={{ gap: 4, opacity: rowActive ? 1 : 0, pointerEvents: rowActive ? 'auto' : 'none' }}>
+                              {(ov?.scanRateMvPerS || (ov?.signConventionOverride && ov.signConventionOverride !== 'auto')) && rawCurve && (
+                                <button
+                                  type="button"
+                                  className="ecm-icon-btn"
+                                  style={INLINE_ICON_BTN_STYLE}
+                                  title="恢复自动扫速与全局极性"
+                                  aria-label={`恢复默认设置 ${entry.label}`}
+                                  onClick={() =>
+                                    upsertCurveOverride(rawCurve, {
+                                      scanRateMvPerS: '',
+                                      signConventionOverride: 'auto',
+                                    })
+                                  }
+                                >
+                                  <RotateCcw size={18} strokeWidth={1.5} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ecm-icon-btn"
+                                style={INLINE_ICON_BTN_STYLE}
+                                title="移除该曲线"
+                                aria-label={`移除曲线 ${entry.label}`}
+                                onClick={() => handleRemoveCurve(entry.curveId)}
+                              >
+                                <Trash2 size={18} strokeWidth={1.5} />
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </>
       )}
