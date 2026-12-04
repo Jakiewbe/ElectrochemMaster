@@ -463,7 +463,7 @@ export function useWorkbenchSession({
     async (paths: string[]) => {
       if (paths.length === 0) return;
       const myOpSeq = ++navOpSeqRef.current;
-      const kinOrder = mayBatchTouchKinetics(paths) ? kineticsGateRef.current.nextCallOrder() : -1;
+      const kinOrder = mayBatchTouchKinetics(paths) ? kineticsGateRef.current.reserveCallOrder() : -1;
       const startEpoch = projectEpochRef.current;
       if (paths.some((p) => isUnifiedProjectFileName(p.replace(/^.*[\\/]/, '')))) {
         latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
@@ -522,6 +522,7 @@ export function useWorkbenchSession({
             if (isStaleDataImport()) return;
             const kinTab = shouldInterceptDropForKinetics(item.name, raw, activeModuleRef.current);
             if (kinTab) {
+              kineticsGateRef.current.claimKinetics(kinOrder);
               kineticsItems.push({ name: item.path, bytes: raw, targetTab: kinTab });
             } else if (item.domain === 'pulse') {
               pulseFiles.push(new File([raw as BlobPart], item.name));
@@ -622,7 +623,7 @@ export function useWorkbenchSession({
       if (files.length === 0) return;
 
       const myOpSeq = ++navOpSeqRef.current;
-      const kinOrder = mayBatchTouchKinetics(files.map((f) => f.name)) ? kineticsGateRef.current.nextCallOrder() : -1;
+      const kinOrder = mayBatchTouchKinetics(files.map((f) => f.name)) ? kineticsGateRef.current.reserveCallOrder() : -1;
       const startEpoch = projectEpochRef.current;
       const bareSeen = new Map<string, number>();
       if (files.some((f) => isUnifiedProjectFileName(f.name))) {
@@ -681,6 +682,7 @@ export function useWorkbenchSession({
         } else {
           const kinTab = shouldInterceptDropForKinetics(f.name, buf, activeModuleRef.current);
           if (kinTab) {
+            kineticsGateRef.current.claimKinetics(kinOrder);
             kineticsCandidates.push({ name: resolveDroppedFileImportName(f, bareSeen, buf, kineticsStateRef.current), bytes: buf, targetTab: kinTab });
           } else if (domain === 'pulse') {
             pulseCandidates.push(f);

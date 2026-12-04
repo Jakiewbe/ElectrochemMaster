@@ -134,33 +134,48 @@ def _extract_bv_data(transference: Any) -> Optional[Dict[str, Any]]:
         _pick(bv, "after_eis", "afterEis", "steady_eis", "eis_after")
     )
 
-    # Summary parameters
+    # Summary parameters (inspect both summary dict and outer bv dict so rejected/None flags never leak)
     summary_src = bv.get("summary") if isinstance(bv.get("summary"), dict) else bv
-    dv_mv = _finite_float(_pick(summary_src, "delta_v_mv", "deltaVMv"))
-    dv_v = _finite_float(_pick(summary_src, "delta_v_v", "deltaVV", "delta_v", "polarization_v"))
+    sources = (summary_src, bv) if summary_src is not bv else (bv,)
+
+    def _pick_sources(*keys: str) -> Any:
+        for src in sources:
+            val = _pick(src, *keys)
+            if val is not None:
+                return val
+        return None
+
+    def _has_explicit_none(*keys: str) -> bool:
+        return any((k in src and src[k] is None) for src in sources for k in keys)
+
+    dv_mv = _finite_float(_pick_sources("delta_v_mv", "deltaVMv"))
+    dv_v = _finite_float(_pick_sources("delta_v_v", "deltaVV", "delta_v", "polarization_v"))
     if dv_mv is None and dv_v is not None:
         dv_mv = dv_v * 1000.0
     elif dv_v is None and dv_mv is not None:
         dv_v = dv_mv / 1000.0
 
-    i0_val = _finite_float(_pick(summary_src, "i0_ua", "i0_ma", "i0_a", "i0", "initial_current"))
-    iss_val = _finite_float(_pick(summary_src, "i_ss_ua", "i_ss_ma", "i_ss_a", "i_ss", "iss", "steady_current"))
-    if i0_val is None and iy:
+    i0_keys = ("i0_ua", "i0_ma", "i0_a", "i0", "initial_current")
+    iss_keys = ("i_ss_ua", "i_ss_ma", "i_ss_a", "i_ss", "iss", "steady_current")
+    i0_val = _finite_float(_pick_sources(*i0_keys))
+    iss_val = _finite_float(_pick_sources(*iss_keys))
+    if i0_val is None and not _has_explicit_none(*i0_keys) and iy:
         i0_val = iy[0]
-    if iss_val is None and len(iy) >= 2:
+    if iss_val is None and not _has_explicit_none(*iss_keys) and len(iy) >= 2:
         tail_n = max(1, len(iy) // 10)
         iss_val = sum(iy[-tail_n:]) / float(tail_n)
 
-    r0_ohm = _finite_float(_pick(summary_src, "r0_ohm", "r0Ohm", "r_initial_ohm", "r0"))
-    rss_ohm = _finite_float(_pick(summary_src, "r_ss_ohm", "rss_ohm", "rSsOhm", "r_steady_ohm", "rss"))
-    qc_str = str(_pick(summary_src, "qc_status", "qcStatus") or "").strip().lower()
-    explicit_t_plus_none = any(
-        k in summary_src and summary_src[k] is None
-        for k in ("t_plus_bv", "tPlusBv", "t_plus", "transference_number")
+    r0_ohm = _finite_float(_pick_sources("r0_ohm", "r0Ohm", "r_initial_ohm", "r0"))
+    rss_ohm = _finite_float(_pick_sources("r_ss_ohm", "rss_ohm", "rSsOhm", "r_steady_ohm", "rss"))
+    is_rejected = any(
+        str(_pick(src, "qc_status", "qcStatus") or "").strip().lower() == "rejected"
+        for src in sources
     )
-    t_plus = _finite_float(_pick(summary_src, "t_plus_bv", "tPlusBv", "t_plus", "transference_number"))
+    t_plus_keys = ("t_plus_bv", "tPlusBv", "t_plus", "transference_number")
+    explicit_t_plus_none = _has_explicit_none(*t_plus_keys)
+    t_plus = _finite_float(_pick_sources(*t_plus_keys))
 
-    if qc_str == "rejected" or explicit_t_plus_none:
+    if is_rejected or explicit_t_plus_none:
         t_plus = None
     elif t_plus is None and all(v is not None for v in (dv_v, i0_val, iss_val, r0_ohm, rss_ohm)):
         i0_a = float(i0_val) * i_scale_to_a
@@ -183,8 +198,8 @@ def _extract_bv_data(transference: Any) -> Optional[Dict[str, Any]]:
 
     # Steady-state window points
     win_keys = ("ss_window_s", "ssWindowS", "steady_window", "steady_window_s", "steadyWindowS", "steady_state_window")
-    win_raw = _pick(bv, *win_keys)
-    explicit_win_none = win_raw is None and any(k in bv and bv[k] is None for k in win_keys)
+    win_raw = _pick_sources(*win_keys)
+    explicit_win_none = win_raw is None and (_has_explicit_none(*win_keys) or is_rejected)
     ss_tx: List[float] = []
     ss_iy: List[float] = []
     if len(tx) >= 2 and not explicit_win_none:
@@ -570,12 +585,29 @@ def _extract_pitt_rep_step(pitt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
     # Cottrell plateau fit segment
-    short_qc = str(_pick(rep, "short_qc_status", "shortQcStatus") or "").strip().lower()
-    explicit_no_cot = (
-        short_qc == "rejected"
-        or ("cottrell_window_s" in rep and rep["cottrell_window_s"] is None)
-        or ("cottrellWindowS" in rep and rep["cottrellWindowS"] is None)
-        or ("cottrell_plateau" in rep and rep["cottrell_plateau"] is None)
+    rep_sources = (rep, pitt) if rep is not pitt else (rep,)
+
+    def _rep_explicit_none(*keys: str) -> bool:
+        return any((k in src and src[k] is None) for src in rep_sources for k in keys)
+
+    short_qc = next(
+        (
+            s
+            for src in rep_sources
+            for s in (str(_pick(src, "short_qc_status", "shortQcStatus", "qc_status", "qcStatus") or "").strip().lower(),)
+            if s
+        ),
+        "",
+    )
+    explicit_no_cot = short_qc == "rejected" or _rep_explicit_none(
+        "cottrell_window_s",
+        "cottrellWindowS",
+        "short_window_s",
+        "cottrell_plateau",
+        "cottrellPlateau",
+        "i_sqrt_tau_plateau",
+        "d_short_cm2_s",
+        "dShortCm2PerS",
     )
     cot_pairs = [(t, c) for t, c in zip(tau_out, cot_out) if math.isfinite(c)]
     cot_fit_t: List[float] = []
@@ -599,12 +631,25 @@ def _extract_pitt_rep_step(pitt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         cot_fit_y = [plateau_val, plateau_val]
 
     # Eigenmode long-time linear fit
-    long_qc = str(_pick(rep, "long_qc_status", "longQcStatus") or "").strip().lower()
-    explicit_no_eig = (
-        long_qc == "rejected"
-        or ("eigen_window_s" in rep and rep["eigen_window_s"] is None)
-        or ("eigenWindowS" in rep and rep["eigenWindowS"] is None)
-        or ("eigen_slope" in rep and rep["eigen_slope"] is None)
+    long_qc = next(
+        (
+            s
+            for src in rep_sources
+            for s in (str(_pick(src, "long_qc_status", "longQcStatus", "qc_status", "qcStatus") or "").strip().lower(),)
+            if s
+        ),
+        "",
+    )
+    explicit_no_eig = long_qc == "rejected" or _rep_explicit_none(
+        "eigen_window_s",
+        "eigenWindowS",
+        "long_window_s",
+        "eigen_slope",
+        "long_time_slope",
+        "eigen_intercept",
+        "long_time_intercept",
+        "d_long_cm2_s",
+        "dLongCm2PerS",
     )
     ln_pairs = [(t, lv) for t, lv in zip(tau_out, ln_out) if math.isfinite(lv)]
     eig_fit_t: List[float] = []

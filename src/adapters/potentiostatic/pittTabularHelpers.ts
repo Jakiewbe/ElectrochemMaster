@@ -209,23 +209,41 @@ export function resolvePittCurrentUnitScale(header: string, unitHint = ''): numb
     /(?:电流)/.test(combined);
   if (!isCurrentCol) return null;
 
-  const unitZone = unitHint.trim()
-    ? unitHint.trim().toLowerCase()
-    : hTrim.replace(/^<?(?:current|i_total|itotal|i_we|iwe|ifar|i_far|电流|i)>?/, '');
-  const token = unitZone
+  const parseStrictToken = (rawZone: string): number | null => {
+    const token = rawZone
+      .trim()
+      .toLowerCase()
+      .replace(/^[\s/(:=_\[,-]+/, '')
+      .replace(/[\s)\],-]+$/, '')
+      .trim();
+    if (!token) return null;
+    if (/^(?:na|纳安)$/.test(token)) return 1e-9;
+    if (/^(?:ua|\u00b5a|\u03bca|微安)$/.test(token)) return 1e-6;
+    if (/^(?:ma|毫安)$/.test(token)) return 1e-3;
+    if (/^(?:a|amp|amps|ampere|amperes|安|安培)$/.test(token)) return 1;
+    return null;
+  };
+
+  const strippedHeader = hTrim.replace(/^<?(?:current|i_total|itotal|i_we|iwe|ifar|i_far|电流|i)>?/, '');
+  const inlineToken = strippedHeader
     .trim()
     .replace(/^[\s/(:=_\[,-]+/, '')
     .replace(/[\s)\],-]+$/, '')
     .trim();
-
-  if (!token) {
-    return /^(?:amp|amps|ampere|amperes)$/.test(hTrim) ? 1 : null;
+  if (inlineToken) {
+    const inlineScale = parseStrictToken(inlineToken);
+    if (inlineScale === null) return null;
+    if (unitHint.trim()) {
+      const hintScale = parseStrictToken(unitHint);
+      if (hintScale !== null && hintScale !== inlineScale) return null;
+      if (hintScale === null && isPittCurrentDensityHeader('current', unitHint)) return null;
+    }
+    return inlineScale;
   }
-  if (/^(?:na|纳安)$/.test(token)) return 1e-9;
-  if (/^(?:ua|\u00b5a|\u03bca|微安)$/.test(token)) return 1e-6;
-  if (/^(?:ma|毫安)$/.test(token)) return 1e-3;
-  if (/^(?:a|amp|amps|ampere|amperes|安|安培)$/.test(token)) return 1;
-  return null;
+  if (unitHint.trim()) {
+    return parseStrictToken(unitHint);
+  }
+  return /^(?:amp|amps|ampere|amperes)$/.test(hTrim) ? 1 : null;
 }
 
 export function resolvePittPotentialUnitScale(header: string, unitHint = ''): number | null {

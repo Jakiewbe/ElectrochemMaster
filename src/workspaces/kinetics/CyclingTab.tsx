@@ -35,6 +35,7 @@ import {
   pickNativeKineticsPayloads,
   readBrowserKineticsFilePayloads,
   type CyclingDatasetSettings,
+  type KineticsRawFilePayload,
 } from './kineticsState';
 
 export { createDefaultCyclingDatasetSettings };
@@ -358,7 +359,7 @@ export function CyclingTab({
   };
 
   const importRawPayloads = async (
-    payloads: ReadonlyArray<{ name: string; displayName: string; bytes: Uint8Array }>,
+    payloads: readonly KineticsRawFilePayload[],
     abortController: AbortController,
     canCommit: () => boolean,
   ) => {
@@ -371,6 +372,10 @@ export function CyclingTab({
 
     for (const item of payloads) {
       if (!canCommit()) return;
+      if (item.readError !== undefined) {
+        errors.push(`${item.displayName}: ${item.readError}`);
+        continue;
+      }
       try {
         const candidateId = deriveCyclingDatasetId(item.name);
         const priorEntry = settingsRef.current[candidateId];
@@ -400,15 +405,28 @@ export function CyclingTab({
     if (imported.length > 0) {
       const batchDatasets = imported.map((item) => item.dataset);
       const replacedKeys = new Set(batchDatasets.map((ds) => cyclingDatasetKey(ds)));
-      const importedSigBase = new Set(
-        batchDatasets
-          .filter((ds) => Boolean(ds.sourcePath && ds.sourcePath.replace(/\\/g, '/').includes('/')))
-          .map((ds) => `${ds.contentSignature}\0${ds.fileName.toLowerCase()}`),
-      );
+      const pathedCountBySigBase = new Map<string, number>();
+      for (const ds of batchDatasets) {
+        if (ds.sourcePath && ds.sourcePath.replace(/\\/g, '/').includes('/')) {
+          const k = `${ds.contentSignature}\0${ds.fileName.toLowerCase()}`;
+          pathedCountBySigBase.set(k, (pathedCountBySigBase.get(k) ?? 0) + 1);
+        }
+      }
+      const unpathedPrevCountBySigBase = new Map<string, number>();
+      for (const d of datasetsRef.current) {
+        const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+        if (!hasDir) {
+          const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
+          unpathedPrevCountBySigBase.set(k, (unpathedPrevCountBySigBase.get(k) ?? 0) + 1);
+        }
+      }
       const keptPrev = datasetsRef.current.filter((d) => {
         if (replacedKeys.has(cyclingDatasetKey(d))) return false;
         const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
-        if (!hasDir && importedSigBase.has(`${d.contentSignature}\0${d.fileName.toLowerCase()}`)) return false;
+        const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
+        if (!hasDir && pathedCountBySigBase.get(k) === 1 && unpathedPrevCountBySigBase.get(k) === 1) {
+          return false;
+        }
         return !batchDatasets.some((ds) => ds.datasetId === d.datasetId);
       });
       const nextDatasets = [...keptPrev, ...batchDatasets];

@@ -333,6 +333,12 @@ class KineticsOriginBridgeTest(unittest.TestCase):
                 bv_t = bv_book[0].columns[0]["data"]
                 self.assertTrue(all(math.isfinite(v) for v in bv_t))
 
+                # Verify BOTH G3CycIca (colx=0, coly=1) AND G4CycDva (colx=2, coly=3) are plotted
+                ica_graph = next(g for g in state["graphs"] if g.name == "G3CycIca")
+                dva_graph = next(g for g in state["graphs"] if g.name == "G4CycDva")
+                self.assertTrue(any(p.colx == 0 and p.coly == 1 for p in ica_graph[0].plots))
+                self.assertTrue(any(p.colx == 2 and p.coly == 3 for p in dva_graph[0].plots))
+
     def test_rejects_empty_payload_and_preserves_target_on_save_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             out_opju = Path(tmpdir) / "existing_kinetics.opju"
@@ -378,6 +384,46 @@ class KineticsOriginBridgeTest(unittest.TestCase):
         assert rej_bv is not None
         self.assertTrue(math.isnan(rej_bv["t_plus"]))
         self.assertEqual(rej_bv["ss_tx"], [3.0, 4.0, 5.0])
+
+        # #15a-nested: Outer qc_status="rejected" with values inside summary dict must NOT recompute t_plus
+        rej_bv_nested = _extract_bv_data(
+            {
+                "qc_status": "rejected",
+                "summary": {
+                    "delta_v_mv": 10.0,
+                    "i0_ua": 100.0,
+                    "i_ss_ua": 50.0,
+                    "r0_ohm": 20.0,
+                    "rss_ohm": 40.0,
+                },
+                "time_s": [0.0, 5.0, 10.0],
+                "current_ua": [100.0, 60.0, 50.0],
+            }
+        )
+        self.assertIsNotNone(rej_bv_nested)
+        assert rej_bv_nested is not None
+        self.assertTrue(math.isnan(rej_bv_nested["t_plus"]))
+
+        # #15b-explicit-null-intercept: Passing slope & window with explicit eigen_intercept=None must NOT fabricate fit line
+        null_int_pitt = _extract_pitt_rep_step(
+            {
+                "representative_step": {
+                    "short_qc_status": "pass",
+                    "long_qc_status": "pass",
+                    "tau_s": [1.0, 2.0, 3.0, 4.0],
+                    "current_ma": [1.0, 0.7, 0.5, 0.35],
+                    "i_sqrt_tau": [1.0, 0.99, 0.87, 0.70],
+                    "ln_abs_i": [0.0, -0.35, -0.69, -1.05],
+                    "eigen_slope": -0.35,
+                    "eigen_intercept": None,
+                    "eigen_window_s": [2.0, 4.0],
+                }
+            }
+        )
+        self.assertIsNotNone(null_int_pitt)
+        assert null_int_pitt is not None
+        self.assertEqual(null_int_pitt["eig_fit_t"], [])
+        self.assertEqual(null_int_pitt["eig_fit_y"], [])
 
         # #15b: Cleared/rejected PITT eigenmode must NOT re-fit Cottrell tail
         rej_pitt = _extract_pitt_rep_step(

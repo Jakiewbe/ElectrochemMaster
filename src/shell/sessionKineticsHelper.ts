@@ -119,6 +119,8 @@ function fileBasenameKey(pathOrName: string): string {
 }
 
 export interface KineticsImportGate {
+  reserveCallOrder(): number;
+  claimKinetics(callOrder: number): void;
   nextCallOrder(): number;
   invalidateAll(): void;
   beginParse(callOrder: number): AbortSignal | null;
@@ -129,12 +131,22 @@ export function createKineticsImportGate(): KineticsImportGate {
   let seq = 0;
   let latestIssuedOrder = 0;
   let activeAbort: AbortController | null = null;
-  return {
-    nextCallOrder() {
-      seq += 1;
-      latestIssuedOrder = seq;
+  const claimKinetics = (callOrder: number) => {
+    if (callOrder > latestIssuedOrder) {
+      latestIssuedOrder = callOrder;
       activeAbort?.abort();
       activeAbort = null;
+    }
+  };
+  return {
+    reserveCallOrder() {
+      seq += 1;
+      return seq;
+    },
+    claimKinetics,
+    nextCallOrder() {
+      seq += 1;
+      claimKinetics(seq);
       return seq;
     },
     invalidateAll() {
@@ -145,6 +157,7 @@ export function createKineticsImportGate(): KineticsImportGate {
     },
     beginParse(callOrder: number): AbortSignal | null {
       if (callOrder < latestIssuedOrder) return null;
+      claimKinetics(callOrder);
       activeAbort?.abort();
       const controller = new AbortController();
       activeAbort = controller;
@@ -356,18 +369,11 @@ function mergeKeyedDatasets<
   const replacedKeys = new Set(incoming.map(datasetIdentityKey));
   const nextList = prevList.filter((ds) => {
     if (replacedKeys.has(datasetIdentityKey(ds))) return false;
-    // Retire an un-pathed legacy dataset whenever >= 1 pathed incoming dataset shares its basename & signature
+    // Retire an un-pathed legacy dataset ONLY on unambiguous 1-to-1 replacement
     return !incoming.some(
       (inc) =>
         Boolean(inc.sourcePath && inc.sourcePath.replace(/\\/g, '/').includes('/')) &&
-        isLegacySingleNameMatch(
-          ds.sourcePath,
-          ds.fileName,
-          ds.contentSignature,
-          inc.sourcePath,
-          inc.fileName,
-          inc.contentSignature,
-        ),
+        isUnambiguousLegacyMatch(ds, inc, prevList, incoming),
     );
   });
 
@@ -470,14 +476,7 @@ export function mergeImportedKineticsState(
     return !imported.cvCurves.some(
       (inc) =>
         Boolean(inc.sourcePath && inc.sourcePath.replace(/\\/g, '/').includes('/')) &&
-        isLegacySingleNameMatch(
-          c.sourcePath,
-          c.fileName,
-          c.contentSignature,
-          inc.sourcePath,
-          inc.fileName,
-          inc.contentSignature,
-        ),
+        isUnambiguousLegacyMatch(c, inc, prev.cvCurves, imported.cvCurves),
     );
   });
 

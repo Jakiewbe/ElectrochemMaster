@@ -61,10 +61,18 @@ export function createDefaultCaStateSettings(
   dataset: CaTransientDataset,
   configOverrides?: Partial<TransferenceAnalysisConfig>,
 ): TransferenceStateSettings {
+  const base = createDefaultTransferenceConfig(dataset);
   return {
     datasetId: dataset.datasetId,
     contentSignature: dataset.contentSignature,
-    config: { ...createDefaultTransferenceConfig(dataset), ...configOverrides },
+    config: {
+      ...base,
+      ...configOverrides,
+      deltaVConfirmed:
+        dataset.detectedDeltaVMv !== null
+          ? true
+          : Boolean(configOverrides?.deltaVConfirmed),
+    },
   };
 }
 
@@ -228,7 +236,14 @@ export function normalizeKineticsPersistedState(raw: unknown): KineticsPersisted
         typeof entry.config === 'object'
       ) {
         const ds = caDatasets.find((d) => d.datasetId === id);
-        if (ds) caSettingsById[id] = createDefaultCaStateSettings(ds, entry.config);
+        if (ds) {
+          const restoredCfg: Partial<TransferenceAnalysisConfig> = { ...entry.config };
+          if (ds.detectedDeltaVMv === null && restoredCfg.deltaVConfirmed !== true) {
+            restoredCfg.deltaVMv = null;
+            restoredCfg.deltaVConfirmed = false;
+          }
+          caSettingsById[id] = createDefaultCaStateSettings(ds, restoredCfg);
+        }
       }
     }
   }
@@ -301,6 +316,14 @@ export function resolveKineticsImportFileKey(
   }
   const sig = sha256Hex(bytes);
   const baseLower = file.name.trim().replace(/^.*[\\/]/, '').toLowerCase();
+  const existingKeySet = new Set(
+    existingItems.map((item) =>
+      (item.sourcePath && item.sourcePath.trim() ? item.sourcePath : item.fileName)
+        .trim()
+        .replace(/\\/g, '/')
+        .toLowerCase(),
+    ),
+  );
   const candidates = existingItems.filter((item) => {
     if (item.contentSignature !== sig) return false;
     if (item.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== baseLower) return false;
@@ -317,7 +340,10 @@ export function resolveKineticsImportFileKey(
   }
   let candidate = `picker-${sig.slice(0, 8)}/${file.name}`;
   let dup = 2;
-  while (assignedKeys.has(candidate.toLowerCase())) {
+  while (
+    assignedKeys.has(candidate.toLowerCase()) ||
+    existingKeySet.has(candidate.toLowerCase())
+  ) {
     candidate = `picker-${sig.slice(0, 8)}-${dup}/${file.name}`;
     dup += 1;
   }
@@ -325,19 +351,36 @@ export function resolveKineticsImportFileKey(
   return candidate;
 }
 
+export interface KineticsRawFilePayload {
+  name: string;
+  displayName: string;
+  bytes: Uint8Array;
+  readError?: string;
+}
+
 export async function readBrowserKineticsFilePayloads(
   files: readonly File[],
   existingItems: readonly KineticsPathIdentityItem[],
   canContinue: () => boolean,
-): Promise<Array<{ name: string; displayName: string; bytes: Uint8Array }> | null> {
+): Promise<KineticsRawFilePayload[] | null> {
   const assignedKeys = new Set<string>();
-  const payloads: Array<{ name: string; displayName: string; bytes: Uint8Array }> = [];
+  const payloads: KineticsRawFilePayload[] = [];
   for (const f of files) {
-    const bytes = new Uint8Array(await f.arrayBuffer());
-    if (!canContinue()) return null;
-    const withMeta = f as File & { path?: string; webkitRelativePath?: string };
-    const name = resolveKineticsImportFileKey(withMeta, bytes, existingItems, assignedKeys);
-    payloads.push({ name, displayName: f.name, bytes });
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      if (!canContinue()) return null;
+      const withMeta = f as File & { path?: string; webkitRelativePath?: string };
+      const name = resolveKineticsImportFileKey(withMeta, bytes, existingItems, assignedKeys);
+      payloads.push({ name, displayName: f.name, bytes });
+    } catch (err) {
+      if (!canContinue()) return null;
+      payloads.push({
+        name: f.name,
+        displayName: f.name,
+        bytes: new Uint8Array(0),
+        readError: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
   return payloads;
 }
@@ -345,15 +388,26 @@ export async function readBrowserKineticsFilePayloads(
 export async function pickNativeKineticsPayloads(
   filters: Array<{ name: string; extensions: string[] }>,
   canContinue: () => boolean,
-): Promise<Array<{ name: string; displayName: string; bytes: Uint8Array }> | 'fallback_input' | null> {
+): Promise<KineticsRawFilePayload[] | 'fallback_input' | null> {
   if (!isTauriRuntime()) return 'fallback_input';
   const paths = await pickNativeFilePaths(filters);
   if (!paths || paths.length === 0 || !canContinue()) return null;
-  const payloads: Array<{ name: string; displayName: string; bytes: Uint8Array }> = [];
+  const payloads: KineticsRawFilePayload[] = [];
   for (const p of paths) {
-    const bytes = await readNativeFileBytes(p);
-    if (!canContinue()) return null;
-    payloads.push({ name: p, displayName: p.replace(/^.*[\\/]/, '') || p, bytes });
+    const displayName = p.replace(/^.*[\\/]/, '') || p;
+    try {
+      const bytes = await readNativeFileBytes(p);
+      if (!canContinue()) return null;
+      payloads.push({ name: p, displayName, bytes });
+    } catch (err) {
+      if (!canContinue()) return null;
+      payloads.push({
+        name: p,
+        displayName,
+        bytes: new Uint8Array(0),
+        readError: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
   return payloads;
 }

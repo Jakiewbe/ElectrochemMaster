@@ -27,6 +27,7 @@ import {
 import {
   pickNativeKineticsPayloads,
   readBrowserKineticsFilePayloads,
+  type KineticsRawFilePayload,
 } from './kineticsState';
 import {
   buildTransferenceEisPairInput,
@@ -248,7 +249,7 @@ export function TransferenceTab({
   };
 
   const commitCaPayloads = (
-    payloads: ReadonlyArray<{ name: string; displayName: string; bytes: Uint8Array }>,
+    payloads: readonly KineticsRawFilePayload[],
     abortController: AbortController,
     canCommit: () => boolean,
   ) => {
@@ -257,6 +258,10 @@ export function TransferenceTab({
     for (let i = 0; i < payloads.length; i += 1) {
       if (!canCommit()) return;
       const item = payloads[i];
+      if (item.readError !== undefined) {
+        errors.push(`${item.displayName}: ${item.readError}`);
+        continue;
+      }
       try {
         parsedList.push(
           parseCaTransientBytes(item.bytes, {
@@ -724,7 +729,10 @@ export function TransferenceTab({
                     style={NUM_14_STYLE}
                     placeholder="请输入实测偏压，如 10"
                     value={activeSettings.config.deltaVMv ?? ''}
-                    onChange={(e) => updateActiveConfig({ deltaVMv: parseOptionalSignedNumber(e.target.value) })}
+                    onChange={(e) => {
+                      const nextBias = parseOptionalSignedNumber(e.target.value);
+                      updateActiveConfig({ deltaVMv: nextBias, deltaVConfirmed: nextBias !== null });
+                    }}
                   />
                 </label>
 

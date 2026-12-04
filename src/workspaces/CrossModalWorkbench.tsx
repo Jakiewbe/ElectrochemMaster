@@ -366,9 +366,9 @@ export function CrossModalWorkbench({
               EIS {eisSpectra.length} | GITT {pulsePayload.gittSeries.length} 组 | PITT {effectiveKinetics.pittDatasets.length} 组 | DCR {pulsePayload.dcrRows.length} 点 | CC {ccCurves.length} 条
             </span>
           </div>
-          <div className="ecm-row-gap">
+          <div className="ecm-row-gap" style={{ gap: 8 }}>
             <button type="button" className="ecm-btn" onClick={onLoadDemo}>
-              <Sparkles size={14} />
+              <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Sparkles size={18} strokeWidth={1.5} /></span>
               加载原位演示序列
             </button>
             <button
@@ -377,7 +377,7 @@ export function CrossModalWorkbench({
               disabled={!hasAnyData || exportBusy}
               onClick={handleExportJointWorkbook}
             >
-              <Download size={15} />
+              <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Download size={18} strokeWidth={1.5} /></span>
               导出跨模块联合工作簿 (.xlsx)
             </button>
           </div>
@@ -385,15 +385,15 @@ export function CrossModalWorkbench({
 
         {!hasAnyData ? (
           <div className="ecm-canvas-empty">
-            <GitCompareArrows size={36} />
+            <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><GitCompareArrows size={18} strokeWidth={1.5} /></span>
             <h3>连接频域界面阻抗、变温电导率活化能与时域脉冲扩散动力学</h3>
             <p>
               当你在「交流阻抗 EIS」、「脉冲动力学 GITT / DCR」或「恒流充放电 CC」中完成分析后，此处会自动按电极电位或温度对齐绘制联合演化图与电导率
               Arrhenius 线性回归，并合并输出同一个多工作表 Excel 文件。
             </p>
-            <div className="ecm-row-gap">
+            <div className="ecm-row-gap" style={{ gap: 8 }}>
               <button type="button" className="ecm-btn ecm-btn--primary" onClick={onLoadDemo}>
-                <Sparkles size={15} />
+                <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Sparkles size={18} strokeWidth={1.5} /></span>
                 一键体验内置原位 EIS + CC 联合示例
               </button>
               <button type="button" className="ecm-btn" onClick={() => onJumpToModule('eis')}>

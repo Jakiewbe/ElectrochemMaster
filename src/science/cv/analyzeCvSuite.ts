@@ -379,7 +379,22 @@ function extractBranchPeak(
       refinedIdx = k;
     }
   }
-  if (refinedIdx < 0) refinedIdx = peakIdx;
+  if (refinedIdx < 0) {
+    const corrEndpoint = corrAt(peakIdx);
+    return makePeakDetail(
+      ep,
+      ipRaw,
+      corrEndpoint,
+      reg.intercept + reg.slope * ep,
+      true,
+      reg.slope,
+      reg.intercept,
+      bx[0],
+      bx[bx.length - 1],
+      seg.length,
+      'prepeak_no_corrected_interior_peak: 扣除峰前线性基线后未检出内部局部极值峰，已作为边界单调曲线排除出峰值回归。',
+    );
+  }
   ep = potentialsAsc[refinedIdx];
   ipRaw = currentsAsc[refinedIdx];
 

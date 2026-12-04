@@ -37,6 +37,10 @@ export function createDefaultTransferenceDatasetSettings(
     config: {
       ...createDefaultTransferenceConfig(dataset),
       ...configOverrides,
+      deltaVConfirmed:
+        dataset.detectedDeltaVMv !== null
+          ? true
+          : Boolean(configOverrides?.deltaVConfirmed),
     },
   };
 }
@@ -86,16 +90,26 @@ export function mergeImportedCaDatasets(
 } {
   const incomingKeys = new Set(incoming.map((d) => normalizeCaFileKey(d)));
   const incomingIds = new Set(incoming.map((d) => d.datasetId));
-  const pathedSigBase = new Set(
-    incoming
-      .filter((d) => Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/')))
-      .map((d) => `${d.contentSignature}\0${d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}`),
-  );
+  const pathedCountBySigBase = new Map<string, number>();
+  for (const d of incoming) {
+    if (d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/')) {
+      const k = `${d.contentSignature}\0${d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}`;
+      pathedCountBySigBase.set(k, (pathedCountBySigBase.get(k) ?? 0) + 1);
+    }
+  }
+  const unpathedPrevCountBySigBase = new Map<string, number>();
+  for (const d of prevDatasets) {
+    const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+    if (!hasDir) {
+      const k = `${d.contentSignature}\0${d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}`;
+      unpathedPrevCountBySigBase.set(k, (unpathedPrevCountBySigBase.get(k) ?? 0) + 1);
+    }
+  }
   const kept = prevDatasets.filter((d) => {
     if (incomingKeys.has(normalizeCaFileKey(d)) || incomingIds.has(d.datasetId)) return false;
     const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
-    const baseLower = d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
-    return !(!hasDir && pathedSigBase.has(`${d.contentSignature}\0${baseLower}`));
+    const k = `${d.contentSignature}\0${d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}`;
+    return !(!hasDir && pathedCountBySigBase.get(k) === 1 && unpathedPrevCountBySigBase.get(k) === 1);
   });
   const nextDatasets = [...kept];
   for (let i = 0; i < incoming.length; i += 1) {

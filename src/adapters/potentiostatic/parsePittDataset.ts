@@ -537,11 +537,29 @@ function parseGenericTabularPitt(
     if (!trimmed || trimmed.startsWith('#')) continue;
     const candDelim = detectDelimiter(trimmed);
     const cells = splitPittDelimitedLine(trimmed, candDelim);
+    if (cells.length < 3) continue;
+
+    let peekUnits: string[] = [];
+    let nextIdx = i + 1;
+    while (nextIdx < rawLines.length && rawLines[nextIdx].trim() === '') nextIdx += 1;
+    if (nextIdx < rawLines.length) {
+      const nextCells = splitPittDelimitedLine(rawLines[nextIdx], candDelim);
+      if (
+        nextCells.length > 0 &&
+        nextCells.every((c) => c === '' || Number.isNaN(Number(normalizeDecimalToken(c))))
+      ) {
+        peekUnits = nextCells;
+      }
+    }
+
     if (
-      cells.length >= 3 &&
-      cells.some((c) => resolvePittTimeUnitScale(c) !== null) &&
-      cells.some((c) => resolvePittPotentialUnitScale(c) !== null) &&
-      cells.some((c) => resolvePittCurrentUnitScale(c) !== null || isPittCurrentDensityHeader(c))
+      cells.some((c, idx) => resolvePittTimeUnitScale(c, peekUnits[idx] ?? '') !== null) &&
+      cells.some((c, idx) => resolvePittPotentialUnitScale(c, peekUnits[idx] ?? '') !== null) &&
+      cells.some(
+        (c, idx) =>
+          resolvePittCurrentUnitScale(c, peekUnits[idx] ?? '') !== null ||
+          isPittCurrentDensityHeader(c, peekUnits[idx] ?? ''),
+      )
     ) {
       headerIdx = i;
       delimiter = candDelim;

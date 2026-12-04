@@ -41,6 +41,7 @@ import {
 import {
   pickNativeKineticsPayloads,
   readBrowserKineticsFilePayloads,
+  type KineticsRawFilePayload,
 } from './kineticsState';
 
 export { buildPittOriginPayload, buildPittWorkbookSheets, extractPittCrossModalSeries };
@@ -289,7 +290,7 @@ export function PittTab({
   };
 
   const commitPittPayloads = (
-    payloads: ReadonlyArray<{ name: string; displayName: string; bytes: Uint8Array }>,
+    payloads: readonly KineticsRawFilePayload[],
     canCommit: () => boolean,
   ) => {
     const imported: PittDataset[] = [];
@@ -297,6 +298,10 @@ export function PittTab({
     for (let i = 0; i < payloads.length; i += 1) {
       if (!canCommit()) return;
       const item = payloads[i];
+      if (item.readError !== undefined) {
+        errors.push(`${item.displayName}: ${item.readError}`);
+        continue;
+      }
       try {
         imported.push(parsePittDataset(item.name, item.bytes));
       } catch (err) {
@@ -307,15 +312,28 @@ export function PittTab({
     if (!canCommit()) return;
     if (imported.length > 0) {
       const replacedKeys = new Set(imported.map((ds) => normalizePittFileKey(ds)));
-      const importedSigBase = new Set(
-        imported
-          .filter((ds) => Boolean(ds.sourcePath && ds.sourcePath.replace(/\\/g, '/').includes('/')))
-          .map((ds) => `${ds.contentSignature}\0${ds.fileName.toLowerCase()}`),
-      );
+      const pathedCountBySigBase = new Map<string, number>();
+      for (const ds of imported) {
+        if (ds.sourcePath && ds.sourcePath.replace(/\\/g, '/').includes('/')) {
+          const k = `${ds.contentSignature}\0${ds.fileName.toLowerCase()}`;
+          pathedCountBySigBase.set(k, (pathedCountBySigBase.get(k) ?? 0) + 1);
+        }
+      }
+      const unpathedPrevCountBySigBase = new Map<string, number>();
+      for (const d of datasetsRef.current) {
+        const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+        if (!hasDir) {
+          const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
+          unpathedPrevCountBySigBase.set(k, (unpathedPrevCountBySigBase.get(k) ?? 0) + 1);
+        }
+      }
       const keptPrev = datasetsRef.current.filter((d) => {
         if (replacedKeys.has(normalizePittFileKey(d))) return false;
         const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
-        if (!hasDir && importedSigBase.has(`${d.contentSignature}\0${d.fileName.toLowerCase()}`)) return false;
+        const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
+        if (!hasDir && pathedCountBySigBase.get(k) === 1 && unpathedPrevCountBySigBase.get(k) === 1) {
+          return false;
+        }
         return !imported.some((inc) => inc.datasetId === d.datasetId);
       });
       const nextDatasets = [...keptPrev, ...imported];

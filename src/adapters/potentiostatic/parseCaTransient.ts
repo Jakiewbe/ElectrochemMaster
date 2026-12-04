@@ -260,9 +260,26 @@ export function resolveCurrentUnitScaleToAmp(header: string, unitHint = ''): num
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^<?(?:current|i_pol|ipol|i_ca|ica|i_total|itotal|极化电流|电流|i)>?/i, '');
-  const unitZone = unitHint.trim() ? unitHint.trim() : strippedHeader;
-  if (!unitZone.trim() && /^(?:amp|amps|ampere|amperes)$/i.test(header.trim())) return 1;
-  return parseStrictAbsoluteCurrentUnitToken(unitZone);
+  const inlineToken = strippedHeader
+    .trim()
+    .replace(/^[\s/(:=_\[,-]+/, '')
+    .replace(/[\s)\],-]+$/, '')
+    .trim();
+  if (inlineToken) {
+    const inlineScale = parseStrictAbsoluteCurrentUnitToken(inlineToken);
+    if (inlineScale === null) return null;
+    if (unitHint.trim()) {
+      const hintScale = parseStrictAbsoluteCurrentUnitToken(unitHint);
+      if (hintScale !== null && hintScale !== inlineScale) return null;
+      if (hintScale === null && isCurrentDensityOrSpecificHeader('current', unitHint)) return null;
+    }
+    return inlineScale;
+  }
+  if (unitHint.trim()) {
+    return parseStrictAbsoluteCurrentUnitToken(unitHint);
+  }
+  if (/^(?:amp|amps|ampere|amperes)$/i.test(header.trim())) return 1;
+  return null;
 }
 
 export function resolveTimeUnitScaleToSec(header: string, unitHint = ''): number | null {
@@ -779,13 +796,33 @@ function parseMetaBiasAndInitialCurrent(metaLines: readonly string[]) {
       }
     }
     if (headerI0A === null) {
-      const mI0 = /(?:initial\s*current|i_?0|初始电流)\s*(?:\(\s*(na|ua|\u00b5a|\u03bca|ma|a)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(na|ua|\u00b5a|\u03bca|ma|a)?/i.exec(line);
+      const mI0 = /^(?:initial\s*current|i_?0|初始电流)\s*(?:\(\s*([^)]*?)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*([^\r\n;#]*)$/i.exec(line);
       if (mI0) {
-        const u = (mI0[3] || mI0[1] || 'A').toLowerCase();
+        const parenUnit = (mI0[1] ?? '').trim();
+        const trailUnit = (mI0[3] ?? '').trim();
         const v = parseLocalizedNumber(mI0[2]);
-        if (Number.isFinite(v) && Math.abs(v) > 0) {
-          const sc = u === 'na' ? 1e-9 : u === 'ua' || u === '\u00b5a' || u === '\u03bca' ? 1e-6 : u === 'ma' ? 1e-3 : 1;
-          headerI0A = v * sc;
+        if (isCurrentDensityOrSpecificHeader('current', `${parenUnit} ${trailUnit}`)) {
+          throw new Error(
+            `表头初始电流包含电流密度或比电流单位 (${line})；Bruce–Vincent 迁移数需使用绝对电流 (A / mA / µA / nA)`,
+          );
+        }
+        const chosenUnit = trailUnit || parenUnit;
+        if (chosenUnit) {
+          const sc = parseStrictAbsoluteCurrentUnitToken(chosenUnit);
+          if (sc === null) {
+            throw new Error(
+              `表头初始电流单位不受支持 (${chosenUnit})；仅支持 A / mA / uA / µA / nA`,
+            );
+          }
+          if (parenUnit && trailUnit) {
+            const pSc = parseStrictAbsoluteCurrentUnitToken(parenUnit);
+            if (pSc === null || pSc !== sc) {
+              throw new Error(`表头初始电流单位冲突 (${parenUnit} vs ${trailUnit})`);
+            }
+          }
+          if (Number.isFinite(v) && Math.abs(v) > 0) {
+            headerI0A = v * sc;
+          }
         }
       }
     }

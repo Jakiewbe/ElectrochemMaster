@@ -828,4 +828,59 @@ def _build_cycling_section(
         style_borderless_legend(gl_ica, preset, ica_leg_text, fsize=ica_fsize, anchor=ica_anchor)
         built += 1
 
+        dva_slots = [
+            (slot, lbl, qx, dv_y)
+            for slot, (lbl, _vx, _dq_y, qx, dv_y) in enumerate(ica_curves)
+            if sum(1 for q, y in zip(qx, dv_y) if math.isfinite(q) and math.isfinite(y)) >= 2
+        ]
+        if dva_slots:
+            gp_dva = op.new_graph(lname="Cycling_Differential_Voltage_DVA", template="origin")
+            gp_dva.name = "G4CycDva"
+            gl_dva = gp_dva[0]
+            all_qx: List[float] = []
+            all_dva: List[float] = []
+            leg_dva: List[str] = []
+            for plot_i, (slot, lbl, qx, dv_y) in enumerate(dva_slots, start=1):
+                base = slot * 4
+                p_dva = gl_dva.add_plot(wks_ica, coly=base + 3, colx=base + 2, type="l")
+                frac = slot / max(1, n_ica - 1)
+                c_hex = gradient_hex(preset, frac) if use_grad_ica else discrete_hex(preset, slot)
+                p_dva.color = hex_to_ocolor(op, c_hex)
+                p_dva.set_cmd(lw_main if len(dva_slots) <= 6 else lw_curve)
+                leg_dva.append(legend_entry(plot_i, lbl, preset))
+                all_qx.extend(v for v in qx if math.isfinite(v))
+                all_dva.extend(v for v in dv_y if math.isfinite(v))
+
+            qx_lo, qx_hi = nice_bounds(all_qx, pad_ratio=0.04)
+            dv_lo, dv_hi = nice_bounds(all_dva, pad_ratio=0.10)
+            gl_dva.rescale()
+            gl_dva.set_xlim(qx_lo, qx_hi)
+            gl_dva.set_ylim(dv_lo, dv_hi)
+            style_2d_layer(
+                gl_dva,
+                preset,
+                cap_axis_title,
+                f"dV/dQ ({dva_unit})",
+                x_inc=nice_tick_step(qx_hi - qx_lo, 5),
+                y_inc=nice_tick_step(dv_hi - dv_lo, 5),
+                adjust_layer_box=True,
+            )
+            if len(dva_slots) > 7:
+                dva_leg_text = compact_gradient_legend_text(
+                    dva_slots[0][1], dva_slots[-1][1], list(range(1, len(dva_slots) + 1)), preset.legend_bold
+                )
+            else:
+                dva_leg_text = "\r\n".join(leg_dva)
+            dva_anchor = choose_open_legend_anchor(
+                all_qx,
+                all_dva,
+                (qx_lo, qx_hi),
+                (dv_lo, dv_hi),
+                legend_text=dva_leg_text,
+                fsize=ica_fsize,
+                preferred="top-left",
+            )
+            style_borderless_legend(gl_dva, preset, dva_leg_text, fsize=ica_fsize, anchor=dva_anchor)
+            built += 1
+
     return built

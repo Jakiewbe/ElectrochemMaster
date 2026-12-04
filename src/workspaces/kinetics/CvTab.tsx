@@ -34,6 +34,7 @@ import {
   pickNativeKineticsPayloads,
   pruneCvScanRateOverrides,
   readBrowserKineticsFilePayloads,
+  type KineticsRawFilePayload,
 } from './kineticsState';
 
 export { DEFAULT_CV_SUITE_CONFIG, pruneCvScanRateOverrides };
@@ -121,13 +122,7 @@ export function migrateCvOverridesForReimport(
     if (prevMatches.length !== 1) continue;
     const legacyOld = prevMatches[0];
     const incomingMatches = importedCurves.filter((inc) => isLegacySameCurveMatch(legacyOld, inc));
-    if (incomingMatches.length !== 1) {
-      if (legacyOld.curveId in next) {
-        delete next[legacyOld.curveId];
-        changed = true;
-      }
-      continue;
-    }
+    if (incomingMatches.length !== 1) continue;
     const legacyOv = prevOverrides[legacyOld.curveId];
     if (legacyOv && legacyOv.contentSignature === legacyOld.contentSignature) {
       if (!(newCurve.curveId in next)) {
@@ -149,11 +144,15 @@ export function mergeImportedCvCurves(
 ): CvParsedCurve[] {
   if (importedCurves.length === 0) return [...prevCurves];
   const replacedFileKeys = new Set(importedCurves.map((c) => normalizeCvFileKey(c)));
-  const retained = prevCurves.filter(
-    (c) =>
-      !replacedFileKeys.has(normalizeCvFileKey(c)) &&
-      !importedCurves.some((nc) => isLegacySameCurveMatch(c, nc)),
-  );
+  const retained = prevCurves.filter((c) => {
+    if (replacedFileKeys.has(normalizeCvFileKey(c))) return false;
+    return !importedCurves.some((nc) => {
+      if (!isLegacySameCurveMatch(c, nc)) return false;
+      const prevMatches = prevCurves.filter((oldC) => isLegacySameCurveMatch(oldC, nc));
+      const incMatches = importedCurves.filter((inc) => isLegacySameCurveMatch(c, inc));
+      return prevMatches.length === 1 && incMatches.length === 1;
+    });
+  });
   const byId = new Map(retained.map((c) => [c.curveId, c]));
   for (const nextC of importedCurves) {
     byId.set(nextC.curveId, nextC);
@@ -404,16 +403,20 @@ export function CvTab({
   );
 
   const commitRawCvPayloads = (
-    rawPayloads: ReadonlyArray<{ name: string; bytes: Uint8Array }>,
+    rawPayloads: readonly KineticsRawFilePayload[],
     canContinue: () => boolean,
   ) => {
     const parsedCurves: CvParsedCurve[] = [];
     const errors: string[] = [];
     for (const item of rawPayloads) {
+      if (item.readError !== undefined) {
+        errors.push(`${item.displayName}: ${item.readError}`);
+        continue;
+      }
       try {
         parsedCurves.push(...parseCvFileBytes(item.name, item.bytes));
       } catch (err) {
-        errors.push(err instanceof Error ? err.message : String(err));
+        errors.push(`${item.displayName}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
     if (!canContinue()) return;

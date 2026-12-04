@@ -30,7 +30,7 @@ import {
   resolveDroppedFileImportName,
 } from '../../shell/sessionKineticsHelper';
 import { collectMultiMethodDiffusivitySeries } from '../crossModal/MultiDiffusivitySection';
-import { migrateCvOverridesForReimport } from './CvTab';
+import { mergeImportedCvCurves, migrateCvOverridesForReimport } from './CvTab';
 import { buildPittOriginPayload } from './PittTab';
 import {
   buildTransferenceOriginPayload,
@@ -43,6 +43,7 @@ import {
   createDefaultPittStateSettings,
   createEmptyKineticsState,
   normalizeKineticsPersistedState,
+  readBrowserKineticsFilePayloads,
   resolveKineticsImportFileKey,
 } from './kineticsState';
 
@@ -218,6 +219,27 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     expect(prepeakRes.curves[0].epaV!).toBeCloseTo(1.0, 2);
     expect(prepeakRes.curves[0].ipaA!).toBeGreaterThan(0.98);
 
+    // #2b: Negative-slope baseline with monotonic post-subtraction rise must mark isBoundaryFallback=true
+    const monoRows = ['Scan Rate (mV/s) = 10', 'Potential (V),Current (A)'];
+    for (let i = 0; i <= 140; i += 1) {
+      const e = Number((i * 0.01).toFixed(4));
+      const baseNeg = 1.2 - 0.9 * e;
+      const monoSig = 1.15 / (1 + Math.exp(-(e - 1.02) / 0.06));
+      monoRows.push(`${e},${(baseNeg + monoSig).toFixed(6)}`);
+    }
+    for (let i = 139; i >= 0; i -= 1) {
+      const e = Number((i * 0.01).toFixed(4));
+      monoRows.push(`${e},${(-0.2 - 0.4 * Math.exp(-(((e - 0.85) / 0.08) ** 2))).toFixed(6)}`);
+    }
+    const monoCurves = parseCvFileBytes('neg_slope_mono.csv', enc.encode(monoRows.join('\n')));
+    const monoPrepeak = analyzeCvSuite({
+      curves: monoCurves,
+      config: { ...DEFAULT_CV_SUITE_CONFIG, baselineMode: 'linear_prepeak' },
+    });
+    expect(monoPrepeak.curves[0].anodicPeak?.isBoundaryFallback).toBe(true);
+    expect(monoPrepeak.curves[0].epaV).toBeNull();
+    expect(monoPrepeak.bValue.anodic.points).toHaveLength(0);
+
     // #6: Note = Cyclic Voltammetry must NOT bypass Step ID rejection
     const spoofedStepCsv = enc.encode(
       'Note = Cyclic Voltammetry used elsewhere\nPotential/V,Current/A,Step ID\n3.0,0.01,1\n3.2,0.01,1\n3.4,0.01,1\n3.2,-0.01,2\n3.0,-0.01,2\n',
@@ -225,7 +247,7 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     expect(() => parseCvFileBytes('spoofed.txt', spoofedStepCsv)).toThrow(/Step ID|工步/);
   });
 
-  it('#4 & #5: prevents 1-to-many legacy override cloning, disambiguates pathless batch duplicates, and blocks stale import gate commits while newer drop awaits arrayBuffer', () => {
+  it('#4 & #5: preserves legacy overrides on 1-to-many import, avoids duplicate picker collisions, isolates mid-batch read errors, and ignores pure EIS drops in import gate', async () => {
     const cvBytes = enc.encode(
       'Potential (V),Current (mA)\n0.0,-0.1\n0.2,0.5\n0.4,1.2\n0.6,0.3\n0.4,-0.2\n0.2,-0.8\n0.0,-0.1\n',
     );
@@ -245,21 +267,66 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
       },
     };
 
+    // 1-to-many ([B/scan.csv, C/scan.csv]) keeps legacy curve + override intact without cloning to B or C
     const merged = mergeImportedKineticsState(prevState, {
       cyclingDatasets: [],
       cvCurves: [bScan, cScan],
     });
-    expect(merged.cvCurves).toHaveLength(2);
+    expect(merged.cvCurves).toHaveLength(3);
+    expect(merged.cvScanRateOverrides[legacyPathless.curveId]?.scanRateMvPerS).toBe('2.5');
     expect(merged.cvScanRateOverrides[bScan.curveId]).toBeUndefined();
     expect(merged.cvScanRateOverrides[cScan.curveId]).toBeUndefined();
 
+    const tabMergedCurves = mergeImportedCvCurves([legacyPathless], [bScan, cScan]);
+    expect(tabMergedCurves).toHaveLength(3);
     const tabMigrated = migrateCvOverridesForReimport(
       [legacyPathless],
       prevState.cvScanRateOverrides,
       [bScan, cScan],
     );
+    expect(tabMigrated[legacyPathless.curveId]?.scanRateMvPerS).toBe('2.5');
     expect(tabMigrated[bScan.curveId]).toBeUndefined();
     expect(tabMigrated[cScan.curveId]).toBeUndefined();
+
+    // 1-to-1 ([B/scan.csv] alone) retires legacy pathless curve and migrates override to B/scan.csv
+    const merged1to1 = mergeImportedKineticsState(prevState, {
+      cyclingDatasets: [],
+      cvCurves: [bScan],
+    });
+    expect(merged1to1.cvCurves).toHaveLength(1);
+    expect(merged1to1.cvScanRateOverrides[bScan.curveId]?.scanRateMvPerS).toBe('2.5');
+
+    // Ambiguous re-pick after importing 2 identical pathless duplicates must NOT collide with slot 1 or 2
+    const batch1Assigned = new Set<string>();
+    const dupKey1 = resolveKineticsImportFileKey({ name: 'scan.csv' }, cvBytes, [], batch1Assigned);
+    const dupKey2 = resolveKineticsImportFileKey({ name: 'scan.csv' }, cvBytes, [], batch1Assigned);
+    const [dupCurve1] = parseCvFileBytes(dupKey1, cvBytes);
+    const [dupCurve2] = parseCvFileBytes(dupKey2, cvBytes);
+    const nextBatchKey = resolveKineticsImportFileKey(
+      { name: 'scan.csv' },
+      cvBytes,
+      [dupCurve1, dupCurve2],
+      new Set(),
+    );
+    expect(nextBatchKey).not.toBe(dupKey1);
+    expect(nextBatchKey).not.toBe(dupKey2);
+
+    // Mid-batch unreadable file B must NOT discard readable files A and C
+    const goodFileA = new File([cvBytes], 'goodA.csv');
+    const badFileB = {
+      name: 'unreadableB.csv',
+      arrayBuffer: () => Promise.reject(new Error('NotReadableError: simulated lock')),
+    } as unknown as File;
+    const goodFileC = new File([cvBytes], 'goodC.csv');
+    const batchPayloads = await readBrowserKineticsFilePayloads(
+      [goodFileA, badFileB, goodFileC],
+      [],
+      () => true,
+    );
+    expect(batchPayloads).toHaveLength(3);
+    expect(batchPayloads![0].readError).toBeUndefined();
+    expect(batchPayloads![1].readError).toMatch(/NotReadableError/);
+    expect(batchPayloads![2].readError).toBeUndefined();
 
     const seen = new Map<string, number>();
     const n1 = resolveDroppedFileImportName(new File([cvBytes], 'scan.csv'), seen);
@@ -273,11 +340,10 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     const [pickedCurveA] = parseCvFileBytes(pick1Key, bytesFolderA);
     const pick2Key = resolveKineticsImportFileKey({ name: 'scan.csv' }, bytesFolderB, [pickedCurveA], new Set());
     expect(pick2Key).not.toBe(pick1Key);
-    // Re-picking identical pathless file refreshes idempotently
     const repick1Key = resolveKineticsImportFileKey({ name: 'scan.csv' }, bytesFolderA, [pickedCurveA], new Set());
     expect(repick1Key).toBe(pick1Key);
 
-    // CA 1-to-many legacy migration guard
+    // CA 1-to-many legacy migration guard preserves legacy CA while keeping B & C clean
     const caRawBytes = enc.encode('Time (s),Current (uA)\n0,100\n10,80\n20,60\n30,60\n40,60\n');
     const legacyCa = {
       ...parseCaTransientBytes(caRawBytes, { fileName: 'ca.csv', sourcePath: 'ca.csv' }),
@@ -290,31 +356,47 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
       {
         [legacyCa.datasetId]: createDefaultCaStateSettings(legacyCa, {
           deltaVMv: 25,
+          deltaVConfirmed: true,
           manualR0Ohm: 88,
         }),
       },
       [caB, caC],
     );
-    expect(caMerged.datasets).toHaveLength(2);
+    expect(caMerged.datasets).toHaveLength(3);
+    expect(caMerged.settingsByDatasetId[legacyCa.datasetId].config.manualR0Ohm).toBe(88);
     expect(caMerged.settingsByDatasetId[caB.datasetId].config.manualR0Ohm).toBeNull();
     expect(caMerged.settingsByDatasetId[caC.datasetId].config.manualR0Ohm).toBeNull();
 
+    // Pure EIS drop reserving an order without claiming kinetics must NOT abort in-flight kinetics batch A
     const gate = createKineticsImportGate();
-    const orderA = gate.nextCallOrder();
+    const orderA = gate.reserveCallOrder();
+    gate.claimKinetics(orderA);
     const sigA = gate.beginParse(orderA);
     expect(sigA).not.toBeNull();
-    const orderB = gate.nextCallOrder();
+    const orderPureEis = gate.reserveCallOrder();
+    expect(orderPureEis).toBeGreaterThan(orderA);
+    expect(sigA!.aborted).toBe(false);
+    expect(gate.canCommit(orderA, sigA)).toBe(true);
+
+    // Newer drop that DOES claim kinetics aborts A immediately
+    const orderNewKin = gate.reserveCallOrder();
+    gate.claimKinetics(orderNewKin);
     expect(sigA!.aborted).toBe(true);
     expect(gate.canCommit(orderA, sigA)).toBe(false);
-    const sigB = gate.beginParse(orderB);
-    expect(gate.canCommit(orderB, sigB)).toBe(true);
+    const sigB = gate.beginParse(orderNewKin);
+    expect(gate.canCommit(orderNewKin, sigB)).toBe(true);
   });
 
-  it('#7: enforces DESIGN.md radii, 14px typography, 4px spacing, and zero radial-gradient in kinetics & cross-modal CSS', () => {
+  it('#7: enforces DESIGN.md radii, 14px typography, 4px spacing, and zero radial-gradient in kinetics & cross-modal top bar CSS', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
     expect(css).toContain('.ecm-kinetics-workbench .ecm-cc-summary-pill');
     expect(css).toContain('.ecm-kinetics-workbench .ecm-sliding-pill');
     expect(css).toContain('.ecm-multi-diff-section .ecm-data-table');
+    expect(css).toContain('.ecm-cross-studio .ecm-segmented-tabs--inline button');
+    expect(css).toMatch(/\.ecm-cross-studio \.ecm-btn[\s\S]*?border-radius:\s*8px;\s*font-size:\s*14px;/);
+    expect(css).toMatch(
+      /\.ecm-cross-studio \.ecm-segmented-tabs--inline button\s*\{\s*padding:\s*8px 12px;\s*border-radius:\s*8px;\s*font-size:\s*14px;/,
+    );
     const crossWrapMatch = css.match(/\.ecm-cross-studio-wrap\s*\{[^}]*\}/);
     expect(crossWrapMatch?.[0] ?? '').not.toMatch(/gradient/i);
   });
@@ -327,6 +409,34 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
       const pittCsv = enc.encode(`Time (s),Potential (V),${hdr}\n1,3.7,1\n2,3.7,0.8\n3,3.7,0.6\n4,3.7,0.5\n`);
       expect(() => parsePittDataset('bad_unit.csv', pittCsv)).toThrow();
     }
+
+    // #8b: Invalid inline unit Current/pA must NOT be bypassed by a 2nd unit row s,V,mA
+    expect(() =>
+      parseCaTransientBytes(
+        enc.encode('Time/s,Potential/V,Current/pA\ns,V,mA\n0,0.01,1\n1,0.01,0.8\n2,0.01,0.7\n3,0.01,0.7\n'),
+        { fileName: 'sneaky_unit_row.csv' },
+      ),
+    ).toThrow();
+    expect(() =>
+      parseCaTransientBytes(
+        enc.encode('Initial Current = 0.1 pA\nTime (s),Current (uA)\n0,100\n1,80\n2,70\n3,70\n'),
+        { fileName: 'bad_i0_pa.csv' },
+      ),
+    ).toThrow(/初始电流单位/);
+    expect(() =>
+      parseCaTransientBytes(
+        enc.encode('Initial Current = 0.1 mA/g\nTime (s),Current (uA)\n0,100\n1,80\n2,70\n3,70\n'),
+        { fileName: 'bad_i0_specific.csv' },
+      ),
+    ).toThrow(/比电流|电流密度/);
+
+    // #8c: Valid two-row header Time/s,Potential/V,Current + s,V,uA in PITT parses cleanly
+    const twoRowPitt = parsePittDataset(
+      'two_row_pitt.csv',
+      enc.encode('Time/s,Potential/V,Current\ns,V,uA\n1,3.70,500\n2,3.70,350\n3,3.70,280\n4,3.70,240\n5,3.70,210\n'),
+    );
+    expect(twoRowPitt.steps.length).toBeGreaterThanOrEqual(1);
+    expect(twoRowPitt.steps[0].currentA[0]).toBeCloseTo(5e-4, 7);
 
     // #9: CSV without Potential column or Delta V header must NOT assume 10 mV
     const caLines = ['Time (s),Current (uA)'];
@@ -354,6 +464,34 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     });
     expect(confirmed5mV.qcStatus).toBe('pass');
     expect(confirmed5mV.tPlusBv!).toBeCloseTo(2 / 3, 2);
+
+    // #9b: Restoring legacy unconfirmed deltaVMv: 10 on unmeasured CA resets deltaVMv to null
+    const restoredLegacyCa = normalizeKineticsPersistedState({
+      caDatasets: [noBiasCa],
+      caSettingsById: {
+        [noBiasCa.datasetId]: {
+          datasetId: noBiasCa.datasetId,
+          contentSignature: noBiasCa.contentSignature,
+          config: {
+            deltaVMv: 10,
+            resistanceSource: 'manual',
+            manualR0Ohm: 10,
+            manualRssOhm: 40,
+          },
+        },
+      },
+    });
+    expect(restoredLegacyCa.caSettingsById[noBiasCa.datasetId].config.deltaVMv).toBeNull();
+    const evalAfterLegacyRestore = evaluateTransferenceDataset({
+      dataset: noBiasCa,
+      config: restoredLegacyCa.caSettingsById[noBiasCa.datasetId].config,
+      eisSpectra: [],
+      eisFitsByKey: {},
+      eisSettingsByKey: {},
+      eisDirtyByKey: {},
+    });
+    expect(evalAfterLegacyRestore.qcStatus).toBe('rejected');
+    expect(evalAfterLegacyRestore.tPlusBv).toBeNull();
 
     // #10: Identical pre/post EIS spectrum key is rejected
     const demoCa = createPotentiostaticDemoDataset();
@@ -496,9 +634,24 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
       kineticsState: kinState,
     });
     expect(cmSeries.find((s) => s.method === 'CV_Randles')).toBeUndefined();
+
+    // #12b: Excluded early 5 mA RC spike on a 160 s truncated transient must STILL reject D_short
+    const spikedTrunc = makeSlabStep(160, 0);
+    spikedTrunc.currentA[0] += 0.005;
+    spikedTrunc.currentA[1] += 0.0025;
+    const spikedTruncRes = analyzePittStep(spikedTrunc, {
+      ...DEFAULT_PITT_ANALYSIS_CONFIG,
+      thicknessValue: 40,
+      thicknessUnit: 'um',
+      shortTimeChargeMode: 'integrated_charge',
+    });
+    expect(spikedTruncRes.qcFlags).toContain('rc_spike_skipped');
+    expect(spikedTruncRes.backgroundAudit.incompleteRelaxation).toBe(true);
+    expect(spikedTruncRes.shortTime.qcStatus).toBe('rejected');
+    expect(spikedTruncRes.shortTime.dShortCm2PerS).toBeNull();
   });
 
-  it('#15, #16 & Suggestion: verifies end-to-end TypeScript builder -> Python origin_bridge extractor parity', () => {
+  it('#15, #16 & Suggestion: verifies end-to-end TypeScript builder -> Python origin_bridge extractor parity', (ctx) => {
     const cycDemo = createCyclingRateDemoDataset();
     const caDemo = createPotentiostaticDemoDataset();
     const pittDemo = createPittCathodeDemoDataset();
@@ -585,8 +738,10 @@ print("ORIGIN_BRIDGE_PARITY_OK")
       encoding: 'utf8',
     });
     if (proc.error && 'code' in proc.error && proc.error.code === 'EPERM') {
+      ctx.skip('Python subprocess blocked by sandbox EPERM');
       return;
     }
+    expect(proc.error).toBeUndefined();
     expect(proc.status, proc.stderr).toBe(0);
     expect(proc.stdout).toContain('ORIGIN_BRIDGE_PARITY_OK');
   });

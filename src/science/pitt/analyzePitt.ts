@@ -100,6 +100,33 @@ function integrateTrapezoidRaw(tauS: readonly number[], currentA: readonly numbe
   return q;
 }
 
+function estimateInitialSpikeSkipIndex(
+  tauS: readonly number[],
+  rawCurrentA: readonly number[],
+  endSignedA: number,
+): number {
+  const n = tauS.length;
+  if (n < 8) return 0;
+  const checkEnd = Math.min(n - 1, Math.max(7, Math.floor(n * 0.35)));
+  const refYs: number[] = [];
+  for (let i = Math.min(3, checkEnd); i <= checkEnd; i += 1) {
+    if (tauS[i] > 0) {
+      refYs.push(Math.abs(rawCurrentA[i] - endSignedA) * Math.sqrt(tauS[i]));
+    }
+  }
+  if (refYs.length < 3) return 0;
+  const refM = median(refYs);
+  if (!(refM > 0)) return 0;
+  let skip = 0;
+  const maxSkip = Math.min(6, Math.floor(n * 0.2));
+  while (skip < maxSkip && tauS[skip] > 0) {
+    const yCur = Math.abs(rawCurrentA[skip] - endSignedA) * Math.sqrt(tauS[skip]);
+    if (yCur > 1.25 * refM) skip += 1;
+    else break;
+  }
+  return skip;
+}
+
 function auditStepBackground(
   tauS: readonly number[],
   rawCurrentA: readonly number[],
@@ -108,17 +135,24 @@ function auditStepBackground(
   flags: PittQcFlag[],
 ): PittBackgroundAudit {
   const n = tauS.length;
-  let rawPeakAbsA = 0;
-  for (let i = 0; i < n; i += 1) {
-    const a = Math.abs(rawCurrentA[i]);
-    if (a > rawPeakAbsA) rawPeakAbsA = a;
-  }
-
   const endCount = Math.max(1, Math.min(5, Math.floor(n * 0.08) || 1));
   const rawEndSlice: number[] = [];
   for (let i = Math.max(0, n - endCount); i < n; i += 1) rawEndSlice.push(rawCurrentA[i]);
   const rawEndSignedA = rawEndSlice.length > 0 ? median(rawEndSlice) : 0;
   const rawEndAbsA = Math.abs(rawEndSignedA);
+
+  const initSkip = estimateInitialSpikeSkipIndex(tauS, rawCurrentA, rawEndSignedA);
+  let rawPeakAbsA = 0;
+  for (let i = initSkip; i < n; i += 1) {
+    const a = Math.abs(rawCurrentA[i]);
+    if (a > rawPeakAbsA) rawPeakAbsA = a;
+  }
+  if (rawPeakAbsA === 0) {
+    for (let i = 0; i < n; i += 1) {
+      const a = Math.abs(rawCurrentA[i]);
+      if (a > rawPeakAbsA) rawPeakAbsA = a;
+    }
+  }
 
   const tauSpan = n >= 2 ? tauS[n - 1] - tauS[0] : 0;
   const tailCutoffTau = n >= 2 ? tauS[n - 1] - 0.12 * tauSpan : 0;
@@ -159,9 +193,15 @@ function auditStepBackground(
   }
 
   let iPeakAbsA = 0;
-  for (let i = 0; i < n; i += 1) {
+  for (let i = initSkip; i < n; i += 1) {
     const a = Math.abs(rawCurrentA[i] - appliedBackgroundCurrentA);
     if (a > iPeakAbsA) iPeakAbsA = a;
+  }
+  if (iPeakAbsA === 0) {
+    for (let i = 0; i < n; i += 1) {
+      const a = Math.abs(rawCurrentA[i] - appliedBackgroundCurrentA);
+      if (a > iPeakAbsA) iPeakAbsA = a;
+    }
   }
   const corrEndSlice: number[] = [];
   for (let i = Math.max(0, n - endCount); i < n; i += 1) {
@@ -658,8 +698,27 @@ export function analyzePittStep(
     }
   }
 
-  if (earlyArtifactKind === 'rc_spike') addUniqueFlag(flags, 'rc_spike_skipped');
-  else if (earlyArtifactKind === 'ohmic_rise') addUniqueFlag(flags, 'ohmic_rise_skipped');
+  if (earlyArtifactKind === 'rc_spike') {
+    addUniqueFlag(flags, 'rc_spike_skipped');
+    if (shortSel && shortSel.startPos > 0) {
+      const postSpikeStartIdx = posStepIdx[shortSel.startPos];
+      let postSpikePeakAbsA = 0;
+      for (let i = postSpikeStartIdx; i < faradaicCurrentA.length; i += 1) {
+        const a = Math.abs(faradaicCurrentA[i]);
+        if (a > postSpikePeakAbsA) postSpikePeakAbsA = a;
+      }
+      if (postSpikePeakAbsA > 0) {
+        backgroundAudit.iPeakAbsA = postSpikePeakAbsA;
+        backgroundAudit.endToPeakRatio = backgroundAudit.iEndAbsA / postSpikePeakAbsA;
+        if (faradaicCurrentA.length >= 3 && backgroundAudit.endToPeakRatio > 0.05) {
+          backgroundAudit.incompleteRelaxation = true;
+          addUniqueFlag(flags, 'incomplete_step_relaxation');
+        }
+      }
+    }
+  } else if (earlyArtifactKind === 'ohmic_rise') {
+    addUniqueFlag(flags, 'ohmic_rise_skipped');
+  }
 
   if (shortSel) {
     for (let p = shortSel.startPos; p <= shortSel.endPos; p += 1) {
