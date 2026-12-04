@@ -77,10 +77,21 @@ export function normalizeKineticsPersistedState(raw: unknown): KineticsPersisted
   const obj = raw as Partial<KineticsPersistedStateV1>;
   const activeSubTab: KineticsSubTab = obj.activeSubTab === 'cv' ? 'cv' : 'cycling';
   const cyclingDatasets = Array.isArray(obj.cyclingDatasets)
-    ? obj.cyclingDatasets.filter(
-        (d): d is CyclingDataset =>
-          Boolean(d && typeof d === 'object' && typeof d.datasetId === 'string' && Array.isArray(d.branches)),
-      )
+    ? obj.cyclingDatasets
+        .filter(
+          (d): d is CyclingDataset =>
+            Boolean(d && typeof d === 'object' && typeof d.datasetId === 'string' && Array.isArray(d.branches)),
+        )
+        .map((d) =>
+          !d.datasetId.startsWith('cyc-')
+            ? {
+                ...d,
+                branches: d.branches.map((b) =>
+                  b.cvTailStartIsExclusive === undefined ? { ...b, cvTailStartIsExclusive: true } : b,
+                ),
+              }
+            : d,
+        )
     : [];
   const validDatasetSig = new Map(cyclingDatasets.map((d) => [d.datasetId, d.contentSignature]));
   const cyclingSettingsById: Record<string, CyclingDatasetSettings> = {};

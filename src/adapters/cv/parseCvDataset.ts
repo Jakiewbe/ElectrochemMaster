@@ -747,18 +747,14 @@ function parseChiCvText(fileName: string, sourcePath: string, fileHash: string, 
 function isCyclingOrPulseStepHeader(cell: string): boolean {
   const norm = normalizeHeaderCell(cell);
   return (
-    /\b(?:step_type|steptype|step\s+type|step_index|stepindex|step\s+index|step_id|step\s+no|step_time|steptime|step\s+time)\b/.test(norm) ||
+    /\b(?:step_type|steptype|step\s+type|step_index|stepindex|step\s+index|step_id|stepid|step\s+id|step_no|stepno|step\s+no|step_time|steptime|step\s+time)\b/.test(norm) ||
     /\b(?:charge_cap(?:acity)?|discharge_cap(?:acity)?|chg_cap(?:acity)?|dchg_cap(?:acity)?|charge\s+capacity|discharge\s+capacity|specific\s+capacity|areal\s+capacity)\b/.test(norm) ||
     /(?:工步类型|工步序号|工步号|工步时间|步次|充电容量|放电容量|比容量|库伦效率)/.test(norm)
   );
 }
 
-function hasExplicitCvMarker(metaLines: readonly string[], headers: readonly string[]): boolean {
-  if (/(?:\bcyclic\s+voltammetry\b|\blinear\s+sweep\s+voltammetry\b|循环伏安)/i.test(metaLines.join('\n'))) return true;
-  return headers.some((h) => {
-    const n = normalizeHeaderCell(h);
-    return /\b(?:scan\s*rate|scan_rate|scanrate|de\/dt)\b/.test(n) || n.includes('扫速');
-  });
+function hasExplicitCvMarker(metaLines: readonly string[], _headers: readonly string[]): boolean {
+  return /(?:\bcyclic\s+voltammetry\b|\blinear\s+sweep\s+voltammetry\b|循环伏安)/i.test(metaLines.join('\n'));
 }
 
 function classifyPotentialScale(header: string, unitHint = ''): number | null {

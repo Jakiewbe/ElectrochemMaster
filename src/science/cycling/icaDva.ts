@@ -72,6 +72,29 @@ export interface CvHoldDetectionResult {
   deltaVQuantV: number;
 }
 
+export function resolveBranchCvTailCutExclusive(branch: CycleBranchTrace): number | null {
+  const rawN = Math.min(branch.voltageV.length, branch.capacityMah.length, branch.currentMa.length);
+  if (!branch.hasCvHoldTail || branch.cvTailStartIndex === null) return null;
+  const k = branch.cvTailStartIndex;
+  if (!Number.isInteger(k) || k < 1 || k >= rawN) return null;
+  if (branch.cvTailStartIsExclusive === true) return k;
+  if (branch.cvTailStartIsExclusive === false) return Math.min(rawN, k + 1);
+
+  // Legacy persisted archive without `cvTailStartIsExclusive`:
+  // Distinguish inclusive last-CC index (`68cb1a2`: V still ramping into k and |I[k]| un-decayed)
+  // vs exclusive first-CV index (`59b04aa`: V already holding at k or |I[k]| already decayed).
+  if (k + 1 >= rawN) return k;
+  const dvBefore = Math.abs(branch.voltageV[k] - branch.voltageV[k - 1]);
+  const dvAfter = Math.abs(branch.voltageV[k + 1] - branch.voltageV[k]);
+  const iPrev = Math.abs(branch.currentMa[k - 1]);
+  const iAtK = Math.abs(branch.currentMa[k]);
+  const quantV = estimateVoltageQuantizationV(branch.voltageV.slice(0, k + 1));
+  const isInclusiveLastCc =
+    (iPrev <= 1e-9 || iAtK >= 0.92 * iPrev) &&
+    dvBefore > Math.max(2 * dvAfter, 0.5 * quantV, 1e-4);
+  return isInclusiveLastCc ? k + 1 : k;
+}
+
 export function estimateVoltageQuantizationV(voltageV: readonly number[]): number {
   const diffs: number[] = [];
   for (let i = 1; i < voltageV.length; i += 1) {
@@ -508,14 +531,10 @@ export function computeBranchIcaDva(
   const rawN = Math.min(branch.voltageV.length, branch.capacityMah.length, branch.currentMa.length);
 
   let ccEndExclusive = rawN;
-  if (branch.hasCvHoldTail && branch.cvTailStartIndex !== null) {
-    const cutExclusive = branch.cvTailStartIsExclusive
-      ? branch.cvTailStartIndex
-      : branch.cvTailStartIndex + 1;
-    if (cutExclusive >= 2 && cutExclusive < rawN) {
-      ccEndExclusive = cutExclusive;
-    }
-  } else {
+  const resolvedCut = resolveBranchCvTailCutExclusive(branch);
+  if (resolvedCut !== null && resolvedCut >= 2 && resolvedCut < rawN) {
+    ccEndExclusive = resolvedCut;
+  } else if (!branch.hasCvHoldTail) {
     const detectedCv = detectBranchCvHoldTail(
       branch.voltageV.slice(0, rawN),
       branch.currentMa.slice(0, rawN),

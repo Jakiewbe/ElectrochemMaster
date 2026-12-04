@@ -838,8 +838,13 @@ function isUnresetStepContinuation(
   const s0 = nextSeg.samples[0];
   const refStartS = nextSeg.lastPrecedingRestTimeS !== null ? Math.max(prevLast.timeS, nextSeg.lastPrecedingRestTimeS) : prevLast.timeS;
   const dtEarned = s0.stepTimeS !== null && s0.stepTimeS > 0 ? s0.stepTimeS : Math.max(0, s0.timeS - refStartS);
-  const startAbsI = nextSeg.lastPrecedingRestTimeS !== null ? Math.abs(s0.currentMa) : Math.abs(prevLast.currentMa);
-  const estStepDelta = (0.5 * (startAbsI + Math.abs(s0.currentMa)) * dtEarned) / 3600;
+  const currAbsI = Math.abs(s0.currentMa);
+  const prevAbsI = Math.abs(prevLast.currentMa);
+  const effStepCurrentMa =
+    nextSeg.isExplicitCvStep && nextSeg.lastPrecedingRestTimeS === null && prevAbsI > currAbsI + 1e-6 && currAbsI > 1e-6
+      ? (prevAbsI - currAbsI) / Math.log(prevAbsI / currAbsI)
+      : currAbsI;
+  const estStepDelta = (effStepCurrentMa * dtEarned) / 3600;
   if (estStepDelta > 1e-6 && Math.abs(firstRq - estStepDelta) < Math.abs(firstRq - (prevEndRawQ + estStepDelta))) {
     return false;
   }

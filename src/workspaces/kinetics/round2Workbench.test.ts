@@ -98,12 +98,62 @@ describe('Round 2 KineticsWorkbench & .ecproject integration', () => {
     expect(shouldInterceptDropForKinetics('cell_gitt.csv', cyclerCsvHead, 'pulse')).toBeNull();
     expect(shouldInterceptDropForKinetics('cell_cycle.csv', cyclerCsvHead, 'kinetics')).toBe('cycling');
 
-    // Regression (Round 2.1 B13a): GITT/Pulse CSV with `Potential/V,Current/A,Step_Type` must NEVER be hijacked as CV!
+    // Regression (Round 2.1 B13a & Round 2.4 B13): GITT/Pulse CSV with `Step_Type` or `Step ID` must NEVER be hijacked as CV,
+    // whereas a genuine CHI CV with `Note = after galvanostatic cycling` MUST still route to 'cv' globally!
     const gittPotentialCsvHead = new TextEncoder().encode(
       'Time(s),Potential/V,Current/A,Step_Type\n0,3.20,0.001,CC_Chg\n10,3.25,0.0,Rest\n',
     );
     expect(shouldInterceptDropForKinetics('gitt_potential.csv', gittPotentialCsvHead, 'eis')).toBeNull();
     expect(shouldInterceptDropForKinetics('gitt_potential.csv', gittPotentialCsvHead, 'pulse')).toBeNull();
+
+    const chiCvAfterGalvNote = new TextEncoder().encode(
+      'Cyclic Voltammetry\nNote = after galvanostatic cycling\nInit E (V) = 2.0\nScan Rate (V/s) = 0.001\nPotential/V, Current/A\n2.0, -1e-5\n',
+    );
+    expect(shouldInterceptDropForKinetics('chi_after_gc.txt', chiCvAfterGalvNote, 'eis')).toBe('cv');
+  });
+
+  it('never bleeds overrides across different filenames (foo.csv -> bar.csv) and routes Step ID CSV to cycling even on CV tab', async () => {
+    const bytesFooOld = new TextEncoder().encode(
+      'Potential (V),Current (mA)\n0.0,-0.1\n0.2,0.5\n0.4,1.2\n0.6,0.3\n0.4,-0.2\n0.2,-0.8\n0.0,-0.1\n',
+    );
+    const bytesFooNew = new TextEncoder().encode(
+      'Potential (V),Current (mA)\n0.0,-0.2\n0.2,0.9\n0.4,2.1\n0.6,0.6\n0.4,-0.3\n0.2,-1.5\n0.0,-0.2\n',
+    );
+    const stepIdCsv = new TextEncoder().encode(
+      'Time(s),Step ID,Potential/V,Current/A\n0,1,3.20,0.01\n20,1,3.40,0.01\n40,2,3.30,-0.01\n60,2,3.10,-0.01\n',
+    );
+
+    const initParsed = await parseRoutedKineticsItems(
+      [
+        { name: 'foo.csv', bytes: bytesFooOld, targetTab: 'cv' },
+        { name: 'bar.csv', bytes: bytesFooNew, targetTab: 'cv' },
+      ],
+      'cv',
+    );
+    let state = mergeImportedKineticsState(createEmptyKineticsState(), initParsed);
+    const fooId = state.cvCurves.find((c) => c.fileName === 'foo.csv')!.curveId;
+    state.cvScanRateOverrides[fooId] = {
+      contentSignature: state.cvCurves.find((c) => c.fileName === 'foo.csv')!.contentSignature,
+      scanRateMvPerS: '9',
+      signConventionOverride: 'polarographic_cathodic_pos',
+    };
+
+    // Replace both foo.csv and bar.csv simultaneously, giving new bar.csv the exact bytes of old foo.csv
+    const swappedParsed = await parseRoutedKineticsItems(
+      [
+        { name: 'foo.csv', bytes: bytesFooNew, targetTab: 'cv' },
+        { name: 'bar.csv', bytes: bytesFooOld, targetTab: 'cv' },
+        { name: 'step_id_cycler.csv', bytes: stepIdCsv, targetTab: 'cycling' },
+      ],
+      'cv',
+    );
+    expect(swappedParsed.cyclingDatasets).toHaveLength(1);
+    expect(swappedParsed.cvCurves).toHaveLength(2);
+
+    state = mergeImportedKineticsState(state, swappedParsed);
+    const barCurve = state.cvCurves.find((c) => c.fileName === 'bar.csv')!;
+    expect(state.cvScanRateOverrides[barCurve.curveId]).toBeUndefined();
+    expect(state.cvScanRateOverrides[fooId]).toBeUndefined();
   });
 
   it('replaces same-path CV curves & prunes stale overrides on content change while preserving identical-file settings', () => {

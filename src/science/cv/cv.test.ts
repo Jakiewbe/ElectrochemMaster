@@ -574,19 +574,19 @@ describe('CV physics engine analytic oracles & QC guards', () => {
     expect(flatRes.bValue.anodic.bValue).toBeCloseTo(0.5, 4);
     expect(flatRes.bValue.cathodic.bValue).toBeCloseTo(0.5, 4);
 
-    // Case B: Steep linear sloping background (raw dI/dE > 0 everywhere) masking raw local extremum
+    // Case B: Medium linear sloping background (where raw dI/dE=0 shifts to ~0.420 V / ~0.380 V) recovers exact 0.400 V / 0.400 V (0 mV bias) under linear_prepeak
     const slopedSmallPeakCurves = rates.map((r, idx) =>
       buildSyntheticLoopCurve({
         id: `b5-sloped-${idx}`,
         scanRateMvPerS: r,
         eMin: 0.0,
-        eMax: 1.0,
-        stepV: 0.004,
+        eMax: 0.8,
+        stepV: 0.002,
         anodicFn: (e, vVs) =>
-          1.0 + 0.55 * e + 0.012 * Math.sqrt(vVs / v0Vs) * Math.exp(-(((e - 0.5) / 0.032) ** 2)),
+          1.0 + 0.12 * e + 0.01 * Math.sqrt(vVs / v0Vs) * Math.exp(-(((e - 0.4) / 0.028) ** 2)),
         cathodicFn: (e, vVs) =>
-          -(1.0 + 0.55 * (1.0 - e)) -
-          0.012 * Math.sqrt(vVs / v0Vs) * Math.exp(-(((e - 0.44) / 0.032) ** 2)),
+          -(1.0 + 0.12 * (0.8 - e)) -
+          0.01 * Math.sqrt(vVs / v0Vs) * Math.exp(-(((e - 0.4) / 0.028) ** 2)),
       }),
     );
 
@@ -594,16 +594,22 @@ describe('CV physics engine analytic oracles & QC guards', () => {
       curves: slopedSmallPeakCurves,
       config: { baselineMode: 'linear_prepeak' },
     });
-    expect(slopedRes.curves[1].epaV).toBeCloseTo(0.5, 2);
-    expect(slopedRes.curves[1].epcV).toBeCloseTo(0.44, 2);
+    expect(slopedRes.curves[1].epaV).toBeCloseTo(0.4, 3);
+    expect(slopedRes.curves[1].epcV).toBeCloseTo(0.4, 3);
+    expect(Math.abs(slopedRes.curves[1].deltaEpMv ?? 999)).toBeLessThan(1.0);
     expect(slopedRes.bValue.anodic.bValue).toBeCloseTo(0.5, 2);
     expect(slopedRes.bValue.cathodic.bValue).toBeCloseTo(0.5, 2);
 
-    // Case C: Monotonic tilted box, concave RC charging tail & convex exponential tail must still be strictly rejected
+    // Case C: Monotonic pure capacitor i = ±v C(E) (including monotonic variable C(E)) & surface pseudocapacitor (b=1) must NEVER pass D_CV
     for (const [tag, fn] of [
       ['tilted-box', (e: number, vVs: number) => (0.25 + 0.15 * e) * vVs],
       ['rc-concave', (e: number, vVs: number) => 0.3 * vVs * (1 - Math.exp(-e / 0.15))],
       ['exp-convex', (e: number, vVs: number) => 0.1 * vVs * (Math.exp(e / 0.35) - 1)],
+      [
+        'monotonic-var-c',
+        (e: number, vVs: number) =>
+          vVs * (1.0 + 0.55 * e + 0.012 * Math.exp(-(((e - 0.5) / 0.032) ** 2))),
+      ],
     ] as const) {
       const noPeakCurves = [1, 2, 5].map((r, idx) =>
         buildSyntheticLoopCurve({
@@ -630,6 +636,33 @@ describe('CV physics engine analytic oracles & QC guards', () => {
       expect(rej.curves[0].ipaA).toBeNull();
       expect(rej.bValue.qcStatus).toBe('rejected');
       expect(rej.randlesSevcik.qcStatus).toBe('rejected');
+      expect(rej.randlesSevcik.meanDCvCm2PerS).toBeNull();
     }
+
+    // Even a non-monotonic surface pseudocapacitive hump i = ±v C(E) (b = 1.000) must reject Randles–Ševčík D_CV
+    const pseudoCapCurves = [1, 2, 5].map((r, idx) =>
+      buildSyntheticLoopCurve({
+        id: `pseudocap-${idx}`,
+        scanRateMvPerS: r,
+        eMin: 0.0,
+        eMax: 0.8,
+        stepV: 0.004,
+        anodicFn: (e, vVs) => vVs * (0.2 + 0.8 * Math.exp(-(((e - 0.4) / 0.06) ** 2))),
+        cathodicFn: (e, vVs) => -vVs * (0.2 + 0.8 * Math.exp(-(((e - 0.4) / 0.06) ** 2))),
+      }),
+    );
+    const pseudoRes = analyzeCvSuite({
+      curves: pseudoCapCurves,
+      config: {
+        baselineMode: 'linear_prepeak',
+        electronCount: 1,
+        electrodeAreaValue: 1.0,
+        concentrationValue: 0.02,
+        temperatureC: 25,
+      },
+    });
+    expect(pseudoRes.bValue.anodic.bValue).toBeCloseTo(1.0, 3);
+    expect(pseudoRes.randlesSevcik.qcStatus).toBe('rejected');
+    expect(pseudoRes.randlesSevcik.meanDCvCm2PerS).toBeNull();
   });
 });

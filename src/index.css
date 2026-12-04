@@ -2923,3 +2923,144 @@ body,
   padding: 4px 8px;
   font-size: 14px;
 }
+
+.ecm-kinetics-workbench .ecm-btn {
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  box-shadow: none;
+}
+
+.ecm-kinetics-workbench .ecm-chip-btn {
+  gap: 4px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-data-table {
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-data-table th,
+.ecm-kinetics-workbench .ecm-data-table td,
+.ecm-kinetics-workbench .ecm-data-table--dense th,
+.ecm-kinetics-workbench .ecm-data-table--dense td {
+  padding: 8px 12px;
+}
+
+.ecm-kinetics-workbench .ecm-queue-list {
+  padding: 8px 12px;
+  gap: 8px;
+}
+
+.ecm-kinetics-workbench .ecm-queue-footer {
+  padding: 12px;
+}
+
+.ecm-kinetics-workbench .ecm-queue-item {
+  padding: 8px 12px;
+  border-radius: 8px;
+  gap: 4px;
+}
+
+.ecm-kinetics-workbench .ecm-queue-item__top {
+  gap: 8px;
+}
+
+.ecm-kinetics-workbench .ecm-queue-name,
+.ecm-kinetics-workbench .ecm-queue-item__meta {
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-canvas-pane {
+  padding: 16px 20px 24px;
+  gap: 16px;
+  background: var(--ecm-bg);
+}
+
+.ecm-kinetics-workbench .ecm-canvas-empty {
+  padding: 24px;
+  border-radius: 12px;
+  gap: 12px;
+  box-shadow: none;
+}
+
+.ecm-kinetics-workbench .ecm-canvas-empty h3 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.ecm-kinetics-workbench .ecm-canvas-empty p {
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-spectrum-bar {
+  padding: 12px 16px;
+  border-radius: 12px;
+  gap: 12px;
+  box-shadow: none;
+}
+
+.ecm-kinetics-workbench .ecm-spectrum-bar__title strong {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.ecm-kinetics-workbench .ecm-meta-chip {
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-segmented-tabs {
+  padding: 8px 12px;
+  gap: 4px;
+}
+
+.ecm-kinetics-workbench .ecm-segmented-tabs--inline {
+  padding: 4px;
+  border-radius: 8px;
+}
+
+.ecm-kinetics-workbench .ecm-segmented-tabs button {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-section-box {
+  padding: 12px 16px;
+  border-radius: 12px;
+  gap: 12px;
+  box-shadow: none;
+}
+
+.ecm-kinetics-workbench .ecm-section-head strong {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.ecm-kinetics-workbench .ecm-field {
+  gap: 4px;
+}
+
+.ecm-kinetics-workbench .ecm-field > span,
+.ecm-kinetics-workbench .ecm-check-row,
+.ecm-kinetics-workbench .ecm-legend-chip,
+.ecm-kinetics-workbench .ecm-legend-dot {
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-input,
+.ecm-kinetics-workbench .ecm-select {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-input--sm {
+  padding: 4px 8px;
+  font-size: 14px;
+}

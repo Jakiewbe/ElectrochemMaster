@@ -302,61 +302,6 @@ function extractBranchPeak(
     pos = posEnd + 1;
   }
 
-  // Stage B: when `linear_prepeak` is active and a steep linear background ramp masks `dI/dE = 0`,
-  // fit the initial 22% scan-start foot baseline and check for a genuine interior positive residual peak.
-  if (peakIdx === -1 && baselineMode === 'linear_prepeak' && eWinSpan > 1e-6) {
-    const footX: number[] = [];
-    const footY: number[] = [];
-    const footSpan = 0.22 * eWinSpan;
-    for (let p = 0; p < m; p += 1) {
-      const epCand = potentialsAsc[eligible[p]];
-      const inFoot = branch === 'anodic' ? epCand <= eFirst + footSpan + 1e-9 : epCand >= eLast - footSpan - 1e-9;
-      if (inFoot) {
-        footX.push(epCand);
-        footY.push(yElig[p]);
-      }
-    }
-    const footReg = footX.length >= 4 ? linearRegression(footX, footY) : null;
-    if (footReg) {
-      const rElig = new Float64Array(m);
-      for (let p = 0; p < m; p += 1) {
-        rElig[p] = yElig[p] - (footReg.intercept + footReg.slope * potentialsAsc[eligible[p]]);
-      }
-      const rMinL = new Float64Array(m);
-      const rMinR = new Float64Array(m);
-      rMinL[0] = rElig[0];
-      for (let p = 1; p < m; p += 1) rMinL[p] = Math.min(rMinL[p - 1], rElig[p]);
-      rMinR[m - 1] = rElig[m - 1];
-      for (let p = m - 2; p >= 0; p -= 1) rMinR[p] = Math.min(rMinR[p + 1], rElig[p]);
-
-      const rPostEnd = branch === 'anodic' ? rElig[m - 1] : rElig[0];
-      const rPromFloor = Math.max(1e-12, 1e-4 * scaleY);
-      let bestResVal = Number.NEGATIVE_INFINITY;
-      let rPos = 1;
-      while (rPos < m - 1) {
-        let rEnd = rPos;
-        while (rEnd + 1 < m - 1 && Math.abs(rElig[rEnd + 1] - rElig[rPos]) <= tieTol) rEnd += 1;
-        const rMid = (rPos + rEnd) >>> 1;
-        const k = eligible[rMid];
-        const epCand = potentialsAsc[k];
-        const inPostFoot = branch === 'anodic' ? epCand > eFirst + footSpan + 1e-9 : epCand < eLast - footSpan - 1e-9;
-        const rVal = rElig[rMid];
-        if (
-          inPostFoot && k > 0 && k < n - 1 && rVal >= rPromFloor &&
-          rVal > rElig[rPos - 1] + tieTol && rVal > rElig[rEnd + 1] + tieTol && rPostEnd <= 0.65 * rVal
-        ) {
-          const rChord = rElig[0] + ((epCand - eFirst) / eWinSpan) * (rElig[m - 1] - rElig[0]);
-          const rTopo = rVal - Math.max(rMinL[rPos - 1], rMinR[rEnd + 1]);
-          if (rVal - rChord >= rPromFloor && rTopo >= rPromFloor && rVal > bestResVal) {
-            bestResVal = rVal;
-            peakIdx = k;
-          }
-        }
-        rPos = rEnd + 1;
-      }
-    }
-  }
-
   if (peakIdx === -1) {
     const fbK = eligible[maxAnyPos !== -1 ? maxAnyPos : 0];
     return makePeakDetail(
@@ -365,22 +310,24 @@ function extractBranchPeak(
     );
   }
 
-  const ep = potentialsAsc[peakIdx];
-  const ipRaw = currentsAsc[peakIdx];
+  let ep = potentialsAsc[peakIdx];
+  let ipRaw = currentsAsc[peakIdx];
   if (baselineMode === 'raw_zero') return makePeakDetail(ep, ipRaw, ipRaw, 0, false);
 
   const preIndices: number[] = [];
+  const footBound =
+    branch === 'anodic'
+      ? ep - Math.max(0.035, 0.35 * (ep - (eMin + effExcl)))
+      : ep + Math.max(0.035, 0.35 * (eMax - effExcl - ep));
   if (branch === 'anodic') {
     const footStart = eMin + effExcl;
-    const footEnd = ep - Math.max(0.035, 0.35 * (ep - footStart));
     for (let k = 0; k < peakIdx; k += 1) {
-      if (potentialsAsc[k] >= footStart - 1e-9 && potentialsAsc[k] <= footEnd + 1e-9) preIndices.push(k);
+      if (potentialsAsc[k] >= footStart - 1e-9 && potentialsAsc[k] <= footBound + 1e-9) preIndices.push(k);
     }
   } else {
     const footEnd = eMax - effExcl;
-    const footStart = ep + Math.max(0.035, 0.35 * (footEnd - ep));
     for (let k = peakIdx + 1; k < n; k += 1) {
-      if (potentialsAsc[k] >= footStart - 1e-9 && potentialsAsc[k] <= footEnd + 1e-9) preIndices.push(k);
+      if (potentialsAsc[k] >= footBound - 1e-9 && potentialsAsc[k] <= footEnd + 1e-9) preIndices.push(k);
     }
   }
 
@@ -407,6 +354,27 @@ function extractBranchPeak(
       'pre_onset_degenerate: 峰前基线区电位跨度退化，已回退零基线并标记复核。',
     );
   }
+
+  // Refine peak potential on the baseline-subtracted trace so linear background slope never shifts Ep
+  const corrAt = (idx: number) =>
+    sign * (currentsAsc[idx] - (reg.intercept + reg.slope * potentialsAsc[idx]));
+  let refinedIdx = peakIdx;
+  let bestCorr = corrAt(peakIdx);
+  for (let p = 1; p < m - 1; p += 1) {
+    const k = eligible[p];
+    const ek = potentialsAsc[k];
+    const afterFoot = branch === 'anodic' ? ek > footBound : ek < footBound;
+    if (!afterFoot || Math.abs(ek - ep) > 0.12) continue;
+    const cMid = corrAt(k);
+    const cLeft = corrAt(eligible[p - 1]);
+    const cRight = corrAt(eligible[p + 1]);
+    if (cMid > 0 && cMid >= cLeft - tieTol && cMid >= cRight - tieTol && (cMid > cLeft + tieTol || cMid > cRight + tieTol) && cMid > bestCorr) {
+      bestCorr = cMid;
+      refinedIdx = k;
+    }
+  }
+  ep = potentialsAsc[refinedIdx];
+  ipRaw = currentsAsc[refinedIdx];
 
   const baseAtPeak = reg.intercept + reg.slope * ep;
   const corrected = ipRaw - baseAtPeak;
@@ -697,6 +665,7 @@ function fitRandlesSevcikBranch(
   electronCount: number | null,
   temperatureK: number | null,
   maxObservedDeltaEpV: number | null,
+  branchBValue: number | null,
 ): CvRandlesSevcikBranchResult {
   const valid = selectBranchEntries(entries, branch);
   const ratesMv = valid.map((c) => c.effectiveScanRateMvPerS as number);
@@ -742,11 +711,28 @@ function fitRandlesSevcikBranch(
   const slopeCi = slopeSe !== null && Number.isFinite(tCrit) ? tCrit * slopeSe : null;
 
   if (!(slope > 0)) return reject(points, 'non_positive_slope', `|i_p| 对 v^(1/2) 斜率 S = ${slope.toExponential(3)} ≤ 0，已拒算 D_CV。`, slope, reg.intercept, slopeSe, slopeCi, r2);
+  if (branchBValue !== null && branchBValue >= 0.8) {
+    return reject(
+      points,
+      'surface_capacitive_b_value',
+      `${brLabel}幂律指数 b = ${branchBValue.toFixed(3)} ≥ 0.80 属表面电容/赝电容控制区间（非半无限扩散控制 b ≈ 0.5），Randles–Ševčík 扩散方程不适用，已拒算 D_CV。`,
+      slope,
+      reg.intercept,
+      slopeSe,
+      slopeCi,
+      r2,
+    );
+  }
   if (r2 < 0.9) return reject(points, 'low_r_squared', `|i_p|–v^(1/2) 线性度不足 (R² = ${r2.toFixed(4)} < 0.90)，已拒算 D_CV。`, slope, reg.intercept, slopeSe, slopeCi, r2);
 
   let qcStatus: CvQcStatus = 'pass';
   const qcCodes: string[] = [];
   const qcMessages: string[] = [];
+  if (branchBValue !== null && (branchBValue > 0.68 || branchBValue < 0.35)) {
+    qcStatus = mergeQc(qcStatus, 'review');
+    qcCodes.push('mixed_b_value_regime');
+    qcMessages.push(`${brLabel}幂律指数 b = ${branchBValue.toFixed(3)} 显著偏离理想扩散 0.50，表观 D_CV 混有表面电容或欧姆极化贡献。`);
+  }
   let missingPhysical = false;
   const checkPos = (val: number | null, code: string, msg: string) => {
     if (val === null || !(val > 0)) { missingPhysical = true; qcCodes.push(code); qcMessages.push(msg); }
@@ -917,8 +903,8 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
     .filter((v): v is number => v !== null);
   const maxObservedDeltaEpV = maxOfArray(absDeltaEpList);
 
-  const rsAnodic = fitRandlesSevcikBranch('anodic', curveEntries, resolvedAreaM2, resolvedConcentrationMolPerM3, resolvedElectronCount, resolvedTemperatureK, maxObservedDeltaEpV);
-  const rsCathodic = fitRandlesSevcikBranch('cathodic', curveEntries, resolvedAreaM2, resolvedConcentrationMolPerM3, resolvedElectronCount, resolvedTemperatureK, maxObservedDeltaEpV);
+  const rsAnodic = fitRandlesSevcikBranch('anodic', curveEntries, resolvedAreaM2, resolvedConcentrationMolPerM3, resolvedElectronCount, resolvedTemperatureK, maxObservedDeltaEpV, bAnodic.bValue);
+  const rsCathodic = fitRandlesSevcikBranch('cathodic', curveEntries, resolvedAreaM2, resolvedConcentrationMolPerM3, resolvedElectronCount, resolvedTemperatureK, maxObservedDeltaEpV, bCathodic.bValue);
   const dValsM2 = [rsAnodic.dCvM2PerS, rsCathodic.dCvM2PerS].filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
   const meanDCvM2PerS = dValsM2.length > 0 ? dValsM2.reduce((s, v) => s + v, 0) / dValsM2.length : null;
 

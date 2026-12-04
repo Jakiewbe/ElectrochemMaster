@@ -91,7 +91,9 @@ function parseCurveOrdinal(curveId: string): number {
 
 function isLegacySameCurveMatch(oldCurve: CvParsedCurve, newCurve: CvParsedCurve): boolean {
   if (oldCurve.curveId === newCurve.curveId) return false;
+  if (oldCurve.sourcePath) return false;
   if (oldCurve.contentSignature !== newCurve.contentSignature) return false;
+  if (parseCurveOrdinal(oldCurve.curveId) !== parseCurveOrdinal(newCurve.curveId)) return false;
   if (
     extractCvBaseName(oldCurve.fileName).toLowerCase() !==
     extractCvBaseName(newCurve.fileName).toLowerCase()
@@ -99,7 +101,7 @@ function isLegacySameCurveMatch(oldCurve: CvParsedCurve, newCurve: CvParsedCurve
     return false;
   }
   const expectedOldId = computeExpectedCvCurveId(oldCurve, parseCurveOrdinal(oldCurve.curveId));
-  return oldCurve.curveId !== expectedOldId || !oldCurve.sourcePath;
+  return oldCurve.curveId !== expectedOldId || Boolean(newCurve.sourcePath?.replace(/\\/g, '/').includes('/'));
 }
 
 export function migrateCvOverridesForReimport(

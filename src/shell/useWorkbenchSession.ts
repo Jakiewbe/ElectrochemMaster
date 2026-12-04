@@ -538,24 +538,27 @@ export function useWorkbenchSession({
 
         if (kineticsItems.length > 0) {
           const kinSignal = kineticsGateRef.current.beginParse(kinOrder);
-          if (!kinSignal) return;
-          const parsedKin = await parseRoutedKineticsItems(
-            kineticsItems,
-            kineticsStateRef.current.activeSubTab,
-            kinSignal,
-          );
-          if (isStaleDataImport() || !kineticsGateRef.current.canCommit(kinOrder, kinSignal)) return;
-          unsupported.push(...parsedKin.errors);
-          if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
-            ensureMounted(['kinetics']);
-            setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
-            if (parsedKin.cyclingDatasets.length > 0) {
-              summaryParts.push(`循环/倍率数据 ${parsedKin.cyclingDatasets.length} 组`);
+          if (kinSignal) {
+            const parsedKin = await parseRoutedKineticsItems(
+              kineticsItems,
+              kineticsStateRef.current.activeSubTab,
+              kinSignal,
+            );
+            if (isStaleDataImport()) return;
+            if (kineticsGateRef.current.canCommit(kinOrder, kinSignal)) {
+              unsupported.push(...parsedKin.errors);
+              if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
+                ensureMounted(['kinetics']);
+                setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
+                if (parsedKin.cyclingDatasets.length > 0) {
+                  summaryParts.push(`循环/倍率数据 ${parsedKin.cyclingDatasets.length} 组`);
+                }
+                if (parsedKin.cvCurves.length > 0) {
+                  summaryParts.push(`CV 伏安曲线 ${parsedKin.cvCurves.length} 条`);
+                }
+                targetModule = 'kinetics';
+              }
             }
-            if (parsedKin.cvCurves.length > 0) {
-              summaryParts.push(`CV 伏安曲线 ${parsedKin.cvCurves.length} 条`);
-            }
-            targetModule = 'kinetics';
           }
         }
 
@@ -697,24 +700,27 @@ export function useWorkbenchSession({
 
       if (kineticsCandidates.length > 0) {
         const kinSignal = kineticsGateRef.current.beginParse(kinOrder);
-        if (!kinSignal) return;
-        const parsedKin = await parseRoutedKineticsItems(
-          kineticsCandidates,
-          kineticsStateRef.current.activeSubTab,
-          kinSignal,
-        );
-        if (isStaleDataImport() || !kineticsGateRef.current.canCommit(kinOrder, kinSignal)) return;
-        unsupported.push(...parsedKin.errors);
-        if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
-          ensureMounted(['kinetics']);
-          setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
-          if (parsedKin.cyclingDatasets.length > 0) {
-            summaryParts.push(`循环/倍率数据 ${parsedKin.cyclingDatasets.length} 组`);
+        if (kinSignal) {
+          const parsedKin = await parseRoutedKineticsItems(
+            kineticsCandidates,
+            kineticsStateRef.current.activeSubTab,
+            kinSignal,
+          );
+          if (isStaleDataImport()) return;
+          if (kineticsGateRef.current.canCommit(kinOrder, kinSignal)) {
+            unsupported.push(...parsedKin.errors);
+            if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
+              ensureMounted(['kinetics']);
+              setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
+              if (parsedKin.cyclingDatasets.length > 0) {
+                summaryParts.push(`循环/倍率数据 ${parsedKin.cyclingDatasets.length} 组`);
+              }
+              if (parsedKin.cvCurves.length > 0) {
+                summaryParts.push(`CV 伏安曲线 ${parsedKin.cvCurves.length} 条`);
+              }
+              targetModule = 'kinetics';
+            }
           }
-          if (parsedKin.cvCurves.length > 0) {
-            summaryParts.push(`CV 伏安曲线 ${parsedKin.cvCurves.length} 条`);
-          }
-          targetModule = 'kinetics';
         }
       }
 

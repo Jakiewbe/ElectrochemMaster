@@ -509,27 +509,43 @@ describe('adapters/cycling parseCyclingDatasetBytes & 4 capacity conventions', (
     const gap20An = analyzeCyclingDataset(gap20Ds);
     expect(gap20An.cycleRows[0].qChargeMah).toBeCloseTo(30 / 3600, 6);
     expect(gap20An.cycleRows[0].qcFlags).toContain('time_gap_detected');
+
+    // (d) Un-reset cumulative counter across a current step-down (20 mA -> 2 mA: 2 -> 3 -> 4 mAh) must stay 4.0 mAh, never double-count to 6.0 mAh
+    const stepDownContCsv = new TextEncoder().encode(
+      [
+        'Time(s),Step_Index,Step_Type,Voltage(V),Current(mA),Charge_Cap(mAh)',
+        '0,1,CC_Chg,3.20,20.0,0.00',
+        '180,1,CC_Chg,3.55,20.0,1.00',
+        '360,1,CC_Chg,3.90,20.0,2.00',
+        '2160,2,CC_Chg,4.05,2.0,3.00',
+        '3960,2,CC_Chg,4.18,2.0,4.00',
+      ].join('\n'),
+    );
+    const stepDownDs = await parseCyclingDatasetBytes('stepdown_cont.csv', stepDownContCsv);
+    const stepDownAn = analyzeCyclingDataset(stepDownDs);
+    expect(stepDownAn.cycleRows[0].qChargeMah).toBeCloseTo(4.0, 6);
   });
 
-  it('Regression B11, B12 & B15 (Round 2.3): matches 68cb1a2 cyc-<sha256> ID for bare filenames and renders clean chart headers & 24x24 borderless icon buttons', () => {
+  it('Regression B11, B12 & B15 (Round 2.4): matches 68cb1a2/59b04aa legacy keys without cross-directory settings bleed', () => {
     // B11: exact byte-for-byte match with 68cb1a2 on bare filenames
     expect(deriveCyclingDatasetId('cell_cycle.csv')).toBe(
       `cyc-${sha256Hex('cycling-dataset-id-v1\0cell_cycle.csv').slice(0, 16)}`,
     );
 
     const demo = createCyclingRateDemoDataset();
+    const legacyBareFilenameKey = demo.fileName.trim().toLowerCase();
     const legacyIdSettings = {
       ...createDefaultCyclingDatasetSettings(demo, {
         activeMassMg: 18.5,
         nominalOneCMa: CYCLING_DEMO_NOMINAL_ONE_C_MA,
       }),
-      datasetId: 'legacy-non-hashed-id',
+      datasetId: legacyBareFilenameKey,
     };
     const html = renderToStaticMarkup(
       createElement(CyclingTab, {
         datasets: [demo],
         setDatasets: () => undefined,
-        settingsByDatasetId: { 'legacy-non-hashed-id': legacyIdSettings },
+        settingsByDatasetId: { [legacyBareFilenameKey]: legacyIdSettings },
         setSettingsByDatasetId: () => undefined,
         selectedDatasetId: demo.datasetId,
         setSelectedDatasetId: () => undefined,
@@ -537,8 +553,25 @@ describe('adapters/cycling parseCyclingDatasetBytes & 4 capacity conventions', (
       }),
     );
 
-    // B12: Migrated setting from legacy ID with matching contentSignature (18.5 mg)
+    // Migrates from orphaned 59b04aa bare-filename key with matching filename + contentSignature
     expect(html).toContain('value="18.5"');
+    // Does NOT bleed 1.23 mg from an active dataset in folder1 to an identical-bytes dataset in folder2
+    const dsFolder1 = { ...demo, datasetId: deriveCyclingDatasetId('folder1/cell.csv'), sourcePath: 'folder1/cell.csv', fileName: 'cell.csv' };
+    const dsFolder2 = { ...demo, datasetId: deriveCyclingDatasetId('folder2/cell.csv'), sourcePath: 'folder2/cell.csv', fileName: 'cell.csv' };
+    const folder2Html = renderToStaticMarkup(
+      createElement(CyclingTab, {
+        datasets: [dsFolder1, dsFolder2],
+        setDatasets: () => undefined,
+        settingsByDatasetId: {
+          [dsFolder1.datasetId]: createDefaultCyclingDatasetSettings(dsFolder1, { activeMassMg: 1.23 }),
+        },
+        setSettingsByDatasetId: () => undefined,
+        selectedDatasetId: dsFolder2.datasetId,
+        setSelectedDatasetId: () => undefined,
+        onNotify: () => undefined,
+      }),
+    );
+    expect(folder2Html).not.toContain('value="1.23"');
     // B15: Redundant subtitle spans removed from .ecm-chart-card__head
     expect(html).not.toContain('实线：充电 / 虚线：放电');
     expect(html).not.toContain('Savitzky–Golay 二阶多项式解析导数（自动剥离 CV 恒压拖尾）');

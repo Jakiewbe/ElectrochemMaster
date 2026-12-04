@@ -662,16 +662,25 @@ describe('science/cycling analytical Savitzky-Golay & ICA/DVA oracles', () => {
     expect(res.cycleRows[1].retentionPct).toBeCloseTo(100.0, 6);
     expect(res.cycleRows[2].isPartialCycle).toBe(true);
     expect(res.cycleRows[2].retentionPct).toBeNull();
+
+    // Custom baseline explicitly targeting partial cycle 4 must also fall back to complete cycle 5 (never 900%)
+    const customPartialRes = analyzeCyclingDataset(partialEndsDataset, {
+      retentionBaselineMode: 'custom',
+      customBaselineCycle: 4,
+    });
+    expect(customPartialRes.baselineCycleUsed).toBe(5);
+    expect(customPartialRes.cycleRows[1].retentionPct).toBeCloseTo(100.0, 6);
+    expect(customPartialRes.warnings.some((w) => w.includes('custom_baseline_partial_fallback'))).toBe(true);
   });
 
-  it('Regression B9 (Round 2.3): legacy 68cb1a2 inclusive cvTailStartIndex archive matches newly parsed cvTailStartIsExclusive=true trace 100% including 3.06 V endpoint', () => {
+  it('Regression B9 (Round 2.4): both 68cb1a2 inclusive index and 59b04aa exclusive index archives match modern cvTailStartIsExclusive=true 100%', () => {
     const voltageV = [3.0, 3.01, 3.02, 3.03, 3.04, 3.05, 3.06, 3.06, 3.06, 3.06];
     const currentMa = [10, 10, 10, 10, 10, 10, 10, 4.0, 1.5, 0.4];
-    const capacityMah = [0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.35, 1.42, 1.45];
+    const capacityMah = [0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.061, 0.062, 0.063];
     const timeS = [0, 72, 144, 216, 288, 360, 432, 532, 632, 732];
 
-    // Legacy 68cb1a2 snapshot stored inclusive index of last CC point (index 6 -> 3.06 V), no cvTailStartIsExclusive
-    const legacyBranch: CycleBranchTrace = {
+    // 68cb1a2 snapshot stored inclusive index of last CC point (index 6 -> 3.06 V), no cvTailStartIsExclusive
+    const legacy68cBranch: CycleBranchTrace = {
       cycleNumber: 1,
       polarity: 'charge',
       branchOrder: 0,
@@ -685,21 +694,33 @@ describe('science/cycling analytical Savitzky-Golay & ICA/DVA oracles', () => {
       hadTimeGap: false,
     };
 
+    // 59b04aa snapshot stored exclusive index of first CV point (index 7 -> 4.0 mA), no cvTailStartIsExclusive
+    const legacy59bBranch: CycleBranchTrace = {
+      ...legacy68cBranch,
+      cvTailStartIndex: 7,
+    };
+
     // Modern parsed branch stores exclusive index of first CV point (index 7) with cvTailStartIsExclusive: true
     const modernBranch: CycleBranchTrace = {
-      ...legacyBranch,
+      ...legacy68cBranch,
       cvTailStartIndex: 7,
       cvTailStartIsExclusive: true,
     };
 
-    const icaLegacy = computeBranchIcaDva(legacyBranch, { requestedBinMv: 5, sgWindow: 5 });
+    const ica68c = computeBranchIcaDva(legacy68cBranch, { requestedBinMv: 5, sgWindow: 5 });
+    const ica59b = computeBranchIcaDva(legacy59bBranch, { requestedBinMv: 5, sgWindow: 5 });
     const icaModern = computeBranchIcaDva(modernBranch, { requestedBinMv: 5, sgWindow: 5 });
 
-    expect(icaLegacy.strippedCvPoints).toBe(3);
+    expect(ica68c.strippedCvPoints).toBe(3);
+    expect(ica59b.strippedCvPoints).toBe(3);
     expect(icaModern.strippedCvPoints).toBe(3);
-    expect(icaLegacy.voltageGridV[icaLegacy.voltageGridV.length - 1]).toBeCloseTo(3.06, 5);
-    expect(icaLegacy.voltageGridV).toEqual(icaModern.voltageGridV);
-    expect(icaLegacy.dQdV).toEqual(icaModern.dQdV);
-    expect(icaLegacy.dVdQ).toEqual(icaModern.dVdQ);
+    expect(ica68c.voltageGridV[ica68c.voltageGridV.length - 1]).toBeCloseTo(3.06, 5);
+    expect(ica59b.capacityGridQ[ica59b.capacityGridQ.length - 1]).toBeCloseTo(0.06, 4);
+    expect(ica68c.voltageGridV).toEqual(icaModern.voltageGridV);
+    expect(ica59b.voltageGridV).toEqual(icaModern.voltageGridV);
+    expect(ica68c.dQdV).toEqual(icaModern.dQdV);
+    expect(ica59b.dQdV).toEqual(icaModern.dQdV);
+    expect(ica68c.dVdQ).toEqual(icaModern.dVdQ);
+    expect(ica59b.dVdQ).toEqual(icaModern.dVdQ);
   });
 });

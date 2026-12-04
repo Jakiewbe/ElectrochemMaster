@@ -1,5 +1,9 @@
 import { mean, median } from '../math/statistics';
-import { attachMultiCyclePeakShifts, computeBranchIcaDva } from './icaDva';
+import {
+  attachMultiCyclePeakShifts,
+  computeBranchIcaDva,
+  resolveBranchCvTailCutExclusive,
+} from './icaDva';
 import type {
   BranchIcaDvaCurve,
   CycleBranchTrace,
@@ -188,12 +192,7 @@ function computeBranchSummaryMetrics(branch: CycleBranchTrace | null): {
     }
   }
 
-  const rawCut =
-    branch.hasCvHoldTail && branch.cvTailStartIndex !== null
-      ? branch.cvTailStartIsExclusive
-        ? branch.cvTailStartIndex
-        : branch.cvTailStartIndex + 1
-      : null;
+  const rawCut = resolveBranchCvTailCutExclusive(branch);
   const ccLimit = rawCut !== null && rawCut >= 1 ? Math.min(n, rawCut) : n;
   const ccCurrents: number[] = [];
   for (let i = 0; i < ccLimit; i += 1) {
@@ -468,6 +467,7 @@ export function analyzeCyclingDataset(
   };
 
   const completeRows = cycleRows.filter((r) => !r.isPartialCycle && primaryCapOf(r) !== null);
+  const extraBaselineWarnings: string[] = [];
   let baselineRow: CycleSummaryRow | undefined;
   if (completeRows.length > 0) {
     if (config.retentionBaselineMode === 'cycle_2_post_formation') {
@@ -478,10 +478,17 @@ export function analyzeCyclingDataset(
       Number.isFinite(config.customBaselineCycle)
     ) {
       const customTarget = Math.max(1, Math.round(config.customBaselineCycle));
-      baselineRow =
-        completeRows.find((r) => r.cycleNumber === customTarget) ??
-        cycleRows.find((r) => r.cycleNumber === customTarget && primaryCapOf(r) !== null) ??
-        completeRows[0];
+      const matchedComplete = completeRows.find((r) => r.cycleNumber === customTarget);
+      if (matchedComplete) {
+        baselineRow = matchedComplete;
+      } else {
+        baselineRow = completeRows[0];
+        if (cycleRows.some((r) => r.cycleNumber === customTarget && r.isPartialCycle)) {
+          extraBaselineWarnings.push(
+            `custom_baseline_partial_fallback: 指定基准第 ${customTarget} 圈为残缺半圈，已自动改用首个完整第 ${completeRows[0].cycleNumber} 圈作为保持率分母。`,
+          );
+        }
+      }
     } else {
       baselineRow = completeRows.find((r) => r.cycleNumber === 1) ?? completeRows[0];
     }
@@ -569,7 +576,7 @@ export function analyzeCyclingDataset(
 
   const icaPeaks = attachMultiCyclePeakShifts(icaDvaCurves);
 
-  const warnings = [...dataset.warnings];
+  const warnings = [...dataset.warnings, ...extraBaselineWarnings];
   if (effectiveActiveMassMg === null) {
     warnings.push('未提供有效活性物质质量 (> 0 mg)，当前按绝对容量 (mAh) 与绝对能量 (mWh) 输出。');
   }

@@ -183,15 +183,20 @@ function cyclingDatasetKey(ds: CyclingDataset): string {
 }
 
 function findMatchingSettingsEntry(
+  allDatasets: readonly CyclingDataset[],
   settingsMap: Record<string, CyclingDatasetSettings>,
-  datasetId: string,
-  contentSignature: string,
+  nextDs: CyclingDataset,
 ): CyclingDatasetSettings | undefined {
-  const direct = settingsMap[datasetId];
-  if (direct && direct.contentSignature === contentSignature) return direct;
-  for (const entry of Object.values(settingsMap)) {
-    if (entry && entry.contentSignature === contentSignature) {
-      return { ...entry, datasetId };
+  const direct = settingsMap[nextDs.datasetId];
+  if (direct && direct.contentSignature === nextDs.contentSignature) return direct;
+  const activeIds = new Set(allDatasets.map((d) => d.datasetId));
+  const bareLower = nextDs.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
+  const bareLegacyHashedId = deriveCyclingDatasetId(bareLower);
+  for (const [oldKey, entry] of Object.entries(settingsMap)) {
+    if (activeIds.has(oldKey)) continue;
+    if (!entry || entry.contentSignature !== nextDs.contentSignature) continue;
+    if (oldKey === bareLower || oldKey === bareLegacyHashedId) {
+      return { ...entry, datasetId: nextDs.datasetId };
     }
   }
   return undefined;
@@ -204,6 +209,8 @@ export function CyclingTab({
   const mountedRef = useRef(true);
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
+  const datasetsRef = useRef(datasets);
+  datasetsRef.current = datasets;
   const settingsRef = useRef(settingsByDatasetId);
   settingsRef.current = settingsByDatasetId;
 
@@ -251,7 +258,7 @@ export function CyclingTab({
       let mutated = false;
       const next: Record<string, CyclingDatasetSettings> = {};
       for (const ds of datasets) {
-        const matched = findMatchingSettingsEntry(prev, ds.datasetId, ds.contentSignature);
+        const matched = findMatchingSettingsEntry(datasets, prev, ds);
         if (matched) {
           next[ds.datasetId] = matched;
           if (prev[ds.datasetId] !== matched) mutated = true;
@@ -272,10 +279,10 @@ export function CyclingTab({
   const activeSettings = useMemo<CyclingDatasetSettings | null>(() => {
     if (!activeDataset) return null;
     return (
-      findMatchingSettingsEntry(settingsByDatasetId, activeDataset.datasetId, activeDataset.contentSignature) ??
+      findMatchingSettingsEntry(datasets, settingsByDatasetId, activeDataset) ??
       createDefaultCyclingDatasetSettings(activeDataset)
     );
-  }, [activeDataset, settingsByDatasetId]);
+  }, [activeDataset, datasets, settingsByDatasetId]);
   const cacheKey = useMemo(
     () => (activeDataset && activeSettings ? `${activeDataset.datasetId}:${activeDataset.contentSignature}:${JSON.stringify(activeSettings.config)}` : null),
     [activeDataset, activeSettings],
@@ -381,9 +388,9 @@ export function CyclingTab({
 
           const defaultSettings = createDefaultCyclingDatasetSettings(dataset);
           const latestExisting = findMatchingSettingsEntry(
+            datasetsRef.current,
             settingsRef.current,
-            dataset.datasetId,
-            dataset.contentSignature,
+            dataset,
           );
 
           let activeConfig: CyclingAnalysisConfig;
@@ -429,7 +436,7 @@ export function CyclingTab({
           const next = { ...prev };
           for (const item of imported) {
             const id = item.dataset.datasetId;
-            const matched = findMatchingSettingsEntry(prev, id, item.dataset.contentSignature);
+            const matched = findMatchingSettingsEntry(datasetsRef.current, prev, item.dataset);
             next[id] = matched ?? item.defaultSettings;
           }
           return next;
@@ -439,9 +446,9 @@ export function CyclingTab({
           for (const item of imported) {
             const id = item.dataset.datasetId;
             const matched = findMatchingSettingsEntry(
+              datasetsRef.current,
               settingsRef.current,
-              id,
-              item.dataset.contentSignature,
+              item.dataset,
             );
             const finalConfig = matched ? matched.config : item.defaultSettings.config;
             const finalAnalysis =

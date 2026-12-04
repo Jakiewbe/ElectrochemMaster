@@ -26,38 +26,51 @@ export function deserializeKineticsStateFromArchive(rawJson?: string | null): Ki
   }
 }
 
+function stripCommentNoteLines(head: string): string {
+  return head
+    .split(/\r\n|\n|\r/)
+    .filter((line) => !/^\s*(?:note|remark|comment|备注|说明)\s*[:=]/i.test(line))
+    .join('\n');
+}
+
 function hasCyclerOrPulseStepSignature(fileName: string, headerBytes: Uint8Array): boolean {
   const lower = fileName.toLowerCase();
   if (/\.(ndax|cex|xlsx)$/i.test(lower)) return true;
   if (!/\.(mpt|txt|csv|tsv)$/i.test(lower)) return false;
-  const head = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
+  const rawHead = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
+  const cleanHead = stripCommentNoteLines(rawHead);
   return (
-    head.includes('step_type') ||
-    head.includes('step type') ||
-    head.includes('step_index') ||
-    head.includes('step index') ||
-    head.includes('step_time') ||
-    head.includes('step time') ||
-    head.includes('prog. time') ||
-    head.includes('charge_cap') ||
-    head.includes('discharge_cap') ||
-    head.includes('工步') ||
-    head.includes('充电容量') ||
-    head.includes('放电容量') ||
-    head.includes('modulo bat') ||
-    head.includes('galvanostatic cycling')
+    cleanHead.includes('step_type') ||
+    cleanHead.includes('step type') ||
+    cleanHead.includes('step_index') ||
+    cleanHead.includes('step index') ||
+    cleanHead.includes('step_id') ||
+    cleanHead.includes('step id') ||
+    cleanHead.includes('step_no') ||
+    cleanHead.includes('step no') ||
+    cleanHead.includes('step_time') ||
+    cleanHead.includes('step time') ||
+    cleanHead.includes('prog. time') ||
+    cleanHead.includes('charge_cap') ||
+    cleanHead.includes('discharge_cap') ||
+    cleanHead.includes('工步') ||
+    cleanHead.includes('充电容量') ||
+    cleanHead.includes('放电容量') ||
+    cleanHead.includes('modulo bat') ||
+    cleanHead.includes('galvanostatic cycling with potential limitation')
   );
 }
 
 export function hasExplicitCvHeaderSignature(fileName: string, headerBytes: Uint8Array): boolean {
   const lower = fileName.toLowerCase();
   if (!/\.(mpt|txt|csv|tsv)$/i.test(lower)) return false;
+  const rawHead = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
+  const cleanHead = stripCommentNoteLines(rawHead);
   if (hasCyclerOrPulseStepSignature(fileName, headerBytes)) return false;
-  const head = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
   return (
-    head.includes('cyclic voltammetry') ||
-    head.includes('linear sweep voltammetry') ||
-    head.includes('scan rate (v/s)')
+    cleanHead.includes('cyclic voltammetry') ||
+    cleanHead.includes('linear sweep voltammetry') ||
+    cleanHead.includes('scan rate (v/s)')
   );
 }
 
@@ -181,26 +194,36 @@ export async function parseRoutedKineticsItems(
   return { cyclingDatasets, cvCurves, errors };
 }
 
+function isLegacySingleNameMatch(
+  oldPath: string | undefined,
+  oldName: string,
+  oldSig: string,
+  _newPath: string | undefined,
+  newName: string,
+  newSig: string,
+): boolean {
+  if (oldSig !== newSig) return false;
+  if (oldPath) return false;
+  return fileBasenameKey(oldName) === fileBasenameKey(newName);
+}
+
 export function mergeImportedKineticsState(
   prev: KineticsPersistedStateV1,
   imported: { cyclingDatasets: CyclingDataset[]; cvCurves: CvParsedCurve[] },
 ): KineticsPersistedStateV1 {
   const replacedCyclingKeys = new Set(imported.cyclingDatasets.map(cyclingIdentityKey));
-  const importedCyclingSigBase = new Set(
-    imported.cyclingDatasets.map((ds) => `${ds.contentSignature}\0${fileBasenameKey(ds.fileName)}`),
-  );
-  const removedCyclingIds = new Set<string>();
   const nextCycling = prev.cyclingDatasets.filter((ds) => {
-    const hasExplicitPath = Boolean((ds as CyclingDataset & { sourcePath?: string }).sourcePath?.includes('/'));
-    const matchSameKey = replacedCyclingKeys.has(cyclingIdentityKey(ds));
-    const matchLegacySameBytes =
-      !hasExplicitPath &&
-      importedCyclingSigBase.has(`${ds.contentSignature}\0${fileBasenameKey(ds.fileName)}`);
-    if (matchSameKey || matchLegacySameBytes) {
-      removedCyclingIds.add(ds.datasetId);
-      return false;
-    }
-    return true;
+    if (replacedCyclingKeys.has(cyclingIdentityKey(ds))) return false;
+    return !imported.cyclingDatasets.some((inc) =>
+      isLegacySingleNameMatch(
+        ds.sourcePath,
+        ds.fileName,
+        ds.contentSignature,
+        inc.sourcePath,
+        inc.fileName,
+        inc.contentSignature,
+      ),
+    );
   });
 
   const nextCyclingSettings = { ...prev.cyclingSettingsById };
@@ -214,13 +237,28 @@ export function mergeImportedKineticsState(
       nextCycling.push(ds);
     }
     const directPrior = prev.cyclingSettingsById[ds.datasetId];
-    const migratedPrior =
-      directPrior && directPrior.contentSignature === ds.contentSignature
-        ? directPrior
-        : Object.entries(prev.cyclingSettingsById).find(
-            ([oldId, entry]) =>
-              removedCyclingIds.has(oldId) && entry.contentSignature === ds.contentSignature,
-          )?.[1];
+    let migratedPrior =
+      directPrior && directPrior.contentSignature === ds.contentSignature ? directPrior : undefined;
+    if (!migratedPrior) {
+      const legacyOldDs = prev.cyclingDatasets.find(
+        (oldDs) =>
+          oldDs.datasetId !== ds.datasetId &&
+          isLegacySingleNameMatch(
+            oldDs.sourcePath,
+            oldDs.fileName,
+            oldDs.contentSignature,
+            ds.sourcePath,
+            ds.fileName,
+            ds.contentSignature,
+          ),
+      );
+      if (legacyOldDs) {
+        const cand = prev.cyclingSettingsById[legacyOldDs.datasetId];
+        if (cand && cand.contentSignature === ds.contentSignature) {
+          migratedPrior = cand;
+        }
+      }
+    }
     nextCyclingSettings[ds.datasetId] = migratedPrior
       ? { ...migratedPrior, datasetId: ds.datasetId }
       : createDefaultCyclingDatasetSettings(ds);
@@ -232,21 +270,18 @@ export function mergeImportedKineticsState(
   }
 
   const replacedCvKeys = new Set(imported.cvCurves.map(cvIdentityKey));
-  const importedCvSigBase = new Set(
-    imported.cvCurves.map((c) => `${c.contentSignature}\0${fileBasenameKey(c.fileName)}`),
-  );
-  const removedCvCurveIds = new Set<string>();
   const nextCv = prev.cvCurves.filter((c) => {
-    const hasExplicitPath = Boolean((c as CvParsedCurve & { sourcePath?: string }).sourcePath?.includes('/'));
-    const matchSameKey = replacedCvKeys.has(cvIdentityKey(c));
-    const matchLegacySameBytes =
-      !hasExplicitPath &&
-      importedCvSigBase.has(`${c.contentSignature}\0${fileBasenameKey(c.fileName)}`);
-    if (matchSameKey || matchLegacySameBytes) {
-      removedCvCurveIds.add(c.curveId);
-      return false;
-    }
-    return true;
+    if (replacedCvKeys.has(cvIdentityKey(c))) return false;
+    return !imported.cvCurves.some((inc) =>
+      isLegacySingleNameMatch(
+        c.sourcePath,
+        c.fileName,
+        c.contentSignature,
+        inc.sourcePath,
+        inc.fileName,
+        inc.contentSignature,
+      ),
+    );
   });
 
   const migratedRawOverrides = { ...prev.cvScanRateOverrides };
@@ -257,11 +292,26 @@ export function mergeImportedKineticsState(
 
     const directOv = migratedRawOverrides[curve.curveId];
     if (!directOv || directOv.contentSignature !== curve.contentSignature) {
-      const legacyOv = Object.entries(prev.cvScanRateOverrides).find(
-        ([oldId, ov]) => removedCvCurveIds.has(oldId) && ov.contentSignature === curve.contentSignature,
-      )?.[1];
-      if (legacyOv) {
-        migratedRawOverrides[curve.curveId] = { ...legacyOv, contentSignature: curve.contentSignature };
+      const legacyOldCurve = prev.cvCurves.find(
+        (oldC) =>
+          oldC.curveId !== curve.curveId &&
+          isLegacySingleNameMatch(
+            oldC.sourcePath,
+            oldC.fileName,
+            oldC.contentSignature,
+            curve.sourcePath,
+            curve.fileName,
+            curve.contentSignature,
+          ),
+      );
+      if (legacyOldCurve) {
+        const legacyOv = prev.cvScanRateOverrides[legacyOldCurve.curveId];
+        if (legacyOv && legacyOv.contentSignature === curve.contentSignature) {
+          migratedRawOverrides[curve.curveId] = {
+            ...legacyOv,
+            contentSignature: curve.contentSignature,
+          };
+        }
       }
     }
   }

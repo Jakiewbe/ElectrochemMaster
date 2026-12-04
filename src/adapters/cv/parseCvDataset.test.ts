@@ -407,6 +407,20 @@ describe('CV multi-format dataset parser & workbook export', () => {
         '1,恒流放电,30,3.75,-5.0,0.02',
         '1,恒流放电,40,3.60,-5.0,0.04',
       ].join('\n'),
+      [
+        'Time(s),Step ID,Potential(V),Current(mA)',
+        '0,1,3.20,1.0',
+        '10,1,3.30,1.0',
+        '20,2,3.25,-1.0',
+        '30,2,3.15,-1.0',
+      ].join('\n'),
+      [
+        'Time(s),Step_Type,Scan Rate(mV/s),Potential(V),Current(mA)',
+        '0,CC_Chg,1.0,3.20,1.0',
+        '10,CC_Chg,1.0,3.30,1.0',
+        '20,CC_Dchg,1.0,3.25,-1.0',
+        '30,CC_Dchg,1.0,3.15,-1.0',
+      ].join('\n'),
     ]) {
       expect(() => parseCvFileBytes('neware_export.csv', UTF8.encode(cyclingCsv))).toThrow(
         CYCLING_STEP_TABLE_UNSUPPORTED_MESSAGE,
