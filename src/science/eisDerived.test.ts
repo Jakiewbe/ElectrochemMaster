@@ -187,6 +187,25 @@ describe('eisDerived pure electrochemical physics oracles', () => {
       expect(bFlat[0].rsEffOhm).toBeCloseTo(10, 12);
       const expectedCHm = Math.pow(1e-4 * Math.pow(50, 0.2), 1 / 0.8);
       expect(bFlat[0].cHsuMansfeldF).toBeCloseTo(expectedCHm, 15);
+
+      // Transmissive Warburg DC limit: custom:R0+parallel(Q1,R1+Ws1) with R1=10, Ws1_R=90 => Rp = 100 Ohm!
+      const wsBranch = extractModelBranchesFromFit(
+        'custom:R0+parallel(Q1,R1+Ws1)',
+        { R0: 10, Q1_T: 1e-4, Q1_P: 0.8, R1: 10, Ws1_R: 90, Ws1_T: 1, Ws1_P: 0.5 },
+        1.0,
+      );
+      expect(wsBranch).toHaveLength(1);
+      expect(wsBranch[0].rpOhm).toBeCloseTo(100, 12);
+      expect(wsBranch[0].rsEffOhm).toBeCloseTo(10, 12);
+
+      // Standard blocking Randles: custom:R0+parallel(Q1,R1+Wo1) with R1=42, Wo1_R=35 => Rp = 42 Ohm (matches zview_segmented_rq_rwo)!
+      const woBranch = extractModelBranchesFromFit(
+        'custom:R0+parallel(Q1,R1+Wo1)',
+        { R0: 5, Q1_T: 1.5e-5, Q1_P: 0.88, R1: 42, Wo1_R: 35, Wo1_T: 2.5, Wo1_P: 0.5 },
+        1.0,
+      );
+      expect(woBranch).toHaveLength(1);
+      expect(woBranch[0].rpOhm).toBeCloseTo(42, 12);
     });
   });
 

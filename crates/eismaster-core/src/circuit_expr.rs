@@ -724,75 +724,98 @@ impl CompiledCircuit {
             None
         };
 
-        // Extract (r_eq, q_t, q_p) pairs from Parallel nodes containing one Q and parallel resistive/diffusive branches
+        // Extract (r_eq, q_t, q_p) pairs from Parallel nodes containing one Q:
+        // 1) Finite-DC resistive / transmissive-Warburg (`Ws`) networks use exact DC resistance (`Z_Ws(0) = Ws_R`).
+        // 2) Standard 2-branch blocking-diffusion Randles motif `Q || (R_ct + W/Wo)` uses `R_ct` (matching built-in ZView Randles).
         let mut pairs: Vec<(f64, f64, f64)> = Vec::new();
-        fn branch_dc_resistance(
+        fn pure_dc_resistance(
             br: &CircuitNode,
             elements: &[ElementDef],
             params: &HashMap<String, f64>,
         ) -> Result<f64, ()> {
             match br {
                 CircuitNode::Element(idx) => match elements[*idx].kind {
-                    ElementKind::R => {
+                    ElementKind::R | ElementKind::Ws => {
                         let r = params.get(&elements[*idx].param_names[0]).copied().unwrap_or(0.0);
                         if r.is_finite() && r > 0.0 { Ok(r) } else { Err(()) }
                     }
-                    ElementKind::W | ElementKind::Wo | ElementKind::Ws => Ok(0.0),
                     _ => Err(()),
                 },
                 CircuitNode::Series(ch) => {
                     let mut r_sum = 0.0;
-                    let mut has_r = false;
                     for c in ch {
-                        let r_sub = branch_dc_resistance(c, elements, params)?;
-                        if r_sub > 0.0 {
-                            r_sum += r_sub;
-                            has_r = true;
-                        }
+                        r_sum += pure_dc_resistance(c, elements, params)?;
                     }
-                    if has_r && r_sum > 0.0 { Ok(r_sum) } else { Err(()) }
+                    if r_sum.is_finite() && r_sum > 0.0 { Ok(r_sum) } else { Err(()) }
                 }
                 CircuitNode::Parallel(sub_br) => {
                     let mut g_sum = 0.0;
-                    let mut has_g = false;
                     for b in sub_br {
-                        let r_sub = branch_dc_resistance(b, elements, params)?;
-                        if r_sub <= 0.0 {
-                            return Err(());
-                        }
+                        let r_sub = pure_dc_resistance(b, elements, params)?;
                         g_sum += 1.0 / r_sub;
-                        has_g = true;
                     }
-                    if has_g && g_sum > 0.0 && g_sum.is_finite() { Ok(1.0 / g_sum) } else { Err(()) }
+                    if g_sum.is_finite() && g_sum > 0.0 { Ok(1.0 / g_sum) } else { Err(()) }
                 }
             }
         }
-        let branch_dc_conductance = |br: &CircuitNode| -> Result<f64, ()> {
-            let r = branch_dc_resistance(br, &self.elements, params)?;
-            if r.is_finite() && r > 0.0 { Ok(1.0 / r) } else { Err(()) }
+        let randles_blocking_ct_resistance = |br: &CircuitNode| -> Option<f64> {
+            let CircuitNode::Series(ch) = br else { return None; };
+            let mut r_sum = 0.0;
+            let mut has_r = false;
+            let mut blocking_diff_count = 0usize;
+            for c in ch {
+                match c {
+                    CircuitNode::Element(idx)
+                        if matches!(self.elements[*idx].kind, ElementKind::W | ElementKind::Wo) =>
+                    {
+                        blocking_diff_count += 1;
+                    }
+                    other => {
+                        let r = pure_dc_resistance(other, &self.elements, params).ok()?;
+                        r_sum += r;
+                        has_r = true;
+                    }
+                }
+            }
+            (has_r && blocking_diff_count == 1 && r_sum > 0.0 && r_sum.is_finite()).then_some(r_sum)
         };
 
         let mut visit_parallels = |branches: &[CircuitNode]| {
             let mut q_els = Vec::new();
-            let mut g_sum = 0.0;
-            let mut has_r_branch = false;
+            let mut non_q = Vec::new();
             for b in branches {
                 match b {
                     CircuitNode::Element(idx) if self.elements[*idx].kind == ElementKind::Q => {
                         q_els.push(&self.elements[*idx]);
                     }
-                    other => match branch_dc_conductance(other) {
-                        Ok(g) => {
-                            g_sum += g;
-                            has_r_branch = true;
-                        }
-                        Err(()) => return,
-                    },
+                    other => non_q.push(other),
                 }
             }
-            if q_els.len() == 1 && has_r_branch && g_sum > 0.0 && g_sum.is_finite() {
+            if q_els.len() != 1 || non_q.is_empty() {
+                return;
+            }
+            let r_eq_opt = {
+                let mut g_sum = 0.0;
+                let mut all_dc = true;
+                for b in &non_q {
+                    match pure_dc_resistance(b, &self.elements, params) {
+                        Ok(r) => g_sum += 1.0 / r,
+                        Err(()) => {
+                            all_dc = false;
+                            break;
+                        }
+                    }
+                }
+                if all_dc && g_sum > 0.0 && g_sum.is_finite() {
+                    Some(1.0 / g_sum)
+                } else if non_q.len() == 1 {
+                    randles_blocking_ct_resistance(non_q[0])
+                } else {
+                    None
+                }
+            };
+            if let Some(r_eq) = r_eq_opt {
                 let qe = q_els[0];
-                let r_eq = 1.0 / g_sum;
                 if let (Some(&qt), Some(&qp)) = (
                     params.get(&qe.param_names[0]),
                     params.get(&qe.param_names[1]),

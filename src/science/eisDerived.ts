@@ -633,41 +633,51 @@ export function extractModelBranchesFromFit(
     const ast = parseSimpleCustomAst(customBody);
     if (!ast) return out;
     const baseRs = resolveTopSeriesRsFromFit(modelKey, parameters);
-    const branchDcResistance = (node: SimpleCustomAst): number | null => {
+    const pureDcResistance = (node: SimpleCustomAst): number | null => {
       if (node.kind === 'elem') {
         if (node.elemKind === 'R') {
           const r = parameters[node.id];
           return Number.isFinite(r) && r > 0 ? r : null;
         }
-        if (node.elemKind === 'W' || node.elemKind === 'Wo' || node.elemKind === 'Ws') return 0;
+        if (node.elemKind === 'Ws') {
+          const r = parameters[`${node.id}_R`];
+          return Number.isFinite(r) && r > 0 ? r : null;
+        }
         return null;
       }
       if (node.kind === 'series') {
         let rSum = 0;
-        let hasR = false;
         for (const ch of node.items) {
-          const sub = branchDcResistance(ch);
+          const sub = pureDcResistance(ch);
           if (sub === null) return null;
-          if (sub > 0) {
-            rSum += sub;
-            hasR = true;
-          }
+          rSum += sub;
         }
-        return hasR && rSum > 0 ? rSum : null;
+        return Number.isFinite(rSum) && rSum > 0 ? rSum : null;
       }
       let gSum = 0;
-      let hasG = false;
       for (const b of node.branches) {
-        const sub = branchDcResistance(b);
+        const sub = pureDcResistance(b);
         if (sub === null || sub <= 0) return null;
         gSum += 1 / sub;
-        hasG = true;
       }
-      return hasG && gSum > 0 && Number.isFinite(gSum) ? 1 / gSum : null;
+      return gSum > 0 && Number.isFinite(gSum) ? 1 / gSum : null;
     };
-    const branchConductance = (node: SimpleCustomAst): number | null => {
-      const r = branchDcResistance(node);
-      return r !== null && Number.isFinite(r) && r > 0 ? 1 / r : null;
+    const randlesBlockingCtResistance = (node: SimpleCustomAst): number | null => {
+      if (node.kind !== 'series') return null;
+      let rSum = 0;
+      let hasR = false;
+      let blockingDiff = 0;
+      for (const ch of node.items) {
+        if (ch.kind === 'elem' && (ch.elemKind === 'W' || ch.elemKind === 'Wo')) {
+          blockingDiff += 1;
+        } else {
+          const sub = pureDcResistance(ch);
+          if (sub === null) return null;
+          rSum += sub;
+          hasR = true;
+        }
+      }
+      return hasR && blockingDiff === 1 && rSum > 0 && Number.isFinite(rSum) ? rSum : null;
     };
     const items = ast.kind === 'series' ? ast.items : [ast];
     let rsAcc = baseRs;
@@ -675,27 +685,32 @@ export function extractModelBranchesFromFit(
     for (const it of items) {
       if (it.kind !== 'parallel') continue;
       const qIds: string[] = [];
-      let gSum = 0;
-      let hasR = false;
-      let valid = true;
+      const nonQ: SimpleCustomAst[] = [];
       for (const br of it.branches) {
-        if (br.kind === 'elem' && br.elemKind === 'Q') {
-          qIds.push(br.id);
-        } else {
-          const g = branchConductance(br);
-          if (g === null) {
-            valid = false;
-            break;
-          }
-          gSum += g;
-          hasR = true;
-        }
+        if (br.kind === 'elem' && br.elemKind === 'Q') qIds.push(br.id);
+        else nonQ.push(br);
       }
-      if (valid && qIds.length === 1 && hasR && gSum > 0 && Number.isFinite(gSum)) {
+      if (qIds.length !== 1 || nonQ.length === 0) continue;
+      let gSum = 0;
+      let allDc = true;
+      for (const br of nonQ) {
+        const r = pureDcResistance(br);
+        if (r === null) {
+          allDc = false;
+          break;
+        }
+        gSum += 1 / r;
+      }
+      const rEq =
+        allDc && gSum > 0 && Number.isFinite(gSum)
+          ? 1 / gSum
+          : nonQ.length === 1
+            ? randlesBlockingCtResistance(nonQ[0])
+            : null;
+      if (rEq !== null && Number.isFinite(rEq) && rEq > 0) {
         const qId = qIds[0];
         const qVal = parameters[`${qId}_T`];
         const alpha = parameters[`${qId}_P`];
-        const rEq = 1 / gSum;
         if (Number.isFinite(qVal) && Number.isFinite(alpha)) {
           arcIdx += 1;
           out.push(

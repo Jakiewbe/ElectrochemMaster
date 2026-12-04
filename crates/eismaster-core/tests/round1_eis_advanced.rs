@@ -432,6 +432,20 @@ fn custom_circuit_primitives_inductance_retention_syntax_errors_and_c_brug_guard
         assert!((m_base[key] - m_grp_p[key]).abs() < 1e-18, "mismatch on {key} for ((R1||R2)||Q1)");
     }
 
+    // Transmissive Warburg DC limit in parallel branch: `custom:R0+parallel(Q1,R1+Ws1)` with R1=10, Ws1_R=90 => Rp = 100 Ohm!
+    let mut ws_br_map = HashMap::new();
+    ws_br_map.insert("R0".to_string(), 10.0);
+    ws_br_map.insert("Q1_T".to_string(), 1.0e-4);
+    ws_br_map.insert("Q1_P".to_string(), 0.80);
+    ws_br_map.insert("R1".to_string(), 10.0);
+    ws_br_map.insert("Ws1_R".to_string(), 90.0);
+    ws_br_map.insert("Ws1_T".to_string(), 1.0);
+    ws_br_map.insert("Ws1_P".to_string(), 0.5);
+    let m_ws_br = CompiledCircuit::parse("custom:R0+parallel(Q1,R1+Ws1)").unwrap().effective_capacitance_metrics(&ws_br_map);
+    let expected_ws_c_hm = (1.0e-4_f64 * 100.0_f64.powf(0.20)).powf(1.0 / 0.80);
+    assert!((m_ws_br["c_eff_f"] - expected_ws_c_hm).abs() / expected_ws_c_hm < 1e-12);
+    assert!((m_ws_br["tau_eff_s"] - 100.0 * expected_ws_c_hm).abs() / (100.0 * expected_ws_c_hm) < 1e-12);
+
     // Scale-invariant 95% CI on `custom:R0+C1` (omega = 500..=1500 step 50, zr = 1000 + 10*sin(i), C1 = 1 uF):
     // Orthogonal columns spanning 19 orders of magnitude in J^T J must NOT crush R0's CI (~2.19 Ohm)!
     let mut ci_freqs = Vec::new();
