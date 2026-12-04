@@ -20,6 +20,7 @@ import {
   aggregatePulseUniqueTicks,
   buildPulseTimeline,
 } from '../science/gitt/aggregation';
+import { arrayMax } from '../science/math/statistics';
 import { resolveEffectiveGittQcPolicyId } from '../science/gitt/policy';
 import {
   hashAnalysisConfig,
@@ -683,7 +684,7 @@ export function analyzeNewareDataset(
       );
       const pulseTimeline = buildPulseTimeline(pulseTicks);
       const pulseDurationS = pulseTimeline.length
-        ? Math.max(...pulseTimeline.map((point) => point.timeS))
+        ? arrayMax(pulseTimeline.map((point) => point.timeS))
         : null;
       const effectiveQcPolicyId = resolveEffectiveGittQcPolicyId({
         materialFamily: settings.material.materialFamily,

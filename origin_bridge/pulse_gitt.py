@@ -617,56 +617,50 @@ def _build_gitt_section(
             else ""
         )
 
+        fit_omitted = bool(s.get("tau_fit_omitted")) or (
+            "tau_fit_sqrt_s" in s and len(raw_fx) < 2
+        )
         use_incoming = False
-        if len(raw_fx) >= 2:
+        if not fit_omitted and len(raw_fx) >= 2:
             fpairs = sorted(zip(raw_fx, raw_fy), key=lambda item: item[0])
             in_fx = [p[0] for p in fpairs]
             in_fy = [p[1] for p in fpairs]
-            matches_first_five = (
-                auto_fit is None
-                or (
-                    len(in_fx) == len(auto_fit[0])
-                    and abs(in_fx[0] - auto_fit[0][0]) <= 1e-4
-                    and abs(in_fx[-1] - auto_fit[0][-1]) <= 1e-4
+            use_incoming = True
+            fit_tx = in_fx
+            fit_ty = in_fy
+            raw_slope = s.get("tau_fit_slope")
+            raw_intercept = s.get("tau_fit_intercept")
+            if isinstance(raw_slope, (int, float)) and math.isfinite(float(raw_slope)):
+                fit_slope = float(raw_slope)
+            if isinstance(raw_intercept, (int, float)) and math.isfinite(float(raw_intercept)):
+                fit_intercept = float(raw_intercept)
+            if fit_slope is None or fit_intercept is None:
+                dx_fit = fit_tx[-1] - fit_tx[0]
+                if dx_fit > 1e-12:
+                    calc_slope = (fit_ty[-1] - fit_ty[0]) / dx_fit
+                    calc_intercept = fit_ty[0] - calc_slope * fit_tx[0]
+                    fit_slope = calc_slope if fit_slope is None else fit_slope
+                    fit_intercept = calc_intercept if fit_intercept is None else fit_intercept
+            raw_r2 = s.get("tau_fit_r2")
+            if isinstance(raw_r2, (int, float)) and math.isfinite(float(raw_r2)):
+                fit_r2 = float(raw_r2)
+            else:
+                sub_pts = [
+                    (x, y)
+                    for x, y in zip(tx_s, ty_s)
+                    if fit_tx[0] - 1e-5 <= x <= fit_tx[-1] + 1e-5
+                ]
+                sub_ols = (
+                    _linear_ols([p[0] for p in sub_pts], [p[1] for p in sub_pts])
+                    if len(sub_pts) >= 2
+                    else _linear_ols(fit_tx, fit_ty)
                 )
-            )
-            if is_manual or matches_first_five:
-                use_incoming = True
-                fit_tx = in_fx
-                fit_ty = in_fy
-                raw_slope = s.get("tau_fit_slope")
-                raw_intercept = s.get("tau_fit_intercept")
-                if isinstance(raw_slope, (int, float)) and math.isfinite(float(raw_slope)):
-                    fit_slope = float(raw_slope)
-                if isinstance(raw_intercept, (int, float)) and math.isfinite(float(raw_intercept)):
-                    fit_intercept = float(raw_intercept)
-                if fit_slope is None or fit_intercept is None:
-                    dx_fit = fit_tx[-1] - fit_tx[0]
-                    if dx_fit > 1e-12:
-                        calc_slope = (fit_ty[-1] - fit_ty[0]) / dx_fit
-                        calc_intercept = fit_ty[0] - calc_slope * fit_tx[0]
-                        fit_slope = calc_slope if fit_slope is None else fit_slope
-                        fit_intercept = calc_intercept if fit_intercept is None else fit_intercept
-                raw_r2 = s.get("tau_fit_r2")
-                if isinstance(raw_r2, (int, float)) and math.isfinite(float(raw_r2)):
-                    fit_r2 = float(raw_r2)
-                else:
-                    sub_pts = [
-                        (x, y)
-                        for x, y in zip(tx_s, ty_s)
-                        if fit_tx[0] - 1e-5 <= x <= fit_tx[-1] + 1e-5
-                    ]
-                    sub_ols = (
-                        _linear_ols([p[0] for p in sub_pts], [p[1] for p in sub_pts])
-                        if len(sub_pts) >= 2
-                        else _linear_ols(fit_tx, fit_ty)
-                    )
-                    if sub_ols is not None:
-                        fit_r2 = sub_ols[2]
-                if not win_lbl:
-                    win_lbl = f"{int(round(fit_tx[0] ** 2))}-{int(round(fit_tx[-1] ** 2))} s"
+                if sub_ols is not None:
+                    fit_r2 = sub_ols[2]
+            if not win_lbl:
+                win_lbl = f"{int(round(fit_tx[0] ** 2))}-{int(round(fit_tx[-1] ** 2))} s"
 
-        if not use_incoming and auto_fit is not None:
+        if not fit_omitted and not use_incoming and auto_fit is not None:
             fit_tx, fit_ty, fit_r2, win_lbl, fit_slope, fit_intercept = auto_fit
             is_manual = False
 
@@ -713,7 +707,9 @@ def _build_gitt_section(
                 fit_comment = f"{lbl} Linear Fit"
 
             fit_src_comment = (
-                f"{lbl} Manual ({len(fit_tx)} pts)" if is_manual else f"{lbl} First {len(fit_tx)} pts"
+                f"{lbl} Omitted"
+                if len(fit_tx) < 2
+                else (f"{lbl} Manual ({len(fit_tx)} pts)" if is_manual else f"{lbl} Auto ({len(fit_tx)} pts)")
             )
             wks_tau.from_list(slot * 4 + 0, tx, lname="τ^(1/2)", units="s^(1/2)", comments=lbl, axis="X")
             wks_tau.from_list(slot * 4 + 1, ty, lname=lbl, units="V", comments=f"{lbl} Raw", axis="Y")
@@ -737,7 +733,7 @@ def _build_gitt_section(
                 p_fit = gl_tau.add_plot(wks_tau, coly=slot * 4 + 3, colx=slot * 4 + 2, type="l")
                 p_fit.color = sample_color
                 p_fit.set_cmd(f"-w {int(round(preset.line_width_pt * 1000))}")
-                fit_desc_parts = [f"Manual ({len(fit_tx)} pts)" if is_manual else f"First {len(fit_tx)} pts"]
+                fit_desc_parts = [f"Manual ({len(fit_tx)} pts)" if is_manual else f"Auto ({len(fit_tx)} pts)"]
                 if win_lbl:
                     fit_desc_parts.append(win_lbl)
                 if fit_r2 is not None:

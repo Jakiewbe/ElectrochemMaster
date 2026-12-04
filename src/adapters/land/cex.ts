@@ -6,6 +6,7 @@ import {
   sha256Hex,
 } from '../../science/hash';
 import { unavailableMeasurementResolutionSet } from '../../science/measurementResolution';
+import { appendItems } from '../../science/math/statistics';
 import { ticksToSeconds } from '../../science/time';
 import type { NewareNdaxMetadata, NewareProgramStep } from '../neware/ndax';
 import type { NewareCanonicalDataset } from '../contracts';
@@ -326,16 +327,42 @@ export function parseLandCex(input: ArrayBuffer | Uint8Array): LandCexParseResul
     } else if (markerType !== 0x33) {
       continue;
     }
+    const startOffset = markerOffset + LAND_CEX_RECORD_BYTES;
+    const remainderBytes = (nextMarkerOffset - startOffset) % LAND_CEX_RECORD_BYTES;
+    if (remainderBytes > 0) {
+      const wholeEndOffset = nextMarkerOffset - remainderBytes;
+      if (markerType === 0x22) {
+        throw new Error(`land_cex_truncated_eof:offset=${wholeEndOffset}:remainder=${remainderBytes}`);
+      }
+      if (
+        wholeEndOffset > startOffset &&
+        parseCandidateRows(
+          view,
+          startOffset,
+          wholeEndOffset,
+          markerOffset,
+          false,
+          voltageRangeV,
+          activeCurrentRangeCode,
+        ) !== null
+      ) {
+        throw new Error(`land_cex_truncated_eof:offset=${wholeEndOffset}:remainder=${remainderBytes}`);
+      }
+    }
     const segmentRows = parseCandidateRows(
       view,
-      markerOffset + LAND_CEX_RECORD_BYTES,
+      startOffset,
       nextMarkerOffset,
       markerOffset,
       markerType === 0x22,
       voltageRangeV,
       activeCurrentRangeCode,
     );
-    if (segmentRows) records.push(...segmentRows);
+    if (segmentRows) {
+      appendItems(records, segmentRows);
+    } else if (index === markerOffsets.length - 1 && markerType === 0x22 && nextMarkerOffset > startOffset) {
+      throw new Error(`land_cex_corrupted_final_step:offset=${markerOffset}`);
+    }
   }
   records.sort((left, right) => left.timeTick - right.timeTick || left.markerOffset - right.markerOffset);
   if (records.length === 0) throw new Error('land_cex_contains_no_valid_records');

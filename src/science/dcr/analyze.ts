@@ -8,7 +8,7 @@ import type {
 } from '../contracts';
 import { qcFinding, resultStateFromFindings } from '../qc';
 import { resolutionEvidenceFindings } from '../measurementResolution';
-import { median, robustCoefficientOfVariation, robustSigma, theilSenRegression } from '../math/statistics';
+import { arrayMax, arrayMin, median, robustCoefficientOfVariation, robustSigma, theilSenRegression } from '../math/statistics';
 import { DCR_QC_POLICY_V1, NANOSECONDS_PER_SECOND } from './policy';
 import { analyzeTwoCurrentDcrEventV1 } from './analyzeDifferential';
 import {
@@ -159,8 +159,8 @@ function aggregateByTime(rows: Array<{ row: CanonicalRowV1; timeNs: bigint; offs
         voltageV: voltages.reduce((sum, value) => sum + value, 0) / voltages.length,
         currentA: currents.reduce((sum, value) => sum + value, 0) / currents.length,
         rowIds: group.map(({ row }) => row.rowId),
-        voltageSpreadV: Math.max(...voltages) - Math.min(...voltages),
-        currentSpreadA: Math.max(...currents) - Math.min(...currents),
+        voltageSpreadV: arrayMax(voltages) - arrayMin(voltages),
+        currentSpreadA: arrayMax(currents) - arrayMin(currents),
       };
     })
     .sort((left, right) => (left.timeNs < right.timeNs ? -1 : left.timeNs > right.timeNs ? 1 : 0));

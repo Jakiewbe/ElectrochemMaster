@@ -1,6 +1,6 @@
 import type { CanonicalRowV1, QcFinding, RestDiagnosticsV1 } from '../contracts';
 import { qcFinding, resultStateFromFindings } from '../qc';
-import { medianAbsoluteDeviation, robustSigma, theilSenRegression } from '../math/statistics';
+import { arrayMax, arrayMin, medianAbsoluteDeviation, robustSigma, theilSenRegression } from '../math/statistics';
 import { aggregateUniqueTicks, nanosecondsToSeconds } from './aggregation';
 import { GITT_QC_POLICY_V1 as POLICY } from './policy';
 
@@ -106,7 +106,7 @@ export function diagnoseRest(
       restEndPotentialV: null,
       restSlopeMvPerMin: null,
       restVoltageMadMv: voltages.length ? medianAbsoluteDeviation(voltages) * 1_000 : null,
-      restVoltageRangeMv: voltages.length ? (Math.max(...voltages) - Math.min(...voltages)) * 1_000 : null,
+      restVoltageRangeMv: voltages.length ? (arrayMax(voltages) - arrayMin(voltages)) * 1_000 : null,
       voltageNoiseFloorV: configuredVoltageResolutionV,
       uniqueTickCount: tail.length,
       sourceRowCount,
@@ -129,7 +129,7 @@ export function diagnoseRest(
   const voltageNoiseFloorV = Math.max(resolutionV, Number.isFinite(residualSigmaV) ? residualSigmaV : 0);
   const restEndPotentialV = regression.intercept + regression.slope * x[x.length - 1];
   const slopeMvPerMin = regression.slope * 60_000;
-  const rangeMv = (Math.max(...voltages) - Math.min(...voltages)) * 1_000;
+  const rangeMv = (arrayMax(voltages) - arrayMin(voltages)) * 1_000;
   const madMv = medianAbsoluteDeviation(voltages) * 1_000;
   const actualTailDurationS = x[x.length - 1] - x[0];
   const tailDriftMv = Math.abs(regression.slope) * actualTailDurationS * 1_000;

@@ -6,7 +6,7 @@ import type {
   QcFinding,
   QcStatus,
 } from '../contracts';
-import { median, robustCoefficientOfVariation } from '../math/statistics';
+import { appendItems, arrayMax, arrayMin, median, robustCoefficientOfVariation } from '../math/statistics';
 import { resolutionEvidenceFindings } from '../measurementResolution';
 import { qcFinding, resultStateFromFindings } from '../qc';
 import {
@@ -230,9 +230,9 @@ function integratePulseCapacityAh(timeline: TimedPulsePoint[]): {
     chargeAs +=
       ((timeline[index - 1].currentA + timeline[index].currentA) / 2) * deltaTimeS;
   }
-  const pulseDurationS = Math.max(...timeline.map((point) => point.timeS));
-  const coveredDurationS =
-    Math.max(...timeline.map((point) => point.timeS)) - Math.min(...timeline.map((point) => point.timeS));
+  const times = timeline.map((point) => point.timeS);
+  const pulseDurationS = arrayMax(times);
+  const coveredDurationS = arrayMax(times) - arrayMin(times);
   return {
     capacityAh: chargeAs / 3_600,
     coverageFraction: pulseDurationS > 0 ? coveredDurationS / pulseDurationS : null,
@@ -335,10 +335,11 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
 
   const preRest = diagnoseRest(input.preRestRows, 'pre_rest', input.config.voltageResolutionV);
   const postRest = diagnoseRest(input.postRestRows, 'post_rest', input.config.voltageResolutionV);
-  findings.push(...preRest.findings, ...postRest.findings);
+  appendItems(findings, preRest.findings);
+  appendItems(findings, postRest.findings);
 
   const geometry = analyzeEquivalentGeometry(input);
-  findings.push(...geometry.findings);
+  appendItems(findings, geometry.findings);
 
   const {
     ticks: pulseTicks,
@@ -371,7 +372,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
   if (timeline.some((point) => point.timeS < 0) || timeline.some((point, index) => index > 0 && point.timeS < timeline[index - 1].timeS)) {
     findings.push(qcFinding('pulse_time_axis_invalid', 'rejected'));
   }
-  const pulseDurationS = timeline.length ? Math.max(...timeline.map((point) => point.timeS)) : null;
+  const pulseDurationS = timeline.length ? arrayMax(timeline.map((point) => point.timeS)) : null;
   if (!finite(pulseDurationS) || pulseDurationS <= 0) {
     findings.push(qcFinding('pulse_duration_invalid', 'rejected', pulseDurationS));
   }
@@ -449,7 +450,7 @@ export function analyzeGittPulse(input: GittPulseInputV1): GittResultV1 {
     noiseFloorV,
     input.config.fitWindowOverride,
   );
-  findings.push(...fitSelection.findings);
+  appendItems(findings, fitSelection.findings);
   const fit = fitSelection.evaluation;
   if (fit) {
     for (const point of fit.points) {

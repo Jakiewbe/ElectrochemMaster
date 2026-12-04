@@ -954,5 +954,6 @@ describe('buildPulseOriginExportPayloadV1', () => {
     expect(payload.gitt_samples[0].d_li_cm2_s).toEqual([2e-11]);
     expect(payload.gitt_samples[0].tau_fit_slope).toBeUndefined();
     expect(payload.gitt_samples[0].tau_fit_sqrt_s).toBeUndefined();
+    expect(payload.gitt_samples[0].tau_fit_omitted).toBe(true);
   });
 });

@@ -2,7 +2,8 @@ import type {
   CvCycleData, CvDetectedSignConvention, CvParsedCurve, CvScanRateSource, CvSweepBranch,
 } from '../../science/cv';
 import { sha256Hex } from '../../science/hash';
-import { median } from '../../science/math/statistics';
+import { appendItems, median } from '../../science/math/statistics';
+import { createWallClockSecondParser } from '../../science/time';
 import { isBiologicMptBytes } from '../biologic/mpt';
 import { normalizeDecimalToken, parseLocalizedNumber } from '../shared';
 
@@ -667,7 +668,7 @@ function parseBiologicMptCv(fileName: string, sourcePath: string, fileHash: stri
       const prevRate = prev ? prev.headerRate ?? computeEmpiricalScanRateMvPerS(prev.pts) : null;
       const sameRate = prev !== undefined && (prevRate === null || blk.rateMvS === null || Math.abs(blk.rateMvS - prevRate) / Math.max(blk.rateMvS, prevRate) <= 0.06);
       if (sameRate) {
-        prev.pts.push(...blk.pts);
+        appendItems(prev.pts, blk.pts);
         if (prev.headerRate === null && blk.hdrRate !== null) prev.headerRate = blk.hdrRate;
       } else mergedGroups.push({ pts: [...blk.pts], headerRate: blk.hdrRate });
     }
@@ -733,11 +734,16 @@ function parseChiCvText(fileName: string, sourcePath: string, fileHash: string, 
   }
   const iScale = classifyCurrentScale(rawHeaders[iCol]) ?? 1;
   const tCol = headers.findIndex((h) => h.startsWith('time'));
-  const tScale = tCol >= 0 && headers[tCol].includes('/ms') ? 1e-3 : 1;
+  const tScale = tCol >= 0 ? detectCvTimeScale(rawHeaders[tCol]) : 1;
 
   const metaLines = rawLines.slice(0, dataHeaderIdx);
   const { activeMassMg, electrodeAreaCm2 } = parseHeaderMassAndArea(metaLines);
-  const parseNum = (raw: string | undefined) => (raw === undefined ? Number.NaN : delimiter === ',' ? Number(raw.trim()) : parseLocalizedNumber(raw));
+  const parseNum = (raw: string | undefined): number => {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return Number.NaN;
+    return delimiter === ',' ? Number(trimmed) : parseLocalizedNumber(trimmed);
+  };
+  const toRebasedTimeS = createWallClockSecondParser(tScale);
 
   const points: RawCvPoint[] = [];
   for (let r = dataHeaderIdx + 1; r < rawLines.length; r += 1) {
@@ -748,7 +754,7 @@ function parseChiCvText(fileName: string, sourcePath: string, fileHash: string, 
     const iVal = parseNum(cells[iCol]);
     if (!Number.isFinite(eVal) || !Number.isFinite(iVal)) continue;
     const tVal = tCol >= 0 ? parseNum(cells[tCol]) : Number.NaN;
-    points.push(rawPt(eVal * eScale, iVal * iScale, Number.isFinite(tVal) ? tVal * tScale : null));
+    points.push(rawPt(eVal * eScale, iVal * iScale, Number.isFinite(tVal) ? toRebasedTimeS(cells[tCol], tVal) : null));
   }
   if (points.length < 4) throw new Error(`CHI CV 文件有效采样点不足 (< 4): ${fileName}`);
 
@@ -774,19 +780,47 @@ function hasExplicitCvMarker(metaLines: readonly string[], _headers: readonly st
   return /(?:\bcyclic\s+voltammetry\b|\blinear\s+sweep\s+voltammetry\b|循环伏安)/i.test(cleanMeta);
 }
 
+function detectCvTimeScale(header: string, unitHint = ''): number {
+  const h = `${header} ${unitHint}`.toLowerCase();
+  if (/(?:\/|\(|\[|\s|_|-|^)(?:us|µs|μs|微秒)(?:\)|\]|\s|_|-|$)/.test(h)) return 1e-6;
+  if (/(?:\/|\(|\[|\s|_|-|^)(?:ms|毫秒)(?:\)|\]|\s|_|-|$)/.test(h)) return 1e-3;
+  if (/(?:\/|\(|\[|\s|_|-|^)(?:min|mins|minute|minutes|分钟|分)(?:\)|\]|\s|_|-|$)/.test(h)) return 60;
+  if (/(?:\/|\(|\[|\s|_|-|^)(?:h|hr|hrs|hour|hours|小时)(?:\)|\]|\s|_|-|$)/.test(h)) return 3600;
+  return 1;
+}
+
 function classifyPotentialScale(header: string, unitHint = ''): number | null {
   const h = `${header} ${unitHint}`.toLowerCase();
-  if (!(/\b(?:potential|voltage|ewe|ecell)\b/.test(h) || /^(?:e|v)(?:\s*[/([]|$)/.test(header.trim().toLowerCase()) || /(?:电位|电压)/.test(h))) return null;
-  return /(?:\/|\(|\b)mv(?:\)|\]|\b)/.test(h) ? 1e-3 : 1;
+  const hTrim = header.trim().toLowerCase();
+  if (
+    !(
+      /(?:^|[^a-z0-9])(?:potential|voltage|ewe|ecell)(?:$|[^a-z0-9])/.test(h) ||
+      /^(?:e|v)(?:\s*[/([_-]|$)/.test(hTrim) ||
+      /(?:电位|电压)/.test(h)
+    )
+  ) {
+    return null;
+  }
+  if (/(?:\/|\(|\[|\s|_|-|^)(?:uv|µv|μv|微伏)(?:\)|\]|\s|_|-|$)/.test(h)) return 1e-6;
+  return /(?:\/|\(|\[|\s|_|-|^)(?:mv|毫伏)(?:\)|\]|\s|_|-|$)/.test(h) ? 1e-3 : 1;
 }
 
 function classifyCurrentScale(header: string, unitHint = ''): number | null {
   if (isCurrentDensityOrSpecificHeader(header, unitHint)) return null;
   const h = `${header} ${unitHint}`.toLowerCase();
-  if (!(/\b(?:current|i_total|itotal)\b/.test(h) || /^<?i>?(?:_[a-z0-9._-]+)?(?:\s*[/([]|$)/.test(header.trim().toLowerCase()) || /(?:电流)/.test(h))) return null;
-  if (/(?:\/|\(|\b)ma(?:\)|\]|\b)/.test(h)) return 1e-3;
-  if (/(?:\/|\(|\b)(?:ua|µa|μa)(?:\)|\]|\b)/.test(h)) return 1e-6;
-  return /(?:\/|\(|\b)na(?:\)|\]|\b)/.test(h) ? 1e-9 : 1;
+  const hTrim = header.trim().toLowerCase();
+  if (
+    !(
+      /(?:^|[^a-z0-9])(?:current|i_total|itotal)(?:$|[^a-z0-9])/.test(h) ||
+      /^<?i>?(?:_[a-z0-9._-]+)?(?:\s*[/([_-]|$)/.test(hTrim) ||
+      /(?:电流)/.test(h)
+    )
+  ) {
+    return null;
+  }
+  if (/(?:\/|\(|\[|\s|_|-|^)(?:ma|毫安)(?:\)|\]|\s|_|-|$)/.test(h)) return 1e-3;
+  if (/(?:\/|\(|\[|\s|_|-|^)(?:ua|µa|μa|微安)(?:\)|\]|\s|_|-|$)/.test(h)) return 1e-6;
+  return /(?:\/|\(|\[|\s|_|-|^)(?:na|纳安)(?:\)|\]|\s|_|-|$)/.test(h) ? 1e-9 : 1;
 }
 
 function parseGenericTabularCv(fileName: string, sourcePath: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
@@ -831,7 +865,11 @@ function parseGenericTabularCv(fileName: string, sourcePath: string, fileHash: s
     if (peek.every((c) => c === '' || Number.isNaN(Number(normalizeDecimalToken(c))))) { unitRow = peek; dataStartIdx += 1; }
   }
 
-  const parseNum = (raw: string | undefined) => (raw === undefined ? Number.NaN : delimiter === ',' ? Number(raw.trim()) : parseLocalizedNumber(raw));
+  const parseNum = (raw: string | undefined): number => {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return Number.NaN;
+    return delimiter === ',' ? Number(trimmed) : parseLocalizedNumber(trimmed);
+  };
   const potCols: Array<{ col: number; scale: number; rawHeader: string }> = [];
   const curCols: Array<{ col: number; scale: number; rawHeader: string }> = [];
   const densityColNames: string[] = [];
@@ -845,8 +883,16 @@ function parseGenericTabularCv(fileName: string, sourcePath: string, fileHash: s
       scanRateCol = idx;
       scanRateColScale = resolveScanRateUnitScaleToMvPerS(combined, 1) ?? 1;
     } else if (cycleCol === -1 && (/\b(?:cycle|cyc)\b/.test(normH) || /(?:循环|圈数)/.test(normH))) cycleCol = idx;
-    else if (timeCol === -1 && (/\b(?:time|t_s)\b/.test(normH) || /^t(?:\s*[/([]|$)/.test(h.trim().toLowerCase()) || normH.includes('时间'))) {
-      timeCol = idx; timeScale = normH.includes('ms') ? 1e-3 : normH.includes('min') ? 60 : 1;
+    else if (
+      timeCol === -1 &&
+      (
+        /(?:^|[^a-z0-9])(?:time|total_time|test_time|elapsed_time|t_s)(?:$|[^a-z0-9])/.test(normH) ||
+        /^t(?:\s*[/([_-]|$)/.test(h.trim().toLowerCase()) ||
+        normH.includes('时间')
+      )
+    ) {
+      timeCol = idx;
+      timeScale = detectCvTimeScale(h, unitHint);
     } else if (classifyPotentialScale(h, unitHint) !== null) {
       potCols.push({ col: idx, scale: classifyPotentialScale(h, unitHint) as number, rawHeader: h });
     } else if (isCurrentDensityOrSpecificHeader(h, unitHint)) {
@@ -863,6 +909,7 @@ function parseGenericTabularCv(fileName: string, sourcePath: string, fileHash: s
 
   const readTablePoints = (pCol: number, pScale: number, cCol: number, cScale: number): RawCvPoint[] => {
     const pts: RawCvPoint[] = [];
+    const toRebasedTimeS = createWallClockSecondParser(timeScale);
     for (let r = dataStartIdx; r < rawLines.length; r += 1) {
       const line = rawLines[r];
       if (!line || !line.trim()) continue;
@@ -875,7 +922,7 @@ function parseGenericTabularCv(fileName: string, sourcePath: string, fileHash: s
       const srVal = scanRateCol !== -1 ? parseNum(cells[scanRateCol]) : Number.NaN;
       pts.push(rawPt(
         eVal * pScale, iVal * cScale,
-        Number.isFinite(tVal) ? tVal * timeScale : null,
+        Number.isFinite(tVal) ? toRebasedTimeS(cells[timeCol], tVal) : null,
         Number.isFinite(cycVal) ? Math.round(cycVal) : null,
         null,
         Number.isFinite(srVal) && srVal > 0 ? srVal * scanRateColScale : null,

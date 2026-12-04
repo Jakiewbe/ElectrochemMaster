@@ -214,16 +214,65 @@ function interpolateRunInfo(
   const span = right.index - left.index;
   const fraction = span === 0 ? 0 : (index - left.index) / span;
   const timestampDelta = right.timestampMs - left.timestampMs;
+  const timestampMs =
+    left.timestampMs + (timestampDelta * BigInt(index - left.index)) / BigInt(span || 1);
+  const dtMs = Math.max(0, Math.round(left.dtMs + (right.dtMs - left.dtMs) * fraction));
+
+  let rawStep = left.rawStep;
+  let stepOrdinal = left.stepOrdinal;
+  let stepTimeMs: number;
+
+  if (left.stepOrdinal === right.stepOrdinal) {
+    stepTimeMs = Math.max(0, Math.round(left.stepTimeMs + (right.stepTimeMs - left.stepTimeMs) * fraction));
+  } else if (index > right.index) {
+    rawStep = right.rawStep;
+    stepOrdinal = right.stepOrdinal;
+    stepTimeMs = Math.max(0, right.stepTimeMs + Number(timestampMs - right.timestampMs));
+  } else if (index < left.index) {
+    stepTimeMs = Math.max(0, left.stepTimeMs + Number(timestampMs - left.timestampMs));
+  } else {
+    const rightStepStartMs = right.timestampMs - BigInt(Math.max(0, right.stepTimeMs));
+    if (
+      right.stepOrdinal === left.stepOrdinal + 1 &&
+      right.stepTimeMs > 0 &&
+      rightStepStartMs >= left.timestampMs &&
+      timestampMs > rightStepStartMs
+    ) {
+      rawStep = right.rawStep;
+      stepOrdinal = right.stepOrdinal;
+      stepTimeMs = Math.max(0, Number(timestampMs - rightStepStartMs));
+    } else {
+      stepTimeMs = Math.max(0, left.stepTimeMs + Number(timestampMs - left.timestampMs));
+    }
+  }
+
   return {
     index,
-    rawStep: left.rawStep,
-    stepOrdinal: left.stepOrdinal,
-    stepTimeMs: Math.round(left.stepTimeMs + (right.stepTimeMs - left.stepTimeMs) * fraction),
-    dtMs: Math.round(left.dtMs + (right.dtMs - left.dtMs) * fraction),
-    timestampMs: left.timestampMs + (timestampDelta * BigInt(index - left.index)) / BigInt(span || 1),
+    rawStep,
+    stepOrdinal,
+    stepTimeMs,
+    dtMs,
+    timestampMs,
     chargeCapacityAh: left.chargeCapacityAh + (right.chargeCapacityAh - left.chargeCapacityAh) * fraction,
     dischargeCapacityAh:
       left.dischargeCapacityAh + (right.dischargeCapacityAh - left.dischargeCapacityAh) * fraction,
+  };
+}
+
+function extrapolateSingleAnchorRunInfo(anchor: NewareRunInfoRecord, index: number): NewareRunInfoRecord {
+  if (!Number.isFinite(anchor.dtMs) || anchor.dtMs <= 0) {
+    throw new Error(`neware_runinfo_single_anchor_dt_invalid:dtMs=${anchor.dtMs}`);
+  }
+  const offsetMs = Math.round((index - anchor.index) * anchor.dtMs);
+  return {
+    index,
+    rawStep: anchor.rawStep,
+    stepOrdinal: anchor.stepOrdinal,
+    stepTimeMs: Math.max(0, anchor.stepTimeMs + offsetMs),
+    dtMs: anchor.dtMs,
+    timestampMs: anchor.timestampMs + BigInt(offsetMs),
+    chargeCapacityAh: anchor.chargeCapacityAh,
+    dischargeCapacityAh: anchor.dischargeCapacityAh,
   };
 }
 
@@ -250,12 +299,12 @@ function expandSparseRunInfo(
 
     if (exact) {
       timing = exact;
-    } else if (rightIndex === 0 && sorted.length > 1) {
+    } else if (sorted.length === 1) {
+      timing = extrapolateSingleAnchorRunInfo(sorted[0], index);
+    } else if (rightIndex === 0) {
       timing = interpolateRunInfo(sorted[0], sorted[1], index);
-    } else if (rightIndex >= sorted.length && sorted.length > 1) {
+    } else if (rightIndex >= sorted.length) {
       timing = interpolateRunInfo(sorted[sorted.length - 2], sorted[sorted.length - 1], index);
-      timing.rawStep = sorted[sorted.length - 1].rawStep;
-      timing.stepOrdinal = sorted[sorted.length - 1].stepOrdinal;
     } else {
       timing = interpolateRunInfo(sorted[rightIndex - 1], sorted[rightIndex], index);
     }
@@ -276,14 +325,38 @@ function expandSparseRunInfo(
   return expanded;
 }
 
+const ALLOWED_NDAX_ENTRY_BASENAMES = new Set([
+  'data.ndc',
+  'data_runinfo.ndc',
+  'data_step.ndc',
+  'testinfo.xml',
+  'step.xml',
+  'versioninfo.xml',
+]);
+const MAX_NDAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024;
+
 async function unzipEntries(input: Uint8Array): Promise<Record<string, Uint8Array>> {
   const reader = new ZipReader(new Uint8ArrayReader(input), { useWebWorkers: false });
   try {
     const entries = await reader.getEntries();
     const output: Record<string, Uint8Array> = {};
+    let totalBytes = 0;
     for (const entry of entries) {
       if (entry.directory || !entry.getData) continue;
-      output[entry.filename] = await entry.getData(new Uint8ArrayWriter());
+      const baseName = (entry.filename.replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase();
+      if (!ALLOWED_NDAX_ENTRY_BASENAMES.has(baseName)) continue;
+      if (
+        Number.isFinite(entry.uncompressedSize) &&
+        totalBytes + entry.uncompressedSize > MAX_NDAX_DECOMPRESSED_BYTES
+      ) {
+        throw new Error(`neware_ndax_decompressed_size_exceeded:${totalBytes + entry.uncompressedSize}`);
+      }
+      const bytes = await entry.getData(new Uint8ArrayWriter());
+      totalBytes += bytes.byteLength;
+      if (totalBytes > MAX_NDAX_DECOMPRESSED_BYTES) {
+        throw new Error(`neware_ndax_decompressed_size_exceeded:${totalBytes}`);
+      }
+      output[entry.filename] = bytes;
     }
     return output;
   } finally {
@@ -291,9 +364,7 @@ async function unzipEntries(input: Uint8Array): Promise<Record<string, Uint8Arra
   }
 }
 
-export async function parseNewareNdax(input: ArrayBuffer | Uint8Array): Promise<NewareNdaxParseResult> {
-  const archiveBytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  const entries = await unzipEntries(archiveBytes);
+export function parseNewareNdcEntries(entries: Record<string, Uint8Array>): NewareNdaxParseResult {
   const dataBytes = requiredEntry(entries, 'data.ndc');
   const runInfoBytes = requiredEntry(entries, 'data_runInfo.ndc');
   const stepBytes = requiredEntry(entries, 'data_step.ndc');
@@ -392,4 +463,10 @@ export async function parseNewareNdax(input: ArrayBuffer | Uint8Array): Promise<
   };
 
   return { records, metadata, warnings };
+}
+
+export async function parseNewareNdax(input: ArrayBuffer | Uint8Array): Promise<NewareNdaxParseResult> {
+  const archiveBytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const entries = await unzipEntries(archiveBytes);
+  return parseNewareNdcEntries(entries);
 }

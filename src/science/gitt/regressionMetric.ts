@@ -1,3 +1,5 @@
+import { arrayMax, arrayMin } from '../math/statistics';
+
 type RegressionMetricInputs = {
   lengthCm: number | null;
   deltaEsV: number | null;
@@ -47,5 +49,5 @@ export function calculateLog10DRange(values: readonly (number | null)[]): number
     return null;
   }
 
-  return Math.max(...logValues) - Math.min(...logValues);
+  return arrayMax(logValues) - arrayMin(logValues);
 }

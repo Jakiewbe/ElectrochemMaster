@@ -960,6 +960,17 @@ export function analyzePittStep(
           longQc = mergeQcStatus(longQc, 'review');
           addUniqueFlag(flags, 'eigenmode_transition_regime');
         }
+        if (shortQc === 'rejected') {
+          const absRawQ = Math.abs(rawIntegratedChargeC);
+          const preExpRatio =
+            absRawQ > 0 && Math.abs(reg.slope) > 0 && reg.intercept < 80
+              ? Math.exp(reg.intercept) / (absRawQ * Math.abs(reg.slope))
+              : Number.NaN;
+          // Cap longQc at 'review' whenever automatic short-time diffusion failed, or when Wen-1979 pre-exponential ratio deviates from 8/π² ≈ 0.8106
+          if (!hasCustomShort || !Number.isFinite(preExpRatio) || preExpRatio < 0.55 || preExpRatio > 0.92) {
+            longQc = mergeQcStatus(longQc, 'review');
+          }
+        }
       }
     }
   }
@@ -1126,8 +1137,14 @@ export function extractPittCrossModalSeries(
   result: PittAnalysisResult,
 ): PittCrossModalStepPoint[] {
   const out: PittCrossModalStepPoint[] = [];
+  let branchIndex = 0;
+  let prevPolarity: 'anodic' | 'cathodic' | null = null;
   for (let i = 0; i < result.steps.length; i += 1) {
     const s = result.steps[i];
+    if (s.polarity !== prevPolarity) {
+      branchIndex += 1;
+      prevPolarity = s.polarity;
+    }
     const acceptedShort =
       s.shortTime.qcStatus !== 'rejected' &&
       s.dShortCm2PerS !== null &&
@@ -1148,11 +1165,15 @@ export function extractPittCrossModalSeries(
         ? mergeQcStatus(s.shortTime.qcStatus, s.longTime.qcStatus)
         : acceptedShort !== null
           ? s.shortTime.qcStatus
-          : s.longTime.qcStatus;
+          : mergeQcStatus(s.longTime.qcStatus, 'review');
     out.push({
       datasetId: dataset.datasetId,
       fileName: dataset.fileName,
       stepNumber: s.stepNumber,
+      polarity: s.polarity,
+      deltaPotentialV: s.deltaPotentialV,
+      branchIndex,
+      branchId: `${dataset.datasetId}:${s.polarity}:b${branchIndex}`,
       targetPotentialV: s.targetPotentialV,
       equilibriumPotentialV: s.equilibriumPotentialV,
       dShortCm2PerS: acceptedShort,

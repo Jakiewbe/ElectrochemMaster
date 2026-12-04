@@ -48,6 +48,7 @@ export type GittOriginSamplePayloadV1 = {
   tau_fit_r2?: number | null;
   tau_fit_window_label?: string | null;
   tau_fit_is_manual?: boolean;
+  tau_fit_omitted?: boolean;
   /** Formal eligible WH endpoint median voltage (V; null only on non-voltage X axes when median V is unavailable). */
   median_voltage_v: Array<number | null>;
   /** Formal eligible WH endpoint D_app (cm^2 s^-1). */
@@ -256,6 +257,7 @@ export function buildPulseOriginExportPayloadV1(input: {
         | 'tau_fit_r2'
         | 'tau_fit_window_label'
         | 'tau_fit_is_manual'
+        | 'tau_fit_omitted'
       > = hasValidTauFit
         ? {
           tau_fit_sqrt_s: fitRows.map((r) => r.sqrtTimeSqrtS),
@@ -271,7 +273,9 @@ export function buildPulseOriginExportPayloadV1(input: {
           tau_fit_window_label: `${formatWindowBoundS(fitRows[0].timeS)}–${formatWindowBoundS(fitRows[fitRows.length - 1].timeS)} s`,
           ...(isManualFit ? { tau_fit_is_manual: true } : {}),
         }
-        : {};
+        : diagnosticPulseId !== null || candidateSqrtFitRows.length > 0
+          ? { tau_fit_omitted: true }
+          : {};
 
       const pulseProfileById = new Map<string, UniversalGittPulseProfileV1>(
         (source.sequenceProfile?.pulses ?? []).map((pulse) => [pulse.pulseId, pulse]),

@@ -1,6 +1,7 @@
 import type { CanonicalRowV1, DcrEventInputV1, GittPulseInputV1, MaterialPresetV1 } from '../../science/contracts';
 import { DCR_QC_POLICY_V1 } from '../../science/dcr/policy';
 import { resolveEffectiveGittQcPolicyId } from '../../science/gitt/policy';
+import { appendItems, arrayMax, arrayMin } from '../../science/math/statistics';
 import type { NewareCanonicalDataset } from '../contracts';
 import {
   deriveAdapterMeasurementResolution,
@@ -149,7 +150,7 @@ function newareTwoCurrentDcrPairs(
     let largeIndex = index + 1;
     const restRows: CanonicalRowV1[] = [];
     while (largeIndex < steps.length && steps[largeIndex][0]?.canonicalStepType === 'rest') {
-      restRows.push(...steps[largeIndex]);
+      appendItems(restRows, steps[largeIndex]);
       largeIndex += 1;
     }
     const largeDischargeRows = steps[largeIndex];
@@ -210,7 +211,7 @@ function collectRestPulseCandidates(steps: CanonicalRowV1[][]): RestPulseCandida
     }
     const preRestRows: CanonicalRowV1[] = [];
     for (let k = firstRestIdx; k < i; k += 1) {
-      preRestRows.push(...steps[k]);
+      appendItems(preRestRows, steps[k]);
     }
     candidates.push({
       stepIdx: i,
@@ -234,7 +235,7 @@ function contiguousRestSpanSeconds(
     if (steps[idx][0]?.canonicalStepType !== 'rest') {
       return { allRest: false, durationS: null };
     }
-    restRows.push(...steps[idx]);
+    appendItems(restRows, steps[idx]);
   }
   const internalSpan = stepDurationSeconds(restRows);
   const prevEnd =
@@ -425,8 +426,8 @@ function detectAdaptiveGittProgramStepIds(dataset: NewareCanonicalDataset): Set<
         .filter((s) => s.stepTypeCode === pulseStep.stepTypeCode && s.currentMa !== null && s.currentMa !== 0)
         .map((s) => Math.abs(s.currentMa as number));
       if (samePolarityCurrents.length >= 2) {
-        const minI = Math.min(...samePolarityCurrents);
-        const maxI = Math.max(...samePolarityCurrents);
+        const minI = arrayMin(samePolarityCurrents);
+        const maxI = arrayMax(samePolarityCurrents);
         if (minI > 0 && maxI > minI * 1.25) {
           continue; // Multi-rate DCR loop, not GITT
         }

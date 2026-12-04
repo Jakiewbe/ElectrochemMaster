@@ -1,4 +1,5 @@
 import type { MobileIonSpeciesV1 } from '../science/contracts';
+import { appendItems, arrayMax, arrayMin } from '../science/math/statistics';
 import { formatDiffusivitySymbol, resolveMobileIon } from '../science/materialPresets';
 import type { GittPlotExportBundleV1 } from '../product/gitt/literaturePlotModel';
 import type {
@@ -301,13 +302,13 @@ export function buildDirectGittPlotRowsV1(
     const sampleRanges = eligibleBySource
       .map(({ entries }) => entries.map((entry) => entry.xValue))
       .filter((values) => values.length > 0)
-      .map((values) => ({ minV: Math.min(...values), maxV: Math.max(...values) }));
+      .map((values) => ({ minV: arrayMin(values), maxV: arrayMax(values) }));
     const hasSampleWithoutEligibleData = eligibleBySource.some(({ entries }) => entries.length === 0);
     if (sampleRanges.length === 0 || hasSampleWithoutEligibleData) {
       return { minV: null, maxV: null, sampleCount: sampleRanges.length, status: 'no_eligible_data' };
     }
-    const minV = Math.max(...sampleRanges.map((range) => range.minV));
-    const maxV = Math.min(...sampleRanges.map((range) => range.maxV));
+    const minV = arrayMax(sampleRanges.map((range) => range.minV));
+    const maxV = arrayMin(sampleRanges.map((range) => range.maxV));
     return minV <= maxV
       ? { minV, maxV, sampleCount: sampleRanges.length, status: 'available' as const }
       : { minV, maxV, sampleCount: sampleRanges.length, status: 'no_overlap' as const };
@@ -349,8 +350,8 @@ export function buildDirectGittPlotRowsV1(
     const responseVoltages: Array<number | null> = [];
     orderedResponseGroups.forEach(([, rows], groupIndex) => {
       const orderedRows = [...rows].sort((left, right) => left.timeMinutes - right.timeMinutes);
-      responseTimes.push(...orderedRows.map((row) => row.timeMinutes));
-      responseVoltages.push(...orderedRows.map((row) => row.voltageV));
+      appendItems(responseTimes, orderedRows.map((row) => row.timeMinutes));
+      appendItems(responseVoltages, orderedRows.map((row) => row.voltageV));
       if (groupIndex < orderedResponseGroups.length - 1) {
         responseTimes.push(null);
         responseVoltages.push(null);
@@ -379,8 +380,8 @@ export function buildDirectGittPlotRowsV1(
     const tauVoltages: Array<number | null> = [];
     orderedTauGroups.forEach(([, rows], groupIndex) => {
       const orderedRows = [...rows].sort((left, right) => left.sqrtTauSqrtS - right.sqrtTauSqrtS);
-      tauTimes.push(...orderedRows.map((row) => row.sqrtTauSqrtS));
-      tauVoltages.push(...orderedRows.map((row) => row.voltageV));
+      appendItems(tauTimes, orderedRows.map((row) => row.sqrtTauSqrtS));
+      appendItems(tauVoltages, orderedRows.map((row) => row.voltageV));
       if (groupIndex < orderedTauGroups.length - 1) {
         tauTimes.push(null);
         tauVoltages.push(null);

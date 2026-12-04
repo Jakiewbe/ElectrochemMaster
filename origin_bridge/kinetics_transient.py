@@ -186,11 +186,24 @@ def _extract_bv_data(transference: Any) -> Optional[Dict[str, Any]]:
             if math.isfinite(cand) and 0.0 < cand < 1.0:
                 t_plus = cand
 
-    simple_ratio = (
-        (iss_val / i0_val)
-        if (i0_val is not None and iss_val is not None and abs(i0_val) > 1e-18)
-        else float("nan")
-    )
+    ideal_keys = ("t_plus_ideal", "tPlusIdeal", "simple_ratio", "iss_over_i0")
+    explicit_ideal_none = _has_explicit_none(*ideal_keys)
+    ideal_val = _finite_float(_pick_sources(*ideal_keys))
+    if is_rejected or explicit_ideal_none:
+        simple_ratio = float("nan")
+    elif ideal_val is not None:
+        simple_ratio = ideal_val
+    else:
+        pol_sign = -1.0 if (dv_v is not None and dv_v < 0.0) else 1.0
+        if (
+            i0_val is not None
+            and iss_val is not None
+            and i0_val * pol_sign > 1e-18
+            and iss_val * pol_sign >= 0.0
+        ):
+            simple_ratio = iss_val / i0_val
+        else:
+            simple_ratio = float("nan")
 
     has_summary = any(v is not None for v in (dv_mv, i0_val, iss_val, r0_ohm, rss_ohm, t_plus))
     if len(tx) < 2 and len(bef_zr) < 2 and len(aft_zr) < 2 and not has_summary:

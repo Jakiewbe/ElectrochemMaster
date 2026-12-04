@@ -1,5 +1,6 @@
 import { sha256Hex } from '../../science/hash';
 import type { PittDataset } from '../../science/pitt';
+import { createWallClockSecondParser } from '../../science/time';
 import { isBiologicMptBytes } from '../biologic/mpt';
 import { normalizeDecimalToken, parseLocalizedNumber } from '../shared';
 import {
@@ -436,12 +437,11 @@ function parseChiPittText(
     }
   }
 
-  const parseNum = (raw: string | undefined) =>
-    raw === undefined
-      ? Number.NaN
-      : delimiter === ','
-        ? Number(raw.trim())
-        : parseLocalizedNumber(raw);
+  const parseNum = (raw: string | undefined): number => {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return Number.NaN;
+    return delimiter === ',' ? Number(trimmed) : parseLocalizedNumber(trimmed);
+  };
 
   const timeS: number[] = [];
   const stepTimeS: number[] = [];
@@ -657,12 +657,12 @@ function parseGenericTabularPitt(
     throw new Error(`表格缺少有效的时间、电位或绝对电流列: ${fileName}`);
   }
 
-  const parseNum = (raw: string | undefined) =>
-    raw === undefined
-      ? Number.NaN
-      : delimiter === ','
-        ? Number(raw.trim())
-        : parseLocalizedNumber(raw);
+  const parseNum = (raw: string | undefined): number => {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return Number.NaN;
+    return delimiter === ',' ? Number(trimmed) : parseLocalizedNumber(trimmed);
+  };
+  const toRebasedTimeS = createWallClockSecondParser(timeScale);
 
   const timeS: number[] = [];
   const stepTimeS: number[] = [];
@@ -690,7 +690,7 @@ function parseGenericTabularPitt(
     const stepRaw = stepCol !== -1 ? parseNum(cells[stepCol]) : Number.NaN;
     const isRest = modeCol !== -1 && isRestModeToken(cells[modeCol]) ? 1 : 0;
 
-    timeS.push(tRaw * timeScale);
+    timeS.push(toRebasedTimeS(cells[timeCol], tRaw));
     stepTimeS.push(Number.isFinite(stRaw) ? stRaw * stepTimeScale : Number.NaN);
     potentialV.push(eRaw * potScale);
     currentA.push(iRaw * curScale);

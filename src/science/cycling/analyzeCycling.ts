@@ -108,16 +108,15 @@ function mergeCyclePolarityBranches(branches: readonly CycleBranchTrace[]): Cycl
   for (const b of branches) {
     for (const s of b.stepIndices) stepSet.add(s);
     if (b.hadTimeGap) hadTimeGap = true;
-    const baseQ = b.capacityMah.length > 0 ? b.capacityMah[0] : 0;
+    let runningQ = cumulativeOffsetMah;
     for (let i = 0; i < b.voltageV.length; i += 1) {
       timeS.push(b.timeS[i]);
       voltageV.push(b.voltageV[i]);
       currentMa.push(b.currentMa[i]);
-      capacityMah.push(cumulativeOffsetMah + Math.max(0, (b.capacityMah[i] ?? 0) - baseQ));
+      runningQ = Math.max(runningQ, cumulativeOffsetMah + Math.max(0, b.capacityMah[i] ?? 0));
+      capacityMah.push(runningQ);
     }
-    if (capacityMah.length > 0) {
-      cumulativeOffsetMah = capacityMah[capacityMah.length - 1];
-    }
+    cumulativeOffsetMah = runningQ;
   }
 
   const lastBranch = branches[branches.length - 1];
@@ -141,7 +140,27 @@ function mergeCyclePolarityBranches(branches: readonly CycleBranchTrace[]): Cycl
   };
 }
 
-function computeBranchSummaryMetrics(branch: CycleBranchTrace | null): {
+function integrateSingleBranchEnergyMwh(branch: CycleBranchTrace): number {
+  const n = Math.min(branch.voltageV.length, branch.capacityMah.length);
+  if (n === 0) return 0;
+  const qStart = Math.max(0, branch.capacityMah[0]);
+  let energyMwh = qStart > 0 ? branch.voltageV[0] * qStart : 0;
+  let prevQ = qStart;
+  for (let i = 1; i < n; i += 1) {
+    const curQ = Math.max(prevQ, branch.capacityMah[i]);
+    const dq = curQ - prevQ;
+    if (dq > 0) {
+      energyMwh += 0.5 * (branch.voltageV[i] + branch.voltageV[i - 1]) * dq;
+    }
+    prevQ = curQ;
+  }
+  return energyMwh;
+}
+
+function computeBranchSummaryMetrics(
+  branch: CycleBranchTrace | null,
+  sourceBranches?: readonly CycleBranchTrace[],
+): {
   qMah: number | null;
   energyMwh: number | null;
   vMidV: number | null;
@@ -163,13 +182,10 @@ function computeBranchSummaryMetrics(branch: CycleBranchTrace | null): {
   const qEnd = Math.max(qStart, branch.capacityMah[n - 1]);
   const qMah = qEnd;
 
-  let energyMwh = qStart > 0 ? branch.voltageV[0] * qStart : 0;
-  for (let i = 1; i < n; i += 1) {
-    const dq = branch.capacityMah[i] - branch.capacityMah[i - 1];
-    if (dq > 0) {
-      energyMwh += 0.5 * (branch.voltageV[i] + branch.voltageV[i - 1]) * dq;
-    }
-  }
+  const energyMwh =
+    sourceBranches && sourceBranches.length > 1
+      ? sourceBranches.reduce((sum, b) => sum + integrateSingleBranchEnergyMwh(b), 0)
+      : integrateSingleBranchEnergyMwh(branch);
 
   let vMidV: number | null = branch.voltageV[Math.floor((n - 1) / 2)];
   if (qMah > 1e-12) {
@@ -373,8 +389,8 @@ export function analyzeCyclingDataset(
     const dchgBranch = mergeCyclePolarityBranches(rawBucket.discharge);
     mergedBranchesByCycle.set(cycleNumber, { charge: chgBranch, discharge: dchgBranch });
 
-    const chg = computeBranchSummaryMetrics(chgBranch);
-    const dchg = computeBranchSummaryMetrics(dchgBranch);
+    const chg = computeBranchSummaryMetrics(chgBranch, rawBucket.charge);
+    const dchg = computeBranchSummaryMetrics(dchgBranch, rawBucket.discharge);
     const qcFlags: CycleQcFlag[] = [];
 
     const missingCharge = chg.qMah === null || chg.qMah <= 1e-12;

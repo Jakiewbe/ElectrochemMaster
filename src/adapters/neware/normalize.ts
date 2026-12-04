@@ -12,7 +12,12 @@ import {
 import { recordStorageFloat32ResolutionEvidence } from '../../science/measurementResolution';
 import { ticksToSeconds } from '../../science/time';
 import type { NewareCanonicalDataset } from '../contracts';
-import { parseNewareNdax, type NewareNdaxMetadata } from './ndax';
+import {
+  parseNewareNdax,
+  parseNewareNdcEntries,
+  type NewareNdaxMetadata,
+  type NewareNdaxParseResult,
+} from './ndax';
 
 function scaledFloat32ResolutionEvidence(
   rawFullScale: number | null,
@@ -76,13 +81,11 @@ function canonicalStepType(status: string, currentMa?: number): CanonicalStepTyp
   return 'unknown';
 }
 
-export async function normalizeNewareNdax(
-  input: ArrayBuffer | Uint8Array,
+function buildCanonicalNewareDataset(
+  parsed: NewareNdaxParseResult,
   sourceFileId: string,
-): Promise<NewareCanonicalDataset> {
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  const sourceFileHash = sha256Hex(bytes);
-  const parsed = await parseNewareNdax(bytes);
+  sourceFileHash: string,
+): NewareCanonicalDataset {
   if (parsed.records.length === 0) throw new Error('neware_ndax_contains_no_records');
   const firstTimestampMs = parsed.records[0].timestampMs;
   const timeResolutionNs = parsed.metadata.sourceTimeResolutionNs;
@@ -161,4 +164,25 @@ export async function normalizeNewareNdax(
     normalizationReceiptHash,
     warnings: parsed.warnings,
   };
+}
+
+export async function normalizeNewareNdax(
+  input: ArrayBuffer | Uint8Array,
+  sourceFileId: string,
+): Promise<NewareCanonicalDataset> {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const sourceFileHash = sha256Hex(bytes);
+  const parsed = await parseNewareNdax(bytes);
+  return buildCanonicalNewareDataset(parsed, sourceFileId, sourceFileHash);
+}
+
+export function normalizeNewareNdcEntries(
+  entries: Record<string, Uint8Array>,
+  sourceFileId: string,
+): NewareCanonicalDataset {
+  const parsed = parseNewareNdcEntries(entries);
+  const orderedKeys = Object.keys(entries).sort();
+  const hashParts = orderedKeys.map((k) => `${k}:${sha256Hex(entries[k])}`).join('|');
+  const sourceFileHash = sha256Hex(new TextEncoder().encode(hashParts));
+  return buildCanonicalNewareDataset(parsed, sourceFileId, sourceFileHash);
 }

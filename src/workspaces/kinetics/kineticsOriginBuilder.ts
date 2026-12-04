@@ -180,20 +180,34 @@ export function buildCombinedKineticsOriginPayload(params: {
         },
         dunn:
           cvRes.dunn.gridPoints.length > 0
-            ? {
-                reference_scan_rate_mv_s: cvRes.dunn.referenceScanRateMvPerS,
-                capacitive_fraction_pct: cvRes.dunn.boundedEnvelopeCapPct,
-                anodic: {
-                  potential_v: cvRes.dunn.gridPoints.map((g) => g.potentialV),
-                  total_current_ma: cvRes.dunn.gridPoints.map((g) => g.iTotalAnodicA * 1000),
-                  capacitive_current_ma: cvRes.dunn.gridPoints.map((g) => g.iCapEnvAnodicA * 1000),
-                },
-                cathodic: {
-                  potential_v: cvRes.dunn.gridPoints.map((g) => g.potentialV),
-                  total_current_ma: cvRes.dunn.gridPoints.map((g) => g.iTotalCathodicA * 1000),
-                  capacitive_current_ma: cvRes.dunn.gridPoints.map((g) => g.iCapEnvCathodicA * 1000),
-                },
-              }
+            ? (() => {
+                const sqrt1000 = Math.sqrt(1000);
+                return {
+                  reference_scan_rate_mv_s: cvRes.dunn.referenceScanRateMvPerS,
+                  capacitive_fraction_pct: cvRes.dunn.boundedEnvelopeCapPct,
+                  raw_capacitive_fraction_pct: cvRes.dunn.rawAlgebraicCapPct,
+                  anodic: {
+                    potential_v: cvRes.dunn.gridPoints.map((g) => g.potentialV),
+                    total_current_ma: cvRes.dunn.gridPoints.map((g) => g.iTotalAnodicA * 1000),
+                    i_cap_env_ma: cvRes.dunn.gridPoints.map((g) => g.iCapEnvAnodicA * 1000),
+                    capacitive_current_ma: cvRes.dunn.gridPoints.map((g) => g.iCapEnvAnodicA * 1000),
+                    i_cap_reg_ma: cvRes.dunn.gridPoints.map((g) => g.iCapAnodicA * 1000),
+                    i_diff_reg_ma: cvRes.dunn.gridPoints.map((g) => g.iDiffAnodicA * 1000),
+                    k1: cvRes.dunn.gridPoints.map((g) => g.k1AnodicF),
+                    k2: cvRes.dunn.gridPoints.map((g) => g.k2AnodicAmpSqrtSPerSqrtV * sqrt1000),
+                  },
+                  cathodic: {
+                    potential_v: cvRes.dunn.gridPoints.map((g) => g.potentialV),
+                    total_current_ma: cvRes.dunn.gridPoints.map((g) => g.iTotalCathodicA * 1000),
+                    i_cap_env_ma: cvRes.dunn.gridPoints.map((g) => g.iCapEnvCathodicA * 1000),
+                    capacitive_current_ma: cvRes.dunn.gridPoints.map((g) => g.iCapEnvCathodicA * 1000),
+                    i_cap_reg_ma: cvRes.dunn.gridPoints.map((g) => g.iCapCathodicA * 1000),
+                    i_diff_reg_ma: cvRes.dunn.gridPoints.map((g) => g.iDiffCathodicA * 1000),
+                    k1: cvRes.dunn.gridPoints.map((g) => g.k1CathodicF),
+                    k2: cvRes.dunn.gridPoints.map((g) => g.k2CathodicAmpSqrtSPerSqrtV * sqrt1000),
+                  },
+                };
+              })()
             : undefined,
         randles_sevcik: {
           scan_rate_unit: 'V/s',

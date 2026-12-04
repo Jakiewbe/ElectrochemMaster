@@ -58,9 +58,14 @@ export function parseNdc11Data(bytes: Uint8Array): NewareDataRecord[] {
   assertNdc(bytes, 11, 1);
   const records: NewareDataRecord[] = [];
   let index = 1;
+  let slot = 0;
   forEachBlockRecord(bytes, 8, 4, (view, offset) => {
+    slot += 1;
     const rawVoltage = view.getFloat32(offset, true);
     const currentMa = view.getFloat32(offset + 4, true);
+    if (!Number.isFinite(rawVoltage) || !Number.isFinite(currentMa)) {
+      throw new Error(`neware_ndc_non_finite_float:data.ndc:record=${slot}`);
+    }
     if (rawVoltage !== 0) {
       records.push({ index, voltageV: rawVoltage * 1e-4, currentMa });
       index += 1;
@@ -85,6 +90,9 @@ export function parseNdc11RunInfo(bytes: Uint8Array): NewareRunInfoRecord[] {
     const index = view.getInt32(offset + 41, true);
     const timestampRemainderMs = view.getInt16(offset + 45, true);
     if (index === 0 || byIndex.has(index)) return;
+    if (!Number.isFinite(chargeCapacityAh) || !Number.isFinite(dischargeCapacityAh)) {
+      throw new Error(`neware_ndc_non_finite_float:data_runInfo.ndc:record=${index}`);
+    }
 
     byIndex.set(index, {
       index,
@@ -164,9 +172,14 @@ export function parseNdc17Data(bytes: Uint8Array): NewareDataRecord[] {
   assertNdc(bytes, 17, 1);
   const records: NewareDataRecord[] = [];
   let index = 1;
+  let slot = 0;
   forEachBlockRecord(bytes, 8, 4, (view, offset) => {
+    slot += 1;
     const voltageV = view.getFloat32(offset, true);
     const currentMa = view.getFloat32(offset + 4, true) * 1000;
+    if (!Number.isFinite(voltageV) || !Number.isFinite(currentMa)) {
+      throw new Error(`neware_ndc_non_finite_float:data.ndc:record=${slot}`);
+    }
     if (voltageV !== 0) {
       records.push({ index, voltageV, currentMa });
       index += 1;
@@ -189,6 +202,9 @@ export function parseNdc17RunInfo(bytes: Uint8Array): NewareRunInfoRecord[] {
     const index = view.getInt32(offset + 41, true);
     const timestampRemainderMs = view.getInt16(offset + 45, true);
     if (index === 0 || byIndex.has(index)) return;
+    if (!Number.isFinite(chargeCapacityAh) || !Number.isFinite(dischargeCapacityAh)) {
+      throw new Error(`neware_ndc_non_finite_float:data_runInfo.ndc:record=${index}`);
+    }
 
     byIndex.set(index, {
       index,
@@ -235,9 +251,14 @@ export function parseNdc14Data(bytes: Uint8Array): NewareDataRecord[] {
   assertNdc(bytes, 14, 1);
   const records: NewareDataRecord[] = [];
   let index = 1;
+  let slot = 0;
   forEachBlockRecord(bytes, 8, 4, (view, offset) => {
+    slot += 1;
     const voltageV = view.getFloat32(offset, true);
     const currentMa = view.getFloat32(offset + 4, true) * 1000;
+    if (!Number.isFinite(voltageV) || !Number.isFinite(currentMa)) {
+      throw new Error(`neware_ndc_non_finite_float:data.ndc:record=${slot}`);
+    }
     if (voltageV !== 0) {
       records.push({ index, voltageV, currentMa });
       index += 1;
@@ -262,6 +283,9 @@ export function parseNdc14RunInfo(bytes: Uint8Array): NewareRunInfoRecord[] {
     const index = view.getInt32(offset + 41, true);
     const timestampRemainderMs = view.getInt16(offset + 45, true);
     if (index === 0 || byIndex.has(index)) return;
+    if (!Number.isFinite(chargeCapacityAh) || !Number.isFinite(dischargeCapacityAh)) {
+      throw new Error(`neware_ndc_non_finite_float:data_runInfo.ndc:record=${index}`);
+    }
 
     byIndex.set(index, {
       index,

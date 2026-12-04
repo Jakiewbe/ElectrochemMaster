@@ -160,30 +160,35 @@ function normalizeHeader(header: string): string {
 
 function detectTimeUnit(header: string): DecimalTimeUnit {
   const lower = normalizeHeader(header);
-  if (/(?:\(|\[|\/|\s)(?:ms|毫秒)(?:\)|\]|$|\s)/.test(lower)) return 'ms';
-  if (/(?:\(|\[|\/|\s)(?:us|µs|μs|微秒)(?:\)|\]|$|\s)/.test(lower)) return 'us';
-  if (/(?:\(|\[|\/|\s)(?:min|mins|分钟|分)(?:\)|\]|$|\s)/.test(lower)) return 'min';
-  if (/(?:\(|\[|\/|\s)(?:h|hr|hrs|hour|hours|小时)(?:\)|\]|$|\s)/.test(lower)) return 'h';
+  if (/(?:\(|\[|\/|\s|_|-)(?:ms|毫秒)(?:\)|\]|$|\s|_|-)/.test(lower)) return 'ms';
+  if (/(?:\(|\[|\/|\s|_|-)(?:us|µs|μs|微秒)(?:\)|\]|$|\s|_|-)/.test(lower)) return 'us';
+  if (/(?:\(|\[|\/|\s|_|-)(?:min|mins|minute|minutes|分钟|分)(?:\)|\]|$|\s|_|-)/.test(lower)) return 'min';
+  if (/(?:\(|\[|\/|\s|_|-)(?:h|hr|hrs|hour|hours|小时)(?:\)|\]|$|\s|_|-)/.test(lower)) return 'h';
   return 's';
 }
 
 function detectVoltageScale(header: string): number {
   const lower = normalizeHeader(header);
-  if (/(?:\(|\[|\/|\s)(?:mv|毫伏)(?:\)|\]|$|\s)/.test(lower)) return 1e-3;
-  if (/(?:\(|\[|\/|\s)(?:uv|µv|μv)(?:\)|\]|$|\s)/.test(lower)) return 1e-6;
+  if (/(?:\(|\[|\/|\s|_|-)(?:mv|毫伏)(?:\)|\]|$|\s|_|-)/.test(lower)) return 1e-3;
+  if (/(?:\(|\[|\/|\s|_|-)(?:uv|µv|μv|微伏)(?:\)|\]|$|\s|_|-)/.test(lower)) return 1e-6;
   return 1;
 }
 
 function detectCurrentScale(header: string): number {
   const lower = normalizeHeader(header);
-  if (/(?:\(|\[|\/|\s)(?:ma|毫安)(?:\)|\]|$|\s)/.test(lower)) return 1e-3;
-  if (/(?:\(|\[|\/|\s)(?:ua|µa|μa|微安)(?:\)|\]|$|\s)/.test(lower)) return 1e-6;
+  if (/(?:\(|\[|\/|\s|_|-)(?:ma|毫安)(?:\)|\]|$|\s|_|-)/.test(lower)) return 1e-3;
+  if (/(?:\(|\[|\/|\s|_|-)(?:ua|µa|μa|微安)(?:\)|\]|$|\s|_|-)/.test(lower)) return 1e-6;
   return 1;
 }
 
 function detectCapacityScale(header: string): number {
   const lower = normalizeHeader(header);
-  if (/(?:\(|\[|\/|\s)(?:ah|安时)(?:\)|\]|$|\s)/.test(lower) && !lower.includes('mah')) return 1;
+  if (
+    /(?:\(|\[|\/|\s|_|-)(?:ah|安时)(?:\)|\]|$|\s|_|-)/.test(lower) &&
+    !/(?:\(|\[|\/|\s|_|-)(?:mah|毫安时)(?:\)|\]|$|\s|_|-)/.test(lower)
+  ) {
+    return 1;
+  }
   return 1e-3;
 }
 
@@ -209,17 +214,20 @@ function isTotalTimeHeader(lower: string): boolean {
   return (
     lower.includes('total time') ||
     lower.includes('total_time') ||
+    lower.includes('total-time') ||
     lower.includes('总时间') ||
     lower.includes('test_time') ||
+    lower.includes('test-time') ||
     lower.includes('test time') ||
     lower.includes('elapsed time') ||
     lower.includes('elapsed_time') ||
+    lower.includes('elapsed-time') ||
     lower.includes('relative time') ||
     lower.includes('prog. time') ||
     lower.includes('测试时间') ||
     lower.includes('运行时间') ||
-    /^time(?:\s*[\(/\[].*)?$/.test(lower) ||
-    /^时间(?:\s*[\(/\[].*)?$/.test(lower)
+    /^time(?:(?:\s*[\(/\[].*)|[_-](?:ns|us|µs|μs|ms|s|sec|secs|min|mins|h|hr|hrs|hour|hours))?$/.test(lower) ||
+    /^时间(?:(?:\s*[\(/\[].*)|[_-](?:毫秒|微秒|秒|分|分钟|小时|ms|s|min|h))?$/.test(lower)
   );
 }
 
@@ -227,6 +235,7 @@ function isStepTimeHeader(lower: string): boolean {
   return (
     lower.includes('step time') ||
     lower.includes('step_time') ||
+    lower.includes('step-time') ||
     lower.includes('step elapsed') ||
     lower.includes('工步时间') ||
     lower.includes('单步时间') ||
@@ -255,7 +264,7 @@ function isVoltageHeader(lower: string): boolean {
     lower.includes('ecell') ||
     lower.includes('ewe') ||
     lower.includes('potential') ||
-    /^v(?:\s*[\(/\[].*)?$/.test(lower)
+    /^v(?:(?:\s*[\(/\[].*)|[_-](?:v|mv|uv|µv|μv))?$/.test(lower)
   );
 }
 
@@ -276,7 +285,7 @@ function isCurrentHeader(lower: string): boolean {
   return (
     lower.includes('current') ||
     lower.includes('电流') ||
-    /^<*i>*\s*[\(/\[].*$/.test(lower) ||
+    /^<*i>*(?:\s*[\(/\[].*|[_-](?:a|ma|ua|µa|μa|na))$/.test(lower) ||
     /^i$/.test(lower)
   );
 }

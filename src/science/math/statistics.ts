@@ -13,6 +13,33 @@ export function mean(values: number[]): number {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
+export function arrayMin(values: readonly number[]): number {
+  let min = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i];
+    if (Number.isNaN(v)) return Number.NaN;
+    if (v < min || (v === 0 && min === 0 && Object.is(v, -0))) min = v;
+  }
+  return min;
+}
+
+export function arrayMax(values: readonly number[]): number {
+  let max = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i];
+    if (Number.isNaN(v)) return Number.NaN;
+    if (v > max || (v === 0 && max === 0 && Object.is(v, 0))) max = v;
+  }
+  return max;
+}
+
+export function appendItems<T>(target: T[], items: readonly T[]): T[] {
+  for (let i = 0; i < items.length; i += 1) {
+    target.push(items[i]);
+  }
+  return target;
+}
+
 /**
  * Exact O(N) Quickselect k-th smallest element on a mutable Float64Array
  * (caller owns `buf` and guarantees no NaN values).
@@ -117,7 +144,19 @@ export function linearRegression(x: number[], y: number[]): LinearRegressionResu
     sxx += dx * dx;
     sxy += dx * (y[index] - yMean);
   }
-  if (!(sxx > 0)) return null;
+  if (!(sxx > 0) || !Number.isFinite(yMean)) return null;
+  const y0 = y[0];
+  if (Number.isFinite(y0) && y.every((value) => value === y0)) {
+    return {
+      slope: 0,
+      intercept: y0,
+      rSquared: 1,
+      rmse: 0,
+      slopeStandardError: x.length > 2 ? 0 : Number.POSITIVE_INFINITY,
+      predicted: x.map(() => y0),
+      residuals: y.map(() => 0),
+    };
+  }
   const slope = sxy / sxx;
   const intercept = yMean - slope * xMean;
   const predicted = x.map((value) => intercept + slope * value);
@@ -130,19 +169,41 @@ export function linearRegression(x: number[], y: number[]): LinearRegressionResu
   return { slope, intercept, rSquared, rmse, slopeStandardError, predicted, residuals };
 }
 
+const THEIL_SEN_MAX_EXACT_POINTS = 2048;
+
 export function theilSenRegression(x: number[], y: number[]): { slope: number; intercept: number } | null {
   const n = x.length;
   if (n !== y.length || n < 2) return null;
-  const maxPairs = (n * (n - 1)) / 2;
+
+  let sx = x;
+  let sy = y;
+  if (n > THEIL_SEN_MAX_EXACT_POINTS) {
+    for (let i = 0; i < n; i += 1) {
+      if (Number.isNaN(x[i]) || Number.isNaN(y[i])) {
+        return { slope: Number.NaN, intercept: Number.NaN };
+      }
+    }
+    const m = THEIL_SEN_MAX_EXACT_POINTS;
+    sx = new Array<number>(m);
+    sy = new Array<number>(m);
+    for (let k = 0; k < m; k += 1) {
+      const idx = Math.round((k * (n - 1)) / (m - 1));
+      sx[k] = x[idx];
+      sy[k] = y[idx];
+    }
+  }
+
+  const m = sx.length;
+  const maxPairs = (m * (m - 1)) / 2;
   const slopesBuf = new Float64Array(maxPairs);
   let count = 0;
-  for (let left = 0; left < n - 1; left += 1) {
-    const xl = x[left];
-    const yl = y[left];
-    for (let right = left + 1; right < n; right += 1) {
-      const deltaX = x[right] - xl;
+  for (let left = 0; left < m - 1; left += 1) {
+    const xl = sx[left];
+    const yl = sy[left];
+    for (let right = left + 1; right < m; right += 1) {
+      const deltaX = sx[right] - xl;
       if (deltaX !== 0) {
-        const s = (y[right] - yl) / deltaX;
+        const s = (sy[right] - yl) / deltaX;
         if (Number.isNaN(s)) return { slope: Number.NaN, intercept: Number.NaN };
         slopesBuf[count] = s;
         count += 1;

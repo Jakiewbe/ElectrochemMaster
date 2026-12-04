@@ -7,6 +7,7 @@ import type {
 } from '../contracts';
 import { qcFinding } from '../qc';
 import {
+  arrayMax,
   durbinWatson,
   linearRegression,
   quadraticRegression,
@@ -212,11 +213,11 @@ export function evaluateFit(points: TimedPulsePoint[], noiseFloorV: number): Fit
     quadratic && regression.slope !== 0
       ? Math.abs((2 * quadratic.quadratic * xSpan) / regression.slope)
       : null;
-  const maximumResidual = Math.max(...regression.residuals.map((value) => Math.abs(value)));
+  const maximumResidual = arrayMax(regression.residuals.map((value) => Math.abs(value)));
   const residualScale = Math.max(Math.abs(regression.slope) * xSpan, 5 * noiseFloorV);
   const normalizedMaxResidual = residualScale > 0 ? maximumResidual / residualScale : maximumResidual === 0 ? 0 : null;
   const rawDw = durbinWatson(regression.residuals);
-  const responseScale = Math.max(1, ...y.map((value) => Math.abs(value)));
+  const responseScale = Math.max(1, arrayMax(y.map((value) => Math.abs(value))));
   const numericalZeroResidualV = Math.max(1e-14 * responseScale, noiseFloorV * 1e-6);
   const dw = maximumResidual <= numericalZeroResidualV ? 2 : rawDw;
   const monotonicityFraction = evaluateMonotonicity(points, regression.slope, noiseFloorV);

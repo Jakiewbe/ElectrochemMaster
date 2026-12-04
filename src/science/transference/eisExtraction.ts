@@ -151,7 +151,11 @@ function parseCustomCircuitAst(rawBody: string): CustomDcNode | null {
   return ast && pos === tokens.length ? flattenCustomDcNode(ast) : null;
 }
 
-function evalCustomPureDcOhm(
+function isPureDiffusionNode(node: CustomDcNode): boolean {
+  return node.kind === 'elem' && (node.elemKind === 'Ws' || node.elemKind === 'W' || node.elemKind === 'Wo');
+}
+
+function evalCustomInterfacialDcOhm(
   node: CustomDcNode,
   params: Readonly<Record<string, number>>,
 ): number | null {
@@ -163,20 +167,16 @@ function evalCustomPureDcOhm(
       }
       case 'L':
         return 0;
-      case 'Ws': {
-        const r = params[`${node.id}_R`];
-        return Number.isFinite(r) && r > 0 ? r : null;
-      }
       case 'Tlmf': {
         const rIon = params[`${node.id}_Rion`];
-        const rCt = params[`${node.id}_Rct`];
+        const rCt = params[`${node.id}_Rct`] ?? params[`${node.id}_R_ct`];
         if (!(Number.isFinite(rIon) && rIon > 0 && Number.isFinite(rCt) && rCt > 0)) return null;
         const g = Math.sqrt(rIon / rCt);
         return g < 1e-6 ? rCt + rIon / 3 : Math.sqrt(rIon * rCt) / Math.tanh(g);
       }
       case 'Tlmsf': {
         const rIon = params[`${node.id}_Rion`];
-        const rCt = params[`${node.id}_Rct`];
+        const rCt = params[`${node.id}_Rct`] ?? params[`${node.id}_R_ct`];
         if (!(Number.isFinite(rIon) && rIon > 0 && Number.isFinite(rCt) && rCt > 0)) return null;
         const g = Math.sqrt(rIon / rCt);
         return g < 1e-6 ? rIon : Math.sqrt(rIon * rCt) * Math.tanh(g);
@@ -185,6 +185,7 @@ function evalCustomPureDcOhm(
       case 'Q':
       case 'W':
       case 'Wo':
+      case 'Ws':
       case 'Tlm':
       case 'Tlms':
         return Number.POSITIVE_INFINITY;
@@ -193,9 +194,11 @@ function evalCustomPureDcOhm(
     }
   }
   if (node.kind === 'series') {
+    const nonDiffItems = node.items.filter((item) => !isPureDiffusionNode(item));
+    if (nonDiffItems.length === 0) return Number.POSITIVE_INFINITY;
     let sum = 0;
-    for (let i = 0; i < node.items.length; i += 1) {
-      const sub = evalCustomPureDcOhm(node.items[i], params);
+    for (let i = 0; i < nonDiffItems.length; i += 1) {
+      const sub = evalCustomInterfacialDcOhm(nonDiffItems[i], params);
       if (sub === null) return null;
       if (!Number.isFinite(sub)) return Number.POSITIVE_INFINITY;
       sum += sub;
@@ -204,7 +207,7 @@ function evalCustomPureDcOhm(
   }
   let gSum = 0;
   for (let i = 0; i < node.branches.length; i += 1) {
-    const sub = evalCustomPureDcOhm(node.branches[i], params);
+    const sub = evalCustomInterfacialDcOhm(node.branches[i], params);
     if (sub === null) return null;
     if (sub === 0) return 0;
     if (Number.isFinite(sub) && sub > 0) gSum += 1 / sub;
@@ -356,12 +359,12 @@ export function extractSingleEisInterfacialResistance(
       return failExtraction(rbOhm, 'blocking_or_missing_interfacial_resistance', `${roleLabel}自定义电路在 Rct_only 口径下需命名 Rct 元件，或切换至总界面电阻 (total_interfacial) 口径。`, warnStatus);
     }
 
-    const pureDcRp = evalCustomPureDcOhm(ast, params);
+    const interfacialRp = evalCustomInterfacialDcOhm(ast, params);
     const subRs = rbOhm ?? 0;
-    if (pureDcRp !== null && Number.isFinite(pureDcRp)) {
-      const rInt = pureDcRp - subRs;
+    if (interfacialRp !== null && Number.isFinite(interfacialRp)) {
+      const rInt = interfacialRp - subRs;
       if (rInt > 1e-12) {
-        return okExtraction(rInt, rbOhm, 'pureDcRp - Rs', warnStatus);
+        return okExtraction(rInt, rbOhm, 'R_interfacial (排除扩散尾与 Rs)', warnStatus);
       }
     }
 

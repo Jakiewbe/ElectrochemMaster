@@ -16,6 +16,7 @@ import {
   resolveMobileIon,
 } from '../../science/materialPresets';
 import { integrateBoundaryAwareCapacity } from '../../science/soc';
+import { arrayMax, arrayMin } from '../../science/math/statistics';
 import type {
   CfxLiteratureDisplayComparisonEligibilityV1,
   CfxLiterature1200sGittProfileResultV1,
@@ -789,7 +790,7 @@ export function buildUniversalGittSequenceProfileV1(
       medianDAppCm2PerS: median(branchDValues),
       voltageRangeV:
         branchVoltages.length > 0
-          ? [Math.min(...branchVoltages), Math.max(...branchVoltages)]
+          ? [arrayMin(branchVoltages), arrayMax(branchVoltages)]
           : null,
     });
   }

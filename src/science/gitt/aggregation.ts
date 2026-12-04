@@ -1,4 +1,5 @@
 import type { CanonicalRowV1 } from '../contracts';
+import { arrayMax, arrayMin } from '../math/statistics';
 import { nanosecondsToSeconds } from '../time';
 
 export { nanosecondsToSeconds } from '../time';
@@ -123,8 +124,8 @@ function buildAggregatedTick(group: CanonicalRowV1[]): AggregatedTick {
     ),
     voltageV: arithmeticMean(voltages),
     currentA: arithmeticMean(currents),
-    voltageSpanV: Math.max(...voltages) - Math.min(...voltages),
-    currentSpanA: Math.max(...currents) - Math.min(...currents),
+    voltageSpanV: arrayMax(voltages) - arrayMin(voltages),
+    currentSpanA: arrayMax(currents) - arrayMin(currents),
     sourceRowCount: group.length,
     contributingRowIds: group.map((row) => row.rowId),
   };

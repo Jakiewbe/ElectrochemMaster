@@ -211,6 +211,10 @@ export interface PittCrossModalStepPoint {
   datasetId: string;
   fileName: string;
   stepNumber: number;
+  polarity?: 'anodic' | 'cathodic';
+  deltaPotentialV?: number;
+  branchIndex?: number;
+  branchId?: string;
   targetPotentialV: number;
   equilibriumPotentialV: number;
   dShortCm2PerS: number | null;

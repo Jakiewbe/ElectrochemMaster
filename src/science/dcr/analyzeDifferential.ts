@@ -217,6 +217,36 @@ function analyzeMetric(input: DcrEventInputV1, metric: DcrRequestedMetricV1): Dc
   findings.push(stabilityFinding('small_current_cv', smallCurrentCv));
   findings.push(stabilityFinding('large_current_cv', largeCurrentCv));
 
+  const resFloorA = currentResolutionA !== null && Number.isFinite(currentResolutionA) && currentResolutionA > 0 ? currentResolutionA : 0;
+  const smallTermDiffA = Math.abs(smallTerminal.currentA - smallCurrentA);
+  const smallTermTolA = Math.max(3 * resFloorA, 0.05 * Math.abs(smallCurrentA));
+  if (Number.isFinite(smallCurrentA) && Math.abs(smallCurrentA) > 0 && smallTermDiffA > smallTermTolA) {
+    const severe =
+      smallTerminal.currentA * smallCurrentA <= 0 || smallTermDiffA > 0.25 * Math.abs(smallCurrentA);
+    findings.push(
+      qcFinding(
+        'small_current_terminal_deviation',
+        severe ? 'rejected' : 'review',
+        smallTermDiffA,
+        'Terminal sample current of the small-current stage deviates from the stage median current.',
+      ),
+    );
+  }
+  const largeTermDiffA = Math.abs(largeTerminal.currentA - largeCurrentA);
+  const largeTermTolA = Math.max(3 * resFloorA, 0.05 * Math.abs(largeCurrentA));
+  if (Number.isFinite(largeCurrentA) && Math.abs(largeCurrentA) > 0 && largeTermDiffA > largeTermTolA) {
+    const severe =
+      largeTerminal.currentA * largeCurrentA <= 0 || largeTermDiffA > 0.25 * Math.abs(largeCurrentA);
+    findings.push(
+      qcFinding(
+        'large_current_terminal_deviation',
+        severe ? 'rejected' : 'review',
+        largeTermDiffA,
+        'Terminal sample current of the large-current stage deviates from the stage median current.',
+      ),
+    );
+  }
+
   if (candidateResistanceOhm !== null && candidateResistanceOhm <= 0) {
     findings.push(qcFinding('polarity_inconsistent', 'rejected', candidateResistanceOhm, 'The signed paper formula must produce a positive resistance for this same-polarity pair.'));
   }

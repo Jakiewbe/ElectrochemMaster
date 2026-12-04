@@ -63,6 +63,8 @@ def _extract_arrhenius_series(raw_arr: Any) -> Tuple[List[Dict[str, Any]], str]:
         if is_mod:
             global_form = "modified"
 
+        min_t_c = _finite_float(_pick(item, "min_temperature_c", "minTemperatureC"))
+        max_t_c = _finite_float(_pick(item, "max_temperature_c", "maxTemperatureC"))
         pts_raw = item.get("points")
         tc_list: List[float] = []
         inv_x: List[float] = []
@@ -72,6 +74,8 @@ def _extract_arrhenius_series(raw_arr: Any) -> Tuple[List[Dict[str, Any]], str]:
         if isinstance(pts_raw, list) and pts_raw:
             for pt in pts_raw:
                 if not isinstance(pt, dict):
+                    continue
+                if bool(_pick(pt, "is_dirty", "isDirty", "excluded")) or _pick(pt, "included", "selected") is False:
                     continue
                 tc = _finite_float(_pick(pt, "temperature_c", "temperatureC", "temp_c"))
                 tk = _finite_float(_pick(pt, "temperature_k", "temperatureK", "temp_k"))
@@ -88,6 +92,10 @@ def _extract_arrhenius_series(raw_arr: Any) -> Tuple[List[Dict[str, Any]], str]:
                     tk = 1000.0 / inv
                 if tc is None:
                     tc = tk - 273.15
+                if min_t_c is not None and tc < min_t_c - 1e-9:
+                    continue
+                if max_t_c is not None and tc > max_t_c + 1e-9:
+                    continue
 
                 sig = _finite_float(_pick(pt, "conductivity_s_cm", "conductivitySCm", "sigma_s_cm", "sigma"))
                 lny = _finite_float(
@@ -144,28 +152,46 @@ def _extract_arrhenius_series(raw_arr: Any) -> Tuple[List[Dict[str, Any]], str]:
         sig_s = [sig_list[i] for i in order]
         lny_s = [lny_list[i] for i in order]
 
-        ols = _linear_ols(inv_s, lny_s)
-        slope = _finite_float(_pick(item, "slope"))
-        intercept = _finite_float(_pick(item, "intercept"))
+        explicit_fit_none = any(
+            (k in item and item[k] is None)
+            for k in ("slope", "intercept", "ea_ev", "ea_kj_mol")
+        )
+        slope = _finite_float(_pick(item, "slope", "arrhenius_slope", "slope_k"))
+        intercept = _finite_float(_pick(item, "intercept", "arrhenius_intercept"))
         r2_val = _finite_float(_pick(item, "r_squared", "rSquared", "r2"))
-        if ols is not None:
-            if slope is None:
-                slope = ols[0]
-            if intercept is None:
-                intercept = ols[1]
-            if r2_val is None:
-                r2_val = ols[2]
-        if slope is None or intercept is None:
-            continue
+        if explicit_fit_none:
+            slope = None
+            intercept = None
+            r2_val = None
+        else:
+            ols = _linear_ols(inv_s, lny_s)
+            if ols is not None:
+                if slope is None:
+                    slope = ols[0]
+                if intercept is None:
+                    intercept = ols[1]
+                if r2_val is None:
+                    r2_val = ols[2]
+            if slope is None or intercept is None:
+                continue
 
-        ea_kj = _finite_float(_pick(item, "ea_kj_mol", "activation_energy_kj_mol", "activationEnergyKjPerMol"))
-        ea_ev = _finite_float(_pick(item, "ea_ev", "activation_energy_ev", "activationEnergyEv"))
-        if ea_kj is None:
-            ea_kj = -slope * _GAS_R_J_MOL_K
-        if ea_ev is None and ea_kj is not None:
-            ea_ev = (ea_kj * 1000.0) / _FARADAY_C_MOL
+        ea_kj = (
+            None
+            if explicit_fit_none
+            else _finite_float(_pick(item, "ea_kj_mol", "activation_energy_kj_mol", "activationEnergyKjPerMol"))
+        )
+        ea_ev = (
+            None
+            if explicit_fit_none
+            else _finite_float(_pick(item, "ea_ev", "activation_energy_ev", "activationEnergyEv"))
+        )
+        if not explicit_fit_none and slope is not None:
+            if ea_kj is None:
+                ea_kj = -slope * _GAS_R_J_MOL_K
+            if ea_ev is None and ea_kj is not None:
+                ea_ev = (ea_kj * 1000.0) / _FARADAY_C_MOL
 
-        fit_y = [intercept + slope * x for x in inv_s]
+        fit_y = [intercept + slope * x for x in inv_s] if (slope is not None and intercept is not None) else []
         lbl = short_label(str(_pick(item, "label", "name", "sample_id") or f"Electrolyte {idx + 1}"), 24)
         out.append(
             {
@@ -183,7 +209,7 @@ def _extract_arrhenius_series(raw_arr: Any) -> Tuple[List[Dict[str, Any]], str]:
     return out, global_form
 
 
-def _extract_multi_d_series(raw_md: Any) -> List[Tuple[str, List[float], List[float]]]:
+def _extract_multi_d_series(raw_md: Any) -> List[Tuple[str, List[float], List[float], bool]]:
     if raw_md is None:
         return []
     method_defs = (
@@ -192,7 +218,7 @@ def _extract_multi_d_series(raw_md: Any) -> List[Tuple[str, List[float], List[fl
         ("eis", "D_EIS", ("d_eis_cm2_s", "dEisCm2S")),
         ("cv", "D_CV", ("d_cv_cm2_s", "dCvCm2S")),
     )
-    out: List[Tuple[str, List[float], List[float]]] = []
+    out: List[Tuple[str, List[float], List[float], bool]] = []
 
     if isinstance(raw_md, list):
         items = [x for x in raw_md if isinstance(x, dict)]
@@ -208,7 +234,12 @@ def _extract_multi_d_series(raw_md: Any) -> List[Tuple[str, List[float], List[fl
             raw_d = _pick(it, "d_cm2_s", "dCm2S", "diffusivity_cm2_s", "d_app_cm2_s") or []
             ex, dy = _clean_positive_y(raw_e, raw_d)
             if ex:
-                out.append((lbl, ex, dy))
+                scatter_only = (
+                    bool(_pick(it, "scatter_only", "scatterOnly"))
+                    or str(_pick(it, "plot_type", "plotType") or "").strip().lower() in ("s", "scatter")
+                    or len(ex) < 2
+                )
+                out.append((lbl, ex, dy, scatter_only))
         return out
 
     if isinstance(raw_md, dict):
@@ -221,13 +252,18 @@ def _extract_multi_d_series(raw_md: Any) -> List[Tuple[str, List[float], List[fl
                 ex, dy = _clean_positive_y(re_v, rd_v)
                 if ex:
                     lbl = short_label(str(_pick(sub, "label") or disp_lbl), 22)
-                    out.append((lbl, ex, dy))
+                    scatter_only = (
+                        bool(_pick(sub, "scatter_only", "scatterOnly"))
+                        or str(_pick(sub, "plot_type", "plotType") or "").strip().lower() in ("s", "scatter")
+                        or len(ex) < 2
+                    )
+                    out.append((lbl, ex, dy, scatter_only))
             elif isinstance(shared_e, list):
                 rd_col = _pick(raw_md, *col_keys)
                 if isinstance(rd_col, list):
                     ex, dy = _clean_positive_y(shared_e, rd_col)
                     if ex:
-                        out.append((disp_lbl, ex, dy))
+                        out.append((disp_lbl, ex, dy, len(ex) < 2))
     return out
 
 
@@ -290,7 +326,11 @@ def _build_cross_modal_section(
         for slot, sr in enumerate(arr_series):
             base = slot * 5
             lbl = sr["label"]
-            ea_cmt = f"Ea={sr['ea_ev']:.3f} eV ({sr['ea_kj']:.2f} kJ/mol)"
+            ea_cmt = (
+                f"Ea={sr['ea_ev']:.3f} eV ({sr['ea_kj']:.2f} kJ/mol)"
+                if math.isfinite(sr["ea_ev"]) and math.isfinite(sr["ea_kj"])
+                else "Fit Omitted"
+            )
             wks_ar.from_list(base + 0, sr["tc"], lname="Temperature", units="°C", comments=lbl, axis="N")
             wks_ar.from_list(base + 1, sr["inv_t"], lname="1000 / T", units="K^-1", comments=lbl, axis="X")
             wks_ar.from_list(base + 2, sr["sigma"], lname="Conductivity", units="S cm^-1", comments=lbl, axis="N")
@@ -304,11 +344,6 @@ def _build_cross_modal_section(
             p_pt.symbol_kind = symbol_kind_for(preset, slot)
             p_pt.symbol_size = sym_sz + 1
 
-            p_ln = gl_ar.add_plot(wks_ar, coly=base + 4, colx=base + 1, type="l")
-            p_cnt += 1
-            p_ln.color = hex_to_ocolor(op, c_hex)
-            p_ln.set_cmd(lw_main)
-
             r2_str = f", \\i(R)\\+(2) = {sr['r2']:.4f}" if math.isfinite(sr["r2"]) else ""
             ea_str = (
                 f": \\i(E)\\-(a) = {sr['ea_ev']:.3f} eV ({sr['ea_kj']:.1f} kJ mol\\+(-1)){r2_str}"
@@ -316,9 +351,16 @@ def _build_cross_modal_section(
                 else r2_str
             )
             arr_item_txt = f"{lbl}{ea_str}"
-            leg_ar.append(
-                f"\\l({p_cnt - 1})\\l({p_cnt}) {bold_wrap(arr_item_txt, preset.legend_bold)}"
-            )
+            if len(sr["fit_y"]) >= 2:
+                p_ln = gl_ar.add_plot(wks_ar, coly=base + 4, colx=base + 1, type="l")
+                p_cnt += 1
+                p_ln.color = hex_to_ocolor(op, c_hex)
+                p_ln.set_cmd(lw_main)
+                leg_ar.append(
+                    f"\\l({p_cnt - 1})\\l({p_cnt}) {bold_wrap(arr_item_txt, preset.legend_bold)}"
+                )
+            else:
+                leg_ar.append(f"\\l({p_cnt}) {bold_wrap(arr_item_txt, preset.legend_bold)}")
             all_ix.extend(sr["inv_t"])
             all_ly.extend(sr["ln_y"] + sr["fit_y"])
 
@@ -371,23 +413,27 @@ def _build_cross_modal_section(
         poly_d: List[float] = []
         leg_md: List[str] = []
 
-        for slot, (m_lbl, ex, dy) in enumerate(md_series):
+        for slot, (m_lbl, ex, dy, scatter_only) in enumerate(md_series):
             wks_md.from_list(slot * 2, ex, lname="Potential", units="V", comments=m_lbl, axis="X")
             wks_md.from_list(slot * 2 + 1, dy, lname=m_lbl, units="cm^2 s^-1", comments=m_lbl, axis="Y")
-            ptype = "y" if len(ex) >= 2 else "s"
+            ptype = "s" if (scatter_only or len(ex) < 2) else "y"
             p = gl_md.add_plot(wks_md, coly=slot * 2 + 1, colx=slot * 2, type=ptype)
             p.color = hex_to_ocolor(op, discrete_hex(preset, slot))
             p.symbol_kind = pulse_symbol_kind(preset, slot) if slot == 0 else symbol_kind_for(preset, slot + 1)
-            p.symbol_size = sym_sz + (2 if len(ex) == 1 else 0)
+            p.symbol_size = sym_sz + (2 if ptype == "s" else 0)
             if ptype == "y":
                 p.set_cmd(lw_main)
             rich_lbl = m_lbl.replace("D_", r"\i(D)\-(") + (")" if "D_" in m_lbl else "")
             leg_md.append(legend_entry(slot + 1, rich_lbl, preset))
             all_me.extend(ex)
             all_md.extend(dy)
-            sx, sy = _sample_polyline(ex, dy, log_y=True, subdiv=6)
-            poly_e.extend(sx)
-            poly_d.extend(sy)
+            if ptype == "y":
+                sx, sy = _sample_polyline(ex, dy, log_y=True, subdiv=6)
+                poly_e.extend(sx)
+                poly_d.extend(sy)
+            else:
+                poly_e.extend(ex)
+                poly_d.extend(dy)
 
         mx_lo, mx_hi = nice_bounds(all_me, pad_ratio=0.06)
         log_d = [math.log10(v) for v in all_md if v > 0.0]

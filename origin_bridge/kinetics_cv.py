@@ -195,7 +195,9 @@ def _extract_power_law_branches(
         b_val = _finite_float(_pick(br, "b", "b_value", "bValue", "slope"))
         intercept = _finite_float(_pick(br, "intercept", "ln_a", "lnA"))
         r2_val = _finite_float(_pick(br, "r_squared", "rSquared", "r2"))
-        ci95_val = _finite_float(_pick(br, "b_ci95", "bCi95", "ci95", "uncertainty"))
+        ci95_val = _finite_float(
+            _pick(br, "ci95_half_width", "ci95HalfWidth", "b_ci95", "bCi95", "ci95", "b_err", "uncertainty")
+        )
 
         if ols is not None:
             if b_val is None:
@@ -267,43 +269,57 @@ def _extract_power_law_branches(
     return branches
 
 
-def _clean_dunn_segment(seg: Dict[str, Any], v_ref: float) -> Tuple[List[float], List[float], List[float], List[float], List[float], List[float]]:
+def _clean_dunn_segment(
+    seg: Dict[str, Any], v_ref: float
+) -> Tuple[List[float], List[float], List[float], List[float], List[float], List[float], List[float]]:
     raw_e = _pick(seg, "potential_v", "potentialV", "voltage_v", "voltageV", "e_v") or []
     raw_tot = _pick(seg, "total_current_ma", "totalCurrentMa", "i_total_ma", "current_ma") or []
-    raw_cap = _pick(seg, "capacitive_current_ma", "capacitiveCurrentMa", "k1_v_ma", "i_cap_ma")
-    raw_diff = _pick(seg, "diffusion_current_ma", "diffusionCurrentMa", "k2_sqrt_v_ma", "i_diff_ma")
+    raw_env = _pick(seg, "i_cap_env_ma", "iCapEnvMa", "capacitive_current_ma", "capacitiveCurrentMa", "k1_v_ma", "i_cap_ma")
+    raw_reg = _pick(seg, "i_cap_reg_ma", "iCapRegMa")
+    raw_diff = _pick(seg, "i_diff_reg_ma", "iDiffRegMa", "diffusion_current_ma", "diffusionCurrentMa", "k2_sqrt_v_ma", "i_diff_ma")
     raw_k1 = _pick(seg, "k1", "k1_values")
     raw_k2 = _pick(seg, "k2", "k2_values")
 
     ex: List[float] = []
     tot_y: List[float] = []
-    cap_y: List[float] = []
+    env_y: List[float] = []
+    reg_y: List[float] = []
     diff_y: List[float] = []
     k1_col: List[float] = []
     k2_col: List[float] = []
 
+    sqrt_v_ref = math.sqrt(v_ref) if v_ref > 0.0 else 0.0
     n_max = len(raw_e) if isinstance(raw_e, list) else 0
     for idx in range(n_max):
         fe = _finite_float(raw_e[idx])
         ftot = _finite_float(raw_tot[idx] if isinstance(raw_tot, list) and idx < len(raw_tot) else None)
         fk1 = _finite_float(raw_k1[idx] if isinstance(raw_k1, list) and idx < len(raw_k1) else None)
         fk2 = _finite_float(raw_k2[idx] if isinstance(raw_k2, list) and idx < len(raw_k2) else None)
-        fcap = _finite_float(raw_cap[idx] if isinstance(raw_cap, list) and idx < len(raw_cap) else None)
-        if fcap is None and fk1 is not None and v_ref > 0.0:
-            fcap = fk1 * v_ref
-        if fe is None or ftot is None or fcap is None:
+        freg = _finite_float(raw_reg[idx] if isinstance(raw_reg, list) and idx < len(raw_reg) else None)
+        if freg is None and fk1 is not None and v_ref > 0.0:
+            freg = fk1 * v_ref
+        fenv = _finite_float(raw_env[idx] if isinstance(raw_env, list) and idx < len(raw_env) else None)
+        if fenv is None and freg is not None:
+            fenv = freg
+        if freg is None and fenv is not None:
+            freg = fenv
+        if fe is None or ftot is None or fenv is None or freg is None:
             continue
         fdiff = _finite_float(raw_diff[idx] if isinstance(raw_diff, list) and idx < len(raw_diff) else None)
         if fdiff is None:
-            fdiff = ftot - fcap
+            if fk2 is not None and sqrt_v_ref > 0.0:
+                fdiff = fk2 * sqrt_v_ref
+            else:
+                fdiff = ftot - freg
 
         ex.append(fe)
         tot_y.append(ftot)
-        cap_y.append(fcap)
+        env_y.append(fenv)
+        reg_y.append(freg)
         diff_y.append(fdiff)
-        k1_col.append(fk1 if fk1 is not None else (fcap / v_ref if v_ref > 0 else float("nan")))
-        k2_col.append(fk2 if fk2 is not None else (fdiff / math.sqrt(v_ref) if v_ref > 0 else float("nan")))
-    return ex, tot_y, cap_y, diff_y, k1_col, k2_col
+        k1_col.append(fk1 if fk1 is not None else (freg / v_ref if v_ref > 0 else float("nan")))
+        k2_col.append(fk2 if fk2 is not None else (fdiff / sqrt_v_ref if sqrt_v_ref > 0 else float("nan")))
+    return ex, tot_y, env_y, reg_y, diff_y, k1_col, k2_col
 
 
 def _extract_dunn_grid(cv: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -313,26 +329,63 @@ def _extract_dunn_grid(cv: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     v_ref = _finite_float(_pick(raw_dunn, "reference_scan_rate_mv_s", "referenceScanRateMvS", "scan_rate_mv_s", "v_ref_mv_s"))
     if v_ref is None or v_ref <= 0.0:
         v_ref = 1.0
-    cap_frac = _finite_float(_pick(raw_dunn, "capacitive_fraction_pct", "capacitiveFractionPct", "cap_ratio_pct"))
+    cap_frac = _finite_float(
+        _pick(raw_dunn, "capacitive_fraction_pct", "capacitiveFractionPct", "bounded_cap_pct", "cap_ratio_pct")
+    )
+    raw_cap_frac = _finite_float(
+        _pick(raw_dunn, "raw_capacitive_fraction_pct", "rawCapacitiveFractionPct")
+    )
 
     an_seg = raw_dunn.get("anodic")
     ca_seg = raw_dunn.get("cathodic")
+    if not isinstance(an_seg, dict) and not isinstance(ca_seg, dict) and isinstance(raw_dunn.get("potential_v"), list):
+        if isinstance(raw_dunn.get("i_total_anodic_ma"), list):
+            an_seg = {
+                "potential_v": raw_dunn.get("potential_v"),
+                "total_current_ma": raw_dunn.get("i_total_anodic_ma"),
+                "i_cap_env_ma": raw_dunn.get("i_cap_anodic_ma"),
+                "i_cap_reg_ma": raw_dunn.get("i_cap_reg_anodic_ma"),
+                "i_diff_reg_ma": raw_dunn.get("i_diff_anodic_ma"),
+                "k1": raw_dunn.get("k1_anodic"),
+                "k2": raw_dunn.get("k2_anodic"),
+            }
+        if isinstance(raw_dunn.get("i_total_cathodic_ma"), list):
+            ca_seg = {
+                "potential_v": raw_dunn.get("potential_v"),
+                "total_current_ma": raw_dunn.get("i_total_cathodic_ma"),
+                "i_cap_env_ma": raw_dunn.get("i_cap_cathodic_ma"),
+                "i_cap_reg_ma": raw_dunn.get("i_cap_reg_cathodic_ma"),
+                "i_diff_reg_ma": raw_dunn.get("i_diff_cathodic_ma"),
+                "k1": raw_dunn.get("k1_cathodic"),
+                "k2": raw_dunn.get("k2_cathodic"),
+            }
+
+    empty_seg: Tuple[List[float], List[float], List[float], List[float], List[float], List[float], List[float]] = (
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+    )
     if isinstance(an_seg, dict) or isinstance(ca_seg, dict):
-        a_res = _clean_dunn_segment(an_seg, v_ref) if isinstance(an_seg, dict) else ([], [], [], [], [], [])
-        c_res = _clean_dunn_segment(ca_seg, v_ref) if isinstance(ca_seg, dict) else ([], [], [], [], [], [])
+        a_res = _clean_dunn_segment(an_seg, v_ref) if isinstance(an_seg, dict) else empty_seg
+        c_res = _clean_dunn_segment(ca_seg, v_ref) if isinstance(ca_seg, dict) else empty_seg
         if a_res[0] and c_res[0]:
             ex = a_res[0] + [float("nan")] + c_res[0]
             tot_y = a_res[1] + [float("nan")] + c_res[1]
-            cap_y = a_res[2] + [float("nan")] + c_res[2]
-            diff_y = a_res[3] + [float("nan")] + c_res[3]
-            k1_c = a_res[4] + [float("nan")] + c_res[4]
-            k2_c = a_res[5] + [float("nan")] + c_res[5]
+            env_y = a_res[2] + [float("nan")] + c_res[2]
+            reg_y = a_res[3] + [float("nan")] + c_res[3]
+            diff_y = a_res[4] + [float("nan")] + c_res[4]
+            k1_c = a_res[5] + [float("nan")] + c_res[5]
+            k2_c = a_res[6] + [float("nan")] + c_res[6]
         elif a_res[0]:
-            ex, tot_y, cap_y, diff_y, k1_c, k2_c = a_res
+            ex, tot_y, env_y, reg_y, diff_y, k1_c, k2_c = a_res
         else:
-            ex, tot_y, cap_y, diff_y, k1_c, k2_c = c_res
+            ex, tot_y, env_y, reg_y, diff_y, k1_c, k2_c = c_res
     else:
-        ex, tot_y, cap_y, diff_y, k1_c, k2_c = _clean_dunn_segment(raw_dunn, v_ref)
+        ex, tot_y, env_y, reg_y, diff_y, k1_c, k2_c = _clean_dunn_segment(raw_dunn, v_ref)
 
     finite_cnt = sum(1 for x, y in zip(ex, tot_y) if math.isfinite(x) and math.isfinite(y))
     if finite_cnt < 2:
@@ -340,9 +393,12 @@ def _extract_dunn_grid(cv: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {
         "v_ref": v_ref,
         "cap_frac_pct": cap_frac,
+        "raw_cap_frac_pct": raw_cap_frac,
         "e_v": ex,
         "i_tot": tot_y,
-        "i_cap": cap_y,
+        "i_cap": env_y,
+        "i_cap_env": env_y,
+        "i_cap_reg": reg_y,
         "i_diff": diff_y,
         "k1": k1_c,
         "k2": k2_c,
@@ -759,7 +815,7 @@ def _build_cv_section(
         wb_dn.name = "CvDunnGrid"
         wks_dn = wb_dn[0]
         wks_dn.name = "CvDunnGrid"
-        wks_dn.cols = 6
+        wks_dn.cols = 7
 
         v_ref = dunn["v_ref"]
         cap_frac = dunn["cap_frac_pct"]
@@ -767,10 +823,11 @@ def _build_cv_section(
 
         wks_dn.from_list(0, dunn["e_v"], lname="Potential", units="V", comments=v_cmt, axis="X")
         wks_dn.from_list(1, dunn["i_tot"], lname="Total Current", units="mA", comments=v_cmt, axis="Y")
-        wks_dn.from_list(2, dunn["i_cap"], lname="Capacitive Current k1(E)v", units="mA", comments=v_cmt, axis="Y")
-        wks_dn.from_list(3, dunn["i_diff"], lname="Diffusion Current k2(E)v^(1/2)", units="mA", comments=v_cmt, axis="Y")
-        wks_dn.from_list(4, dunn["k1"], lname="k1(E)", units="mA s mV^-1", comments="Capacitive coeff", axis="N")
-        wks_dn.from_list(5, dunn["k2"], lname="k2(E)", units="mA s^(1/2) mV^(-1/2)", comments="Diffusion coeff", axis="N")
+        wks_dn.from_list(2, dunn["i_cap_env"], lname="Bounded Capacitive Envelope", units="mA", comments=f"{v_cmt} | Clamped to measured loop", axis="Y")
+        wks_dn.from_list(3, dunn["i_cap_reg"], lname="Capacitive Current k1(E)v", units="mA", comments=f"{v_cmt} | OLS regression", axis="Y")
+        wks_dn.from_list(4, dunn["i_diff"], lname="Diffusion Current k2(E)v^(1/2)", units="mA", comments=f"{v_cmt} | OLS regression", axis="Y")
+        wks_dn.from_list(5, dunn["k1"], lname="k1(E)", units="mA s mV^-1", comments="Capacitive coeff (F)", axis="N")
+        wks_dn.from_list(6, dunn["k2"], lname="k2(E)", units="mA s^(1/2) mV^(-1/2)", comments="Diffusion coeff", axis="N")
 
         gp_dn = op.new_graph(lname="CV_Dunn_Capacitive_Contribution", template="origin")
         gp_dn.name = "G3CvDunn"
@@ -809,7 +866,7 @@ def _build_cv_section(
         cap_tag = f" ({cap_frac:.1f}%)" if cap_frac is not None and math.isfinite(cap_frac) else ""
         dn_leg_lines = [
             legend_entry(1, f"Total Current ({v_ref:g} mV s\\+(-1))", preset),
-            legend_entry(2, f"Capacitive \\i(k)\\-(1)(\\i(E))\\i(v){cap_tag}", preset),
+            legend_entry(2, f"Capacitive Envelope{cap_tag}", preset),
         ]
         dn_leg_text = "\r\n".join(dn_leg_lines)
         dn_fsize = max(14, preset.legend_pt - 2)

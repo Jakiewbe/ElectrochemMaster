@@ -1,5 +1,6 @@
 import { sha256Hex } from '../../science/hash';
 import { median } from '../../science/math/statistics';
+import { createWallClockSecondParser } from '../../science/time';
 import type { CaSourceFormat, CaTransientDataset } from '../../science/transference';
 import { isBiologicMptBytes } from '../biologic/mpt';
 import { parseLocalizedNumber } from '../shared';
@@ -719,8 +720,11 @@ function parseChiCaText(
   }
   if (tCol === -1) throw new Error(`CHI 恒电位文件未找到时间列 (Time/sec): ${fileName}`);
 
-  const parseNum = (raw: string | undefined): number =>
-    raw === undefined ? Number.NaN : delimiter === ',' ? Number(raw.trim()) : parseLocalizedNumber(raw);
+  const parseNum = (raw: string | undefined): number => {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return Number.NaN;
+    return delimiter === ',' ? Number(trimmed) : parseLocalizedNumber(trimmed);
+  };
 
   const rawTimeS: number[] = [];
   const rawCurrentA: number[] = [];
@@ -939,8 +943,12 @@ function parseGenericTabularCa(
     throw new Error(`${CYCLING_STEP_CA_REJECTED_MESSAGE}: ${fileName}`);
   }
 
-  const parseNum = (raw: string | undefined): number =>
-    raw === undefined ? Number.NaN : delimiter === ',' ? Number(raw.trim()) : parseLocalizedNumber(raw);
+  const parseNum = (raw: string | undefined): number => {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return Number.NaN;
+    return delimiter === ',' ? Number(trimmed) : parseLocalizedNumber(trimmed);
+  };
+  const toRebasedTimeS = createWallClockSecondParser(cols.tScale);
 
   const rawTimeS: number[] = [];
   const rawCurrentA: number[] = [];
@@ -953,7 +961,7 @@ function parseGenericTabularCa(
     const tVal = parseNum(cells[cols.tCol]);
     const iVal = parseNum(cells[cols.iCol]);
     if (!Number.isFinite(tVal) || !Number.isFinite(iVal)) continue;
-    rawTimeS.push(tVal * cols.tScale);
+    rawTimeS.push(toRebasedTimeS(cells[cols.tCol], tVal));
     rawCurrentA.push(iVal * cols.iScale);
     if (rawPotentialV && cols.eCol >= 0) {
       const eVal = parseNum(cells[cols.eCol]);

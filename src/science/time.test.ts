@@ -25,10 +25,28 @@ describe('decimal time parsing', () => {
     });
   });
 
-  it('rejects non-aligned, negative, and malformed elapsed times', () => {
+  it('rejects non-aligned, negative, malformed, and unbounded-exponent elapsed times', () => {
     expect(() => parseDecimalTimeToTicks('0.000000001', 10n)).toThrow(/not aligned/);
     expect(() => parseDecimalTimeToTicks('-1', 1_000_000_000n)).toThrow(/negative/);
     expect(() => parseDecimalTimeToTicks('1,25', 1_000_000n)).toThrow(/Invalid decimal/);
+    expect(() => parseDecimalParts('1e999999999')).toThrow(/outside the supported range/);
+    expect(() => parseDecimalTimeToTicks('1e1001', 1n)).toThrow(/outside the supported range/);
+  });
+});
+
+describe('createWallClockSecondParser (I07)', async () => {
+  const { createWallClockSecondParser } = await import('./time');
+
+  it('rebases large Unix epoch timestamps via BigInt nanoseconds without ULP drift while leaving relative times untouched', () => {
+    const parseEpoch = createWallClockSecondParser(1);
+    expect(parseEpoch('1733320000.0005', 1733320000.0005)).toBe(0);
+    expect(parseEpoch('1733320000.0010', 1733320000.001)).toBeCloseTo(0.0005, 12);
+    expect(parseEpoch('1733320002.5005', 1733320002.5005)).toBeCloseTo(2.5, 12);
+
+    const parseRel = createWallClockSecondParser(1);
+    expect(parseRel('-2.0', -2.0)).toBe(-2.0);
+    expect(parseRel('0.0', 0.0)).toBe(0.0);
+    expect(parseRel('10.5', 10.5)).toBe(10.5);
   });
 });
 

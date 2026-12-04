@@ -4,7 +4,7 @@ import type {
   RestEndSensitivityAuditV1,
 } from '../contracts';
 import { aggregateUniqueTicks, nanosecondsToSeconds, type AggregatedTick } from './aggregation';
-import { theilSenRegression } from '../math/statistics';
+import { arrayMax, arrayMin, theilSenRegression } from '../math/statistics';
 import { GITT_QC_POLICY_V1 as POLICY } from './policy';
 
 export type RestEndSensitivityWindow = 'current' | '15min' | '5min';
@@ -59,7 +59,7 @@ function difference(left: number | null, right: number | null): number | null {
 
 function robustSpread(values: Array<number | null>): number | null {
   const finiteValues = values.filter((value): value is number => finite(value));
-  return finiteValues.length >= 2 ? Math.max(...finiteValues) - Math.min(...finiteValues) : null;
+  return finiteValues.length >= 2 ? arrayMax(finiteValues) - arrayMin(finiteValues) : null;
 }
 
 /**

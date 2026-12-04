@@ -108,30 +108,49 @@ export function resolveCurveSignMultiplier(
   return { signMultiplier: desired * stored === -1 ? -1 : 1, effectiveSignConvention };
 }
 
-function selectTargetCycle(
+function selectTargetCycleWithMeta(
   cycles: readonly CvCycleData[],
   mode: CvSuiteConfig['targetCycleMode'],
   customCycleNumber: number,
   perCurveCycle?: number | null,
-): CvCycleData | null {
-  if (cycles.length === 0) return null;
+): { cycle: CvCycleData | null; fallbackWarning: string | null } {
+  if (cycles.length === 0) return { cycle: null, fallbackWarning: null };
   if (perCurveCycle !== null && perCurveCycle !== undefined && Number.isInteger(perCurveCycle)) {
     const exact = cycles.find((c) => c.cycleNumber === perCurveCycle);
-    if (exact) return exact;
+    if (exact) return { cycle: exact, fallbackWarning: null };
+    const fallback = cycles[Math.max(0, Math.min(cycles.length - 1, Math.trunc(perCurveCycle) - 1))];
+    return {
+      cycle: fallback,
+      fallbackWarning: `cycle_fallback: 指定单曲线圈号 #${perCurveCycle} 不存在，已回退使用圈号 #${fallback.cycleNumber}。`,
+    };
   }
   if (mode === 'cycle_1') {
-    return cycles.find((c) => c.cycleNumber === 1) ?? cycles[0];
+    return { cycle: cycles[0], fallbackWarning: null };
   }
   if (mode === 'custom') {
     const exact = cycles.find((c) => c.cycleNumber === customCycleNumber);
-    if (exact) return exact;
-    return cycles[Math.max(0, Math.min(cycles.length - 1, Math.trunc(customCycleNumber) - 1))];
+    if (exact) return { cycle: exact, fallbackWarning: null };
+    const fallback = cycles[Math.max(0, Math.min(cycles.length - 1, Math.trunc(customCycleNumber) - 1))];
+    return {
+      cycle: fallback,
+      fallbackWarning: `cycle_fallback: 目标圈号 #${customCycleNumber} 不存在，已回退使用圈号 #${fallback.cycleNumber}。`,
+    };
   }
-  for (let i = cycles.length - 1; i >= 0; i -= 1) if (cycles[i].isComplete) return cycles[i];
   for (let i = cycles.length - 1; i >= 0; i -= 1) {
-    if (cycles[i].anodic.potentialV.length >= 2 && cycles[i].cathodic.potentialV.length >= 2) return cycles[i];
+    if (cycles[i].isComplete) return { cycle: cycles[i], fallbackWarning: null };
   }
-  return cycles[0];
+  for (let i = cycles.length - 1; i >= 0; i -= 1) {
+    if (cycles[i].anodic.potentialV.length >= 2 && cycles[i].cathodic.potentialV.length >= 2) {
+      return {
+        cycle: cycles[i],
+        fallbackWarning: `cycle_fallback: 未找到完整闭合 CV 循环，已回退使用非完整双向扫描圈 #${cycles[i].cycleNumber}。`,
+      };
+    }
+  }
+  return {
+    cycle: cycles[0],
+    fallbackWarning: `cycle_fallback: 未找到完整双向 CV 循环，已回退使用首段扫描圈 #${cycles[0].cycleNumber}。`,
+  };
 }
 
 function buildMonotoneAscendingProfile(
@@ -822,7 +841,12 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
       config.signConvention,
       validOv?.signConventionOverride,
     );
-    const targetCycle = selectTargetCycle(curve.cycles, config.targetCycleMode, config.customCycleNumber, validOv?.customCycleNumber);
+    const { cycle: targetCycle, fallbackWarning: cycleFallbackWarning } = selectTargetCycleWithMeta(
+      curve.cycles,
+      config.targetCycleMode,
+      config.customCycleNumber,
+      validOv?.customCycleNumber,
+    );
 
     const scaleArr = (arr: readonly number[]) => (signMultiplier === 1 ? [...arr] : arr.map((v) => (v === 0 ? 0 : -v)));
     const trace = (src?: { potentialV: number[]; currentA: number[] }) =>
@@ -852,6 +876,10 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
       warnings.push('missing_scan_rate: 未检测到有效扫速 v (mV/s)，请在曲线列表中手动填写扫速后纳入拟合。');
     }
     if (warnings.some((w) => w.includes('scan_rate_mismatch'))) qcStatus = mergeQc(qcStatus, 'review');
+    if (cycleFallbackWarning) {
+      qcStatus = mergeQc(qcStatus, 'review');
+      warnings.push(cycleFallbackWarning);
+    }
     for (const pk of [anodicPeak, cathodicPeak]) {
       if (pk?.baselineFallbackReason) {
         qcStatus = mergeQc(qcStatus, 'review');
