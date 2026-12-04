@@ -4,7 +4,7 @@
   <br />
 
   <p>
-    <img src="https://img.shields.io/badge/Version-0.5.1-0ea5e9?style=flat-square" alt="Version 0.5.1" />
+    <img src="https://img.shields.io/badge/Version-0.6.0-0ea5e9?style=flat-square" alt="Version 0.6.0" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-2563eb?style=flat-square" alt="Platform Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/Stack-Tauri%20v2%20%C2%B7%20Rust%20%C2%B7%20React%2019-0f766e?style=flat-square" alt="Stack" />
     <a href="./docs/GITT_DCR_AUDIT.md"><img src="https://img.shields.io/badge/Oracle%20Verified-%E2%89%A4%201e--14-059669?style=flat-square" alt="Math Oracle Verified" /></a>
@@ -13,23 +13,23 @@
 
   <p>
     <strong>面向电池与电化学界面动力学研究的离线原生桌面科学工作台</strong><br />
-    <sub>将分散于辰华 (CHI)、ZView、MATLAB DRTtools、新威 (Neware) / 蓝电 (LAND) / 生物逻辑 (BioLogic)、Excel 与 OriginPro 的数据处理链路收敛至同一套确定性计算底座</sub>
+    <sub>在同一套确定性计算底座内贯通辰华 (CHI)、新威 (Neware)、蓝电 (LAND)、BioLogic 与通用表格数据解析、五大动力学工作台建模及可编辑 OriginPro (.opju) 工程交付</sub>
   </p>
 
   <p>
-    <a href="#界面与功能预览">界面预览</a> ·
-    <a href="#核心特性概览">核心特性</a> ·
+    <a href="#五大专业分析工作台">五大工作台</a> ·
+    <a href="#五大工作台能力矩阵">能力矩阵</a> ·
     <a href="#数据流与模块架构">架构总览</a> ·
-    <a href="#四大工作台功能详解">工作台详解</a> ·
     <a href="#核心算法与数学口径">数学口径</a> ·
-    <a href="#环境要求与快速上手">快速上手</a> ·
+    <a href="#支持仪器与归档格式">支持格式</a> ·
+    <a href="#环境要求与验证流程">快速上手</a> ·
     <a href="./docs/GITT_DCR_AUDIT.md">算法审计报告</a>
   </p>
 </div>
 
-| 仪器二进制与通用表格直读 | Rust + TS 双核确定性精算 | 出版级可编辑工程一键交付 |
+| 多仪器二进制与表格原生直读 | Rust + TypeScript 双核确定性引擎 | OriginPro `.opju` 跨模块原生导出 |
 | :--- | :--- | :--- |
-| 原生直读辰华 `.bin`（`IMP` / `CP` / `ISTEP`）、新威 `.ndax`、蓝电 `.cex`、BioLogic `.mpt` 及标准化 `.csv` / `.txt` / `.tsv` / `.xlsx` 脉冲表，免除手工导出文本与跨表拼接。 | Rust `eismaster-core` 驱动 CNLS 等效电路拟合、Lin-KK 检验与免 MATLAB 原生 DRT；TypeScript 脉冲核覆盖 24 种材料体系与多几何口径，经双独立 Python Oracle（`reference_oracles.py` + `multi_chemistry_oracle.py`）机器精度校验（误差 $\le 10^{-14}$ ）。 | 内建隔离 Python 3.11 桥接环境，本机直出多图层可编辑 **OriginPro `.opju`**（含期刊版式、3D 瀑布图、2D 云图与拟合方程标注）及溯源 `.xlsx`。 |
+| 直接解析辰华 `.bin`（`IMP` / `CP` / `ISTEP`）、新威 `.ndax` / `.ndc`、蓝电 `.cex`、BioLogic `.mpt` 及标准化 `.txt` / `.csv` / `.tsv` / `.xlsx` 实验记录，免除手工文本转换与跨表拼接。 | Rust `eismaster-core` 执行 CNLS 等效电路与自定义 AST 拟合、传输线模型（TLM）、Schönleber Lin-KK 检验、原生 Gaussian-RBF L-DRT 反演与 CC 拼接；TypeScript `src/science` 覆盖 24 种材料预设 GITT / DCR / HPPC、长循环 SG ICA/DVA、多扫速 CV / Dunn / 变温 Randles–Ševčík、Bruce–Vincent $t_+$ 、平面 Wen-1979 PITT 及跨模态共电位 $D(E)$ 与 Arrhenius 分析，核心算子经独立 Python Oracle 校验（相对误差 $\le 10^{-14}$ ）。 | 内置隔离 Python 3.11 运行时与三路 COM 桥接引擎（`export_eis_origin.py`、`export_pulse_origin.py`、`export_kinetics_origin.py`），本机直出覆盖 EIS、脉冲、循环/CV/$t_+$/PITT 与跨表征模块的分组可编辑 **OriginPro `.opju`** 工程（含 `Classic Heavy`、`ACS Modern`、`Nature Clean` 三套期刊版式）及多工作表溯源 `.xlsx`。 |
 
 <p align="center">
   <img src="./docs/images/eis-workbench.png" alt="ElectrochemMaster EIS & DRT Workbench" width="100%" />
@@ -37,31 +37,39 @@
 
 ---
 
-## 界面与功能预览
+## 五大专业分析工作台
 
-### 1. 脉冲扩散动力学分析 (`GITT`)
-支持新威 `.ndax`、蓝电 `.cex`（含 1–7 档分步电流量程溯源）、BioLogic `.mpt` 与标准化 `.csv` / `.txt` / `.tsv` / `.xlsx` 脉冲表直读，并内置 24 种材料体系预设与按文件自动匹配；支持单/双面平面等效厚度与球形颗粒（ $L = R_p / 3$ ）双几何口径、充放电双向分支拆分、疑似两相平台自动提示及无模型伴随极化指标（瞬态 $iR$ 压降、非欧姆扩散极化 $\eta_{\text{diff}}$ ），同时可交互勾选曲线显隐、独显（Solo）与选择性同步导出。
+### 1. 交流阻抗与弛豫时间分布 (`EIS & DRT`)
+集成严格 `1:1` 等比例 Nyquist 图、Bode 图与相对残差图，提供 Levenberg–Marquardt CNLS 复数非线性最小二乘拟合（内置单/双弧与 `Auto` 简约性判别，以及支持 `R / C / L / Q / W / Wo / Ws / Tlm / Tlms / Tlmf / Tlmsf` 11 类基元与 `@Id` 参数共享的 `custom:` 自定义串并联电路 AST 实时语法校验与 SVG 拓扑图预览）、De Levie / Bisquert 多孔电极传输线模型（TLM）、低频 Warburg 扩散系数 $D_W$ 、Hsu–Mansfeld 与 Brug 等效电容 $C_{\text{eff}}$ 、复数电容谱 $C^*(\omega)$ 、变温电导率 $\sigma(T)$ 与 Arrhenius 活化能 $E_a$ 、兼容阻塞尾段的 Schönleber 线性 Kramers–Kronig（Lin-KK）检验，以及免 MATLAB 原生 Gaussian-RBF 电感耦合 L-DRT 反演（含 GCV 与 L-curve 自动正则化寻优）。
 
-<p align="center">
-  <img src="./docs/images/pulse-gitt-workbench.png" alt="ElectrochemMaster GITT Workbench" width="98%" />
-</p>
-
-### 2. 直流内阻时间–电压与演变对比 (`DCR / HPPC`)
-自动识别单脉冲多时刻 DCIR（`1s` / `2s` / `5s` / `10s` / `18s` / `30s` / `pulse_end`，含纳秒级容差匹配与未知切换延迟最坏边界护栏）、充放双向 HPPC 配对与两电流终止电压差分协议，默认剔除首段开路静置以对齐多测试仪放电零点（可一键切换原始总时间或脉冲区局部放大），同步绘制多样品 $E\text{-}t$ 曲线与 DCR / HPPC 演变趋势。
+### 2. 脉冲扩散与内阻动力学 (`GITT & DCR / HPPC`)
+内置 24 种电池材料体系预设与按文件自动适配。**GITT 模块**同时支持单/双面平面致密厚度与球形活性颗粒（ $L = R_p / 3$ ）双几何口径 Weppner–Huggins 求解、充放电双向分支拆分、疑似两相平台标注及瞬态欧姆压降 $\Delta E_{iR}$ / 非欧姆扩散极化 $\eta_{\text{diff}}$ 提取。**DCR / HPPC 模块**支持单脉冲多时刻 DCIR（`first_sample` / `1s` / `2s` / `5s` / `10s` / `18s` / `30s` / `pulse_end`，纳秒整数时间容差匹配与未知切换延迟双侧边界护栏）、双向 HPPC 配对与两电流终止电压差分 DCR，并提供曲线显隐切换、独显（Solo）与选择性同步导出。
 
 <p align="center">
-  <img src="./docs/images/dcr-workbench.png" alt="ElectrochemMaster DCR Workbench" width="98%" />
+  <img src="./docs/images/pulse-gitt-workbench.png" alt="ElectrochemMaster GITT Workbench" width="49%" />
+  <img src="./docs/images/dcr-workbench.png" alt="ElectrochemMaster DCR Workbench" width="49%" />
 </p>
 
-### 3. 恒流充放电分段自动拼接与微分容量 (`CHI CC`)
-自动过滤同目录阻抗谱并按样品与充放电方向串联辰华分段 `CP` / `ISTEP` 记录，支持比容量归一化与 $\mathrm{d}Q/\mathrm{d}V$ 微分容量峰位分析。
+### 3. 循环与伏安动力学 (`Kinetics`：`循环与倍率` · `多扫速 CV` · `迁移数 t+` · `平面 PITT`)
+在同一工作台内集成四类核心电极与电解质动力学方法：
+- **长循环与倍率性能 + 增量容量/差分电压 (`ICA / DVA`)**：自动识别单步清零、单圈清零、跨圈累计容量差分与电流积分四类测试仪记录范式，计算库仑效率（CE）、分支独立积分能量效率（EE）、容量保持率与低倍率恢复率，并在等间距网格上通过二阶 Savitzky–Golay 解析导数提取 $\mathrm{d}Q/\mathrm{d}V$（ICA）与 $\mathrm{d}V/\mathrm{d}Q$（DVA）特征峰。
+- **多扫速循环伏安 (`Multi-Scan CV`)**：支持零电流与切线外推峰电流基线扣除、幂律关系 $i_p = a v^b$ 双对数回归（含小样本精确 Student-$t$ 95% 置信区间）、Trasatti–Dunn 电容/扩散电流分离 $i(E, v) = k_1(E)v + k_2(E)v^{1/2}$（同步给出非负包络约束与未截断线性回归），以及任意温度 $T$ 下的 Randles–Ševčík 扩散系数 $D_{\text{CV}}$ 。
+- **Bruce–Vincent 阳离子迁移数 (`t+`)**：联立小偏压恒电位极化电流瞬态（初始电流 $I_0$ 短时对数回归外推与稳态窗口 $I_{ss}$ 漂移审计）与配对极化前后 EIS 界面阻抗 $R_0, R_{ss}$ ，按 Evans–Vincent–Bruce 方程求解未截断迁移数 $t_+$ 。
+- **平面有限厚薄膜电位阶跃 (`Planar Wen-1979 PITT`)**：自动跳过阶跃初期双电层 RC 尖峰与欧姆受限区，提取短时 Cottrell 平台 $I\sqrt{t}$（反演 $D_{\text{short}}$ ）与长时第一本征模单指数衰减 $\ln\lvert I\rvert\text{-}t$（反演 $D_{\text{long}}$ ），内置无量纲扩散时间 $\theta = D t / L^2$ 耗尽区门禁与未完全弛豫电量审计。
+
+<p align="center">
+  <img src="./docs/images/kinetics-workbench.png" alt="ElectrochemMaster Kinetics Workbench" width="98%" />
+</p>
+
+### 4. 恒流充放电分段拼接 (`CHI CC`)
+自动过滤同目录阻抗谱并按样品标识与充放电方向串联辰华多段 `CP` / `ISTEP` 二进制记录，消除开路静置与电压回弹伪影，输出连续比容量曲线与微分容量 $\mathrm{d}Q/\mathrm{d}V$ 图谱。
 
 <p align="center">
   <img src="./docs/images/cc-workbench.png" alt="ElectrochemMaster CHI CC Workbench" width="98%" />
 </p>
 
-### 4. 跨表征共电位动力学联合 (`Cross-Modal`)
-自动关联会话内的原位/准原位 EIS 拟合阻抗（ $R_{\mathrm{s}}, R_{\mathrm{SEI}}, R_{\mathrm{ct}}$ ）、GITT 表观扩散系数 $D_{\text{app}}(E)$ 与恒流充放电（CC）电位曲线，在同一电位坐标轴下直观揭示界面电荷转移与体相扩散的协同演变。
+### 5. 跨表征共电位动力学联合 (`Cross-Modal`)
+在统一电位坐标轴下关联原位/准原位 EIS 界面阻抗（ $R_{\mathrm{s}}, R_{\mathrm{SEI}}, R_{\mathrm{ct}}$ ）、恒流充放电电压曲线及多方法表观扩散系数 $D(E)$（汇集 GITT $D_{\text{ep}}/D_{\text{reg}}$ 、平面 PITT $D_{\text{short}}/D_{\text{long}}$ 正反扫迟滞分支、同样品组 EIS 低频 Warburg $D_W$ 与 CV 峰电位 $D_{\text{CV}}$ ，支持交互式序列显隐切换、自适应坐标重缩放与同心非遮挡标记），同时提供多温度阻抗谱体相离子电导率 Arrhenius 活化能联合分析。
 
 <p align="center">
   <img src="./docs/images/cross-modal-workbench.png" alt="ElectrochemMaster Cross-Modal Kinetics Workbench" width="98%" />
@@ -69,138 +77,190 @@
 
 ---
 
-## 核心特性概览
+## 五大工作台能力矩阵
 
-- **多仪器二进制与通用脉冲表直读**：直接解析辰华 CHI `.bin`（`IMP` / `CP` / `ISTEP`）、`.txt` / `.csv`、新威 Neware `.ndax`、蓝电 LAND `.cex`（含 1–7 档分步电流量程识别与孤立 `0x33` 毛刺记录过滤）、BioLogic EC-Lab `.mpt` 以及标准化 `.csv` / `.txt` / `.tsv` / `.xlsx` 脉冲数据；内置 6 套多化学体系合成示例数据（NCM811 扣电双向 GITT、LFP 两相平台 GITT、石墨负极双向 GITT、钠电硬碳负极 GITT、扣电多电位单脉冲 DCIR、整芯双向 HPPC）供一键验证。
-- **确定性双核科学引擎与多体系物理适配**：
-  - **Rust 高性能阻抗核 (`eismaster-core`)**：复数非线性最小二乘（CNLS）等效电路拟合、自动单/双弧稳定性判别、Schönleber 线性 Kramers–Kronig（Lin-KK）有效性检验、免 MATLAB 原生 Gaussian-RBF 弛豫时间分布（DRT）反演。
-  - **TypeScript 多体系脉冲引擎 (`src/science` & `src/product`)**：覆盖 24 种内置材料预设（一次 $\text{CF}_x$ / $\text{MnO}_2$ 、锂电正负极、钠电正负极、固态复合物、锂硫、水系锌体系及自定义材料）并按文件自动匹配；支持单/双面平面等效厚度与球形颗粒（ $L = R_p / 3$ ）双几何口径、短脉冲自适应早期 $\sqrt{t}$ 回归窗、稀疏采样静置尾段自适应回退、两相平台疑似标注与无模型伴随极化指标、未知切换延迟最坏边界护栏，以及单脉冲多时刻 DCIR / 双向 HPPC / 两电流差分 DCR；核心算子经双独立 Python Oracle（`reference_oracles.py` + `multi_chemistry_oracle.py`）机器精度校验（相对误差 $\le 10^{-14}$ ，详见 [docs/GITT_DCR_AUDIT.md](./docs/GITT_DCR_AUDIT.md)）。
-- **克制一致的工作台布局与选择性同步导出**：依据 [DESIGN.md](./DESIGN.md) 规范锁定浅层级容器与 90% 中性色视觉基线，支持深色仪器态 / 白底论文态双画布切换、多样品叠加对比、单曲线显隐切换、`Alt + 单击` / `双击` 独显（Solo）、反选，并可在导出 `.xlsx` 与 `.opju` 时自由选择「仅导出当前勾选曲线」或「导出全部已分析样品」。
-- **开箱即用的跨机 OriginPro `.opju` 原生导出**：安装包内建硬件隔离的嵌入式 Python 3.11 桥接环境（不受目标电脑 Conda / ChemOffice 等环境变量干扰），在本机装有 OriginPro 2024+ 时可直接生成含完整数据表、分组图层、3D 瀑布图、2D 云图及拟合公式箭头标注的可编辑 `.opju` 工程，内置 `Classic Heavy`、`ACS Modern`、`Nature Clean` 三套期刊版式预设。
-- **防损坏统一工程归档 (`.ecproject`)**：采用 DEFLATE 流式压缩与同目录临时文件分块原子写入，支持跨 EIS / GITT / DCR / CC / 跨表征全模块会话状态保存与意外截断工程自动恢复。
+| 工作台 | 支持输入格式 | 核心科学分析能力 | 导出产物（`.xlsx` / `.csv` / `.opju`） |
+| :--- | :--- | :--- | :--- |
+| **交流阻抗与弛豫谱 (`EIS & DRT`)** | CHI `.bin` (`IMP`)、BioLogic `.mpt` (`PEIS` / `GEIS`)、带表头或三列 `.txt` / `.csv` / `.tsv`（自动识别 `-Z''` 符号与 `mΩ`–`GΩ` / `kHz`–`MHz` 单位） | `1:1` Nyquist / Bode / 残差图；单/双弧、`Auto`、De Levie / Bisquert TLM 与 `custom:` 11 基元串并联 AST 拟合（含比例步长中心差分置信区间）；低频 Warburg $D_W$ 、Hsu–Mansfeld / Brug $C_{\text{eff}}$ 、复数电容 $C^*(\omega)$ 、电导率 $\sigma(T)$ ；阻塞感知 Schönleber Lin-KK；原生 Gaussian-RBF L-DRT（GCV / L-curve）与外部 MATLAB `DRTtools` 桥接 | `rs_rct`、`raw_plot`、`fit_overlay`、`fit_report`、`drt_peaks` / `drt_curves` 及衍生分析表 (`.xlsx`/`.csv`/`.txt`)；12 图全量 **Origin `.opju`**（竖/横 3D 瀑布图、Nyquist 叠图、 $R_{\mathrm{ct}}$ 演变图、全谱及分段 DRT 线图与等距重采样 2D 云图） |
+| **脉冲动力学 (`GITT & DCR / HPPC`)** | Neware `.ndax` / 配对 `.ndc`、LAND `.cex`（1–7 档分步量程与截断尾段审计）、BioLogic `.mpt`、标准化 `.csv` / `.txt` / `.tsv` / `.xlsx`、`.pulselab` 及 6 套内置示例 | **GITT**：24 种材料预设；平面（单/双面）与球形（ $L = R_p / 3$ ）双几何；双向分支拆分、疑似两相平台与伴随极化（ $\Delta E_{iR}, \eta_{\text{diff}}$ ）；带载 $t_0$ 锚定端点法与自适应早期 $\sqrt{t}$ 回归。<br/>**DCR / HPPC**：单脉冲多时刻 DCIR、双向 HPPC 配对与两电流差分内阻；零点对齐全程与脉冲放大 $E\text{-}t$ 叠图 | 分模块或全工程多表 `.xlsx`（含 `Common_Voltage_Range`、`Manifest` 哈希溯源与质控代码）；出版级 **Origin `.opju`**（`G1GittTrace`、`G2GittDli`、`G3Pulse`、`G4Tau`、`G4TauAll`、`D1DcrTrace`、`D1bDcrPulseZoom`、`D2DcrBar`、`D3DcrTrend`） |
+| **循环与伏安动力学 (`Kinetics`)** | Neware `.ndax`、LAND `.cex`、BioLogic `.mpt`、CHI / 通用 `.txt` / `.csv` / `.tsv` / `.xlsx` 及 4 套内置动力学示例 | **循环与倍率**：CE / EE、保持率、倍率恢复率、多圈 $V(Q)$ 与等距网格 SG 二阶解析导数 ICA ( $\mathrm{d}Q/\mathrm{d}V$ ) / DVA ( $\mathrm{d}V/\mathrm{d}Q$ )。<br/>**多扫速 CV**：基线扣峰、幂律 $b$ 值、Dunn $k_1 v + k_2 v^{1/2}$ 包络与代数分离、变温 Randles–Ševčík $D_{\text{CV}}$ 。<br/>**迁移数 $t_+$**：Evans–Vincent–Bruce 极化瞬态 + 配对 EIS $R_0, R_{ss}$ 。<br/>**平面 PITT**：Wen-1979 短时 Cottrell $D_{\text{short}}$ 与长时本征模 $D_{\text{long}}$ 及 $\theta$ 耗尽门禁 | 单子模块或四合一全套 `.xlsx`；按 Project Explorer 子目录组织的 **Origin `.opju`**（`/Cycling_ICA`：`G1CycRet`、`G2CycVq`、`G3CycIca`；`/CV_Dunn`：`G1CvLoop`、`G2CvBval`、`G3CvDunn`、`G4CvRs`；`/Transference_BV`：`G1BvIt`、`G2BvNyq`；`/PITT_Diffusion`：`G1PittDiff`、`G2PittCot`、`G3PittEig`） |
+| **恒流充放电拼接 (`CHI CC`)** | CHI `CP` / `ISTEP` `.bin` | 自动过滤同目录 EIS 谱图并防样品前缀碰撞；按样品与充放电方向串联分段记录；支持比容量归一化与防回弹微分容量 $\mathrm{d}Q/\mathrm{d}V$ | `cc_curve` 与 `cc_segments` 双工作表 (`.xlsx` / `.csv`) |
+| **跨表征动力学联合 (`Cross-Modal`)** | 会话内 EIS / GITT / PITT / CV / CC 实时汇聚 | 共电位界面阻抗 $R_{\mathrm{s}}, R_{\mathrm{SEI}}, R_{\mathrm{ct}}(E)$ 与 CC 曲线对齐；多方法 $D(E)$ 联合对比（含双向 PITT 正反扫分支拆分与跨样品离散点保护）；变温离子电导率 $\sigma(T)$ / $\sigma T$ Arrhenius 活化能拟合 | 跨表征联合工作簿 (`.xlsx`)；**Origin `.opju`** `/CrossModal_Joint`（`CmCondArrh` + `G1CmArrh`、`CmMultiDiff` + `G2CmDiff`） |
 
 ---
 
 ## 数据流与模块架构
 
+仓库遵循严格单向无环分层架构（由 `tests/architecture/architecture.guard.test.ts` 通过 TypeScript AST 与 Tarjan 强连通分量检测强制守卫，详见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)）：
+
 ```mermaid
 flowchart LR
-    subgraph Raw["原始仪器与通用脉冲数据直读"]
-        A1["辰华 CHI<br/>.bin / .txt / .csv"]
-        A2["新威 Neware<br/>.ndax"]
-        A3["蓝电 LAND<br/>.cex"]
-        A4["BioLogic / 通用表格<br/>.mpt / .csv / .txt / .tsv / .xlsx"]
+    subgraph Raw["多源仪器二进制与通用表解析 (src/adapters + eismaster-core)"]
+        A1["辰华 CHI (.bin / .txt / .csv)"]
+        A2["新威 Neware (.ndax / .ndc)"]
+        A3["蓝电 LAND (.cex)"]
+        A4["BioLogic (.mpt) 与通用表格 (.csv / .tsv / .txt / .xlsx)"]
     end
 
-    subgraph Core["确定性科学计算底座"]
-        B1["Rust eismaster-core<br/>CNLS 拟合 · Lin-KK · 原生 DRT · CC 拼接"]
-        B2["TypeScript 多体系脉冲引擎<br/>WH GITT · DCIR / HPPC / 差分 DCR · 误差与漂移审计"]
+    subgraph Core["双核确定性科学引擎"]
+        B1["Rust eismaster-core (CNLS / AST / TLM / Lin-KK / L-DRT / CC)"]
+        B2["TypeScript src/science (GITT / DCR / Cycling ICA-DVA / CV-Dunn / BV t+ / PITT / EIS Derived)"]
     end
 
-    subgraph UI["四大专业分析工作台"]
-        C1["EIS & DRT 阻抗工作台"]
-        C2["GITT & DCR / HPPC 脉冲工作台"]
-        C3["CHI CC 充放电拼接"]
-        C4["Cross-Modal 跨表征联合"]
+    subgraph Workbenches["五大专业分析工作台 (src/workspaces)"]
+        C1["1. EIS & DRT 交流阻抗"]
+        C2["2. GITT & DCR / HPPC 脉冲动力学"]
+        C3["3. Kinetics 循环 · CV · t+ · PITT"]
+        C4["4. CHI CC 恒流充放电拼接"]
+        C5["5. Cross-Modal 跨表征联合"]
     end
 
-    subgraph Out["出版级可追溯交付"]
-        D1["结构化多工作表 .xlsx / .csv"]
-        D2["原生可编辑 OriginPro .opju"]
-        D3["统一压缩工程 .ecproject"]
+    subgraph Delivery["可编辑工程与溯源交付"]
+        D1["多工作表溯源工作簿 (.xlsx / .csv)"]
+        D2["嵌入式 Python 3.11 -> OriginPro (.opju)"]
+        D3["统一流式原子归档 (.ecproject / .pulselab)"]
     end
 
-    A1 --> B1
+    A1 --> B1 & B2
     A2 --> B2
     A3 --> B2
-    A4 --> B2
-    B1 --> C1 & C3
-    B2 --> C2
-    C1 & C2 & C3 --> C4
-    C1 & C2 & C3 & C4 --> D1 & D2 & D3
+    A4 --> B1 & B2
+    B1 --> C1 & C4
+    B2 --> C1 & C2 & C3
+    C1 & C2 & C3 & C4 --> C5
+    C1 & C2 & C3 & C4 & C5 --> D1 & D2 & D3
 ```
-
----
-
-## 四大工作台功能详解
-
-| 工作台 | 支持输入格式 | 核心科学分析能力 | 导出产物 |
-| :--- | :--- | :--- | :--- |
-| **交流阻抗与弛豫谱 (`EIS & DRT`)** | CHI `.bin` (`IMP`)、`.txt`、三列 `.csv` | 严格 `1:1` 等像素比例 Nyquist 图（`ResizeObserver` 锁定）、Bode 图与残差图；常驻双分界点滑块与 `±1 点` 微调、飞点剔除；单弧 `R(QRWo)` / 双弧 `R(QR)(Q(RWo))` / `Auto` 自动稳定性判别拟合（含 95% 置信区间）；Lin-KK 稳健性检验；内置免 MATLAB 快速 DRT + 可选外部 MATLAB `DRTtools` 桥接 | 8 列汇总表 `rs_rct` + `raw_plot` + `fit_overlay` + `fit_report` + `drt_peaks` / `drt_curves` (`.xlsx`/`.csv`/`.txt`)；12 图全量 **Origin `.opju`**（竖/横 3D 阻抗瀑布图、Nyquist 拟合叠图、 $R_{\mathrm{ct}}$ 演变图、全谱及高/中/低频分段 DRT 线图与 2D 云图） |
-| **脉冲动力学 (`GITT & DCR / HPPC`)** | Neware `.ndax`、LAND `.cex`（含 1–7 档分步量程）、BioLogic `.mpt`、标准化 `.csv` / `.txt` / `.tsv` / `.xlsx`、`.pulselab` 及 6 套内置示例 | **GITT**：24 种材料预设与按文件自动匹配；平面（单/双面涂布）与球形颗粒（ $L = R_p / 3$ ）双几何模型；双向充放电分支拆分、疑似两相平台与无模型伴随极化指标（瞬态 $iR$ 压降、扩散极化 $\eta_{\text{diff}}$ ）；严格带载 $t_0$ 锚定 WH 端点法与短脉冲自适应早期 $\sqrt{t}$ 回归；缺失理论比容量时自动按库仑中点电位对齐公共电压窗口。<br/>**DCR / HPPC**：通用单脉冲多时刻（`1s` / `2s` / `5s` / `10s` / `18s` / `30s` / `pulse_end`，含纳秒容差与未知切换延迟最坏边界护栏）、双向 HPPC 配对及两电流终止电压差分内阻；默认对齐放电零点的全程/脉冲放大 $E\text{-}t$ 叠图对比 | 分模块或全工程多表 `.xlsx`（含 `Common_Voltage_Range`、`Manifest` 溯源清单及全量质控代码）；出版级 **Origin `.opju`**（`G1GittTrace`、`G2GittDli`、`G3Pulse`、`G4Tau` 单样品及多样品同色箭头方程叠加图 `G4TauAll`、`D1DcrTrace`、`D1bDcrPulseZoom`、`D2DcrBar`、`D3DcrTrend`） |
-| **恒流充放电拼接 (`CHI CC`)** | CHI `CP` / `ISTEP` `.bin` | 自动扫描文件夹内分段 `_CC_` 记录并过滤同目录 EIS 谱图；按样品标识与充放电方向时序串联为连续曲线；支持比容量归一化与微分容量 $\mathrm{d}Q/\mathrm{d}V$ 分析 | `cc_curve` 与 `cc_segments` 双工作表 (`.xlsx`) |
-| **跨表征动力学联合 (`Cross-Modal`)** | 自动汇聚会话内 EIS / GITT / CC 结果 | 自动提取文件名电位并支持手动覆盖校对；共电位轴联合绘制界面阻抗（ $R_{\mathrm{s}}, R_{\mathrm{SEI}}, R_{\mathrm{ct}}$ ）、GITT 表观扩散系数 $D_{\text{app}}(E)$ 与恒流充放电电压曲线，过期重算状态实时提示 | 4-Sheet 跨表征联合工作簿 (`.xlsx`) |
 
 ---
 
 ## 核心算法与数学口径
 
-### 1. 等效电路 CNLS 拟合与自动单/双弧判别
-内置恒相位元件（CPE） $Z_Q(\omega) = \dfrac{1}{Q(j\omega)^n}$ 与有限长开路 Warburg 扩散元件 $Z_{W_o}(\omega) = R_W \dfrac{\coth\left[(j\omega T_W)^{P_W}\right]}{(j\omega T_W)^{P_W}}$ ，支持单弧 `R_s + (Q_1 || (R_ct + W_o))` 与双弧 `R_s + (Q_1 || R_sei) + (Q_2 || (R_ct + W_o))`。`Auto` 模式通过主参数相对误差门控与简约性准则自动否决含噪单弧谱上的病态伪双弧过拟合。
-
-### 2. 原生弛豫时间分布 (Native DRT)
-采用 Gaussian 径向基函数（RBF）离散化与一阶导数 Tikhonov 正则化，通过 Lawson–Hanson 非负二次规划求解连续非负分布函数 $\gamma(\ln\tau) \ge 0$ ：
+### 1. 等效电路 CNLS、传输线模型 (TLM) 与阻抗衍生指标
+- **基础与扩散元件**：恒相位元件 $Z_Q(\omega) = \dfrac{1}{Q(j\omega)^n}$ ；有限长开路（阻塞）Warburg $Z_{W_o}(\omega) = R_W \dfrac{\coth\left[(j\omega T_W)^{P_W}\right]}{(j\omega T_W)^{P_W}}$（无源扩散指数上界 $P_W \le 0.5$ ）与有限长短路（透射）Warburg $Z_{W_s}(\omega) = R_W \dfrac{\tanh\left[(j\omega T_W)^{P_W}\right]}{(j\omega T_W)^{P_W}}$ 。
+- **De Levie / Bisquert 多孔电极传输线模型**：支持离子通道电阻 $R_{\text{ion}}$ 与孔壁界面阻抗 $\zeta(\omega)$ 耦合的开路端（`Tlm` / `Tlmf`）与短路端（`Tlms` / `Tlmsf`）闭式解：
 
 $$
-Z(\omega) = R_\infty + \int_{-\infty}^{+\infty} \frac{\gamma(\ln\tau)}{1 + j\omega\tau}\thinspace\mathrm{d}\ln\tau
+Z_{\text{TLM,open}}(\omega) = \sqrt{R_{\text{ion}}\,\zeta(\omega)}\,\coth\!\sqrt{\frac{R_{\text{ion}}}{\zeta(\omega)}}, \qquad Z_{\text{TLM,short}}(\omega) = \sqrt{R_{\text{ion}}\,\zeta(\omega)}\,\tanh\!\sqrt{\frac{R_{\text{ion}}}{\zeta(\omega)}}
 $$
 
-### 3. GITT Weppner–Huggins 表观扩散系数与伴随极化口径
-支持两种特征扩散长度 $L$ 几何模式，分别对应平面电极与球形颗粒扩散模型：
-
-- **平面单/双面等效致密厚度**（单面 $N_{\text{sides}} = 1$ ，双面涂布 $N_{\text{sides}} = 2$ ）： $L = \dfrac{m}{N_{\text{sides}} \thinspace \rho A}$ （单面面积 $A = \pi (d/2)^2$ ）
-- **球形颗粒特征扩散尺度**（球形颗粒半径 $R_p$ ）： $L = \dfrac{R_p}{3}$
-
-在求得特征长度 $L$ 后，计算双向充放电端点与短时线性回归表观扩散系数，并同步输出无模型伴随极化指标（瞬态压降 $\Delta E_{iR} = V(t_0^+) - V_{\text{pre}}$ 与非欧姆扩散极化 $\eta_{\text{diff}} = \lvert \Delta E_t - \Delta E_s \rvert$ ）：
-
-- **端点口径**
+- **等效电容与复数电容谱**：同步支持并联表面时间常数分布（Hsu–Mansfeld）与法向界面分布（Brug）等效电容，以及复数电容频谱：
 
 $$
-D_{\text{ep}} = \frac{4}{\pi \tau} L^2 \left(\frac{\Delta E_s}{\Delta E_\tau}\right)^2
+C_{\text{HM}} = Q^{1/n} R_{\text{ct}}^{(1-n)/n}, \qquad C_{\text{Brug}} = Q^{1/n}\!\left(\frac{1}{R_s} + \frac{1}{R_{\text{ct}}}\right)^{(n-1)/n}, \qquad C^*(\omega) = \frac{1}{j\omega Z(\omega)} = C'(\omega) - jC''(\omega)
 $$
 
-- **短时 $\sqrt{t}$ 线性回归口径**
+- **低频 Warburg 扩散系数**：对低频 $Z'(\omega)$ 与 $-Z''(\omega)$ 关于 $\omega^{-1/2}$ 提取 Warburg 系数 $\sigma_W$ ，支持嵌入宿主热力学斜率与理想稀溶液双口径：
 
 $$
-D_{\text{reg}} = \frac{4}{\pi} \left(\frac{L \cdot \Delta E_s}{\tau \cdot \mathrm{d}E/\mathrm{d}\sqrt{t}}\right)^2
+D_W = \frac{1}{2}\left(\frac{\lvert \mathrm{d}E/\mathrm{d}c \rvert}{n F A \sigma_W}\right)^2 \quad \text{或} \quad D_W = \frac{1}{2}\left(\frac{R T}{n^2 F^2 A c\,\sigma_W}\right)^2
 $$
 
-### 4. 直流内阻 (`DCR / HPPC`)
-- **单脉冲多时刻与 HPPC 阶跃内阻**： $R(t) = \dfrac{V(t) - V_{\text{base}}}{I(t) - I_{\text{base}}}$ （覆盖 `first_sample` / `1s` / `2s` / `5s` / `10s` / `18s` / `30s` / `pulse_end`；支持纳秒级容差匹配与未知切换延迟最坏双侧边界校验，充放电及 HPPC 回充脉冲恒输出正阻值）。
-- **两电流终止电压差分内阻**： $R_{\text{diff}} = \dfrac{E_{I_1,\text{end}} - E_{I_2,\text{end}}}{I_{1,\text{med}} - I_{2,\text{med}}}$ （要求 $\lvert I_2 \rvert > \lvert I_1 \rvert$ ，支持混合电流量程分步精确分辨率核验）。
+### 2. 原生电感耦合弛豫时间分布 (L-DRT) 与 Schönleber Lin-KK
+- **Gaussian-RBF L-DRT**：联立欧姆电阻 $R_\infty \ge 0$ 、串联电感 $L_0 \ge 0$ 与非负连续弛豫分布 $\gamma(\ln\tau) \ge 0$ ，通过一阶/二阶导数 Tikhonov 正则化与非负二次规划求解，并支持广义交叉验证（GCV）与 L-curve 曲率最大化自动选定正则化参数 $\lambda$ ：
+
+$$
+Z(\omega) = R_\infty + j\omega L_0 + \int_{-\infty}^{+\infty} \frac{\gamma(\ln\tau)}{1 + j\omega\tau}\,\mathrm{d}\ln\tau
+$$
+
+- **阻塞感知 Schönleber Lin-KK**：在预设对数分布 Voigt 单元链基础上引入无量纲化串联电容项 $-j(\omega_{\min}/\omega)X_C$ 与串联电感项 $j(\omega/\omega_{\max})X_L$ ，以质量因子 $\mu = 1 - \dfrac{\sum_{R_k < 0} \lvert R_k \rvert}{\sum_{R_k \ge 0} R_k} \le c$ 抑制过拟合，避免阻塞电极低频电容尾段被误判为违反因果性。
+
+### 3. Weppner–Huggins GITT 与脉冲内阻 (`DCR / HPPC`)
+- **特征扩散长度 $L$**：平面单/双面涂布取 $L = \dfrac{m}{N_{\text{sides}}\,\rho A}$ ；球形颗粒模型取 $L = \dfrac{R_p}{3}$ 。
+- **端点口径与短时回归口径**：
+
+$$
+D_{\text{ep}} = \frac{4}{\pi \tau} L^2 \left(\frac{\Delta E_s}{\Delta E_\tau}\right)^2, \qquad D_{\text{reg}} = \frac{4}{\pi} \left(\frac{L \cdot \Delta E_s}{\tau \cdot \mathrm{d}E/\mathrm{d}\sqrt{t}}\right)^2
+$$
+
+- **多时刻 DCIR / HPPC 与两电流差分内阻**：
+
+$$
+R(t) = \frac{V(t) - V_{\text{base}}}{I(t) - I_{\text{base}}}, \qquad R_{\text{diff}} = \frac{E_{I_1,\text{end}} - E_{I_2,\text{end}}}{I_{1,\text{med}} - I_{2,\text{med}}} \quad (\lvert I_2 \rvert > \lvert I_1 \rvert)
+$$
+
+### 4. 循环微分分析 (`ICA / DVA`) 与多扫速循环伏安 (`CV`)
+- **等间距网格 Savitzky–Golay ICA / DVA**：对单调有效分支重采样至均匀步长 $\Delta V$（或 $\Delta Q$）网格，直接由二阶多项式卷积核解析导数求取 $\mathrm{d}Q/\mathrm{d}V$ 与 $\mathrm{d}V/\mathrm{d}Q$ ，抑制 ADC 电压量化台阶引起的差分噪声放大。
+- **幂律 $b$ 值与 Trasatti–Dunn 电容/扩散分离**：
+
+$$
+\lvert i_p \rvert = a v^b \iff \ln\lvert i_p \rvert = \ln a + b \ln v, \qquad \frac{i(E, v)}{v^{1/2}} = k_1(E)\,v^{1/2} + k_2(E)
+$$
+
+- **任意温度 Randles–Ševčík 方程**（在 $25\,^\circ\mathrm{C}$ 下自动退化为经典系数 $2.69 \times 10^5$ ）：
+
+$$
+\lvert i_p \rvert = 0.4463\,n F A c \sqrt{\frac{n F v D_{\text{CV}}}{R T}}
+$$
+
+### 5. Bruce–Vincent 阳离子迁移数 (`t+`) 与平面 Wen-1979 `PITT`
+- **Evans–Vincent–Bruce 界面阻抗校正迁移数**（保留真实代数计算值，不强制截断至 $[0, 1]$ 区间以暴露负迁移数或界面钝化失真）：
+
+$$
+t_+ = \frac{I_{ss}\left(\Delta V - I_0 R_0\right)}{I_0\left(\Delta V - I_{ss} R_{ss}\right)}
+$$
+
+- **平面有限厚薄膜单侧阻塞扩散（Wen, Boukamp, Huggins, Weppner, 1979）**：设短时 Cottrell 平台均值 $M = \overline{\lvert I(t)\rvert \sqrt{t}}$（无量纲时间守卫 $\theta_{\max,\text{short}} = D_{\text{short}} t_{\max} / L^2 \le 0.20$ ）及长时第一本征模（ $\theta_{\min,\text{long}} \ge 0.12$ ）对数衰减斜率 $B = -\dfrac{\mathrm{d}\ln\lvert I(t)\rvert}{\mathrm{d}t}$ ：
+
+$$
+D_{\text{short}} = \pi \left(\frac{M \cdot L}{\Delta Q}\right)^2, \qquad D_{\text{long}} = \frac{4 L^2 B}{\pi^2}
+$$
+
+### 6. 体相离子电导率与 Arrhenius 活化能
+由样品厚度 $l$ 、电极面积 $A$ 与体相电阻 $R_b$ 计算电导率 $\sigma = \dfrac{l}{R_b A}$ ，同步支持聚合物/液态电解质惯例与晶态固态电解质 Nernst–Einstein 惯例：
+
+$$
+\ln\sigma = \ln\sigma_0 - \frac{E_a}{R T}, \qquad \ln(\sigma T) = \ln A_0 - \frac{E_a}{R T}
+$$
 
 ---
 
-## 环境要求与快速上手
+## 支持仪器与归档格式
 
-### 开发与构建依赖
-- **操作系统**：Windows 10 / 11 (x64)，已安装 WebView2 Runtime（Windows 10/11 默认自带）
+| 类别 | 扩展名 | 解析与持久化说明 |
+| :--- | :--- | :--- |
+| **辰华 CHI 仪器数据** | `.bin`、`.txt`、`.csv` | 原生解析二进制 `IMP`（交流阻抗）与多段 `CP` / `ISTEP`（恒流充放电拼接）及文本谱图 |
+| **新威 Neware 测试数据** | `.ndax`、`.ndc` | 解析 ZIP 容器内二进制流及配对 `data.ndc` / `data_step.ndc` / `data_runInfo.ndc` 脉冲与循环记录 |
+| **蓝电 LAND 测试数据** | `.cex` | 二进制直读，含 1–7 档分步电流量程分辨率核验、孤立 `0x33` 毛刺过滤与截断尾段告警 |
+| **BioLogic EC-Lab 数据** | `.mpt` | 支持 `PEIS` / `GEIS` 阻抗谱（含欧陆逗号小数点与 `mΩ`–`GΩ` 前缀）、GITT / DCR、CV 与恒电位阶跃 |
+| **通用标准表格** | `.csv`、`.tsv`、`.txt`、`.xlsx` | 支持带单位表头或标准列序的 EIS 谱、脉冲表、长循环充放电、多扫速 CV、极化瞬态 CA 与多阶跃 PITT |
+| **统一工程归档** | `.ecproject`、`.pulselab`、`.gittdcr`、`.ecmaster`、`.json` | `.ecproject` 采用流式 DEFLATE 与同目录 `.ecmtmp` 原子替换（`workbench-state.json` 固定于 ZIP 偏移 `0`，内嵌 `pulse-archive.pulselab` 与 `kinetics-state.json`），跨五大工作台完整保存会话状态 |
+
+---
+
+## 环境要求与验证流程
+
+### 开发与运行环境
+- **操作系统**：Windows 10 / 11 (x64)，带 WebView2 Runtime（Windows 10/11 默认内置）
 - **前端工具链**：Node.js `>= 20` 与 `npm`
-- **桌面原生工具链**：Rust `>= 1.77.2`（`stable-x86_64-pc-windows-msvc`）及 Visual Studio C++ Build Tools
-- **可选科学软件**：
-  - **OriginPro 2024 或更高版本**：用于本机 COM 自动化直出 `.opju` 工程（无需手工安装 Python，构建脚本会自动准备隔离运行时）
-  - **MATLAB**：仅在使用外部 MATLAB `DRTtools` 引擎时需要（内置 Rust Native DRT 无需安装 MATLAB）
+- **原生桌面工具链**：Rust `>= 1.77.2`（`stable-x86_64-pc-windows-msvc`）及 Visual Studio C++ Build Tools
+- **可选外部科学软件**：
+  - **OriginPro 2024+**：用于本机 COM 自动化直出 `.opju` 工程（安装包内建隔离 Python 3.11 运行时，无需在系统安装 Python）
+  - **MATLAB**：仅在调用外部 MATLAB `DRTtools` 引擎时需要（内置 Rust Native L-DRT 无需安装 MATLAB）
 
-### 常用命令
+### 构建与全量回归验证命令
 
 ```powershell
 # 1. 安装前端依赖
-npm install
+npm ci
 
-# 2. 运行完整类型检查、Vitest 单元/集成测试与前端生产构建
+# 2. 前端类型检查、Vitest 单元/架构守卫测试与生产包构建
 npm run check
 
-# 3. 运行 Rust 核心算法与导出测试
+# 3. Rust 科学计算核与 Tauri 命令测试
 cargo test --workspace
 
-# 4. 启动 Tauri 桌面热重载开发窗口（首次运行会自动准备 origin_runtime）
+# 4. Python Origin 桥接语法编译检查与双独立 Oracle 校验
+.\origin_runtime\python.exe -m py_compile origin_bridge\origin_styles.py origin_bridge\export_eis_origin.py origin_bridge\export_pulse_origin.py origin_bridge\export_kinetics_origin.py origin_bridge\pulse_data.py origin_bridge\pulse_gitt.py origin_bridge\pulse_dcr.py origin_bridge\kinetics_cycling.py origin_bridge\kinetics_cv.py origin_bridge\kinetics_transient.py origin_bridge\kinetics_cross_modal.py
+.\origin_runtime\python.exe -m unittest discover -s tests\oracles -p "test_*.py" -v
+
+# 5. 启动 Tauri 桌面热重载窗口
 npm run tauri:dev
 
-# 5. 编译 Release 独立可执行文件与 NSIS 安装包（输出至 outputs/ 目录）
+# 6. 编译 Release 独立可执行文件与 Windows NSIS 安装包（产物同步至 outputs/）
 npm run tauri:build
 ```
 
-> **构建缓存目录可选配置**：设置环境变量 `ECM_BUILD_DIR`（例如 `$env:ECM_BUILD_DIR = "D:\ecm-build"`）可将 Cargo 编译产物与嵌入式 Python 缓存重定向至指定磁盘目录。
+> **构建缓存目录配置**：可通过 `$env:ECM_BUILD_DIR = "D:\ecm-build"` 将 Cargo 编译产物与隔离 Python 预置缓存定向至指定磁盘路径。
 
 ---
 
@@ -208,22 +268,27 @@ npm run tauri:build
 
 ```text
 ElectrochemMaster/
-├── DESIGN.md                 # 桌面工作台界面布局、色彩与渲染态验收基线规范
+├── AGENTS.md                 # 分层依赖边界、兼容性契约与自动化验证指南
+├── DESIGN.md                 # 桌面工作台布局、4px 栅格与深浅双主题视觉规范
 ├── crates/
-│   └── eismaster-core/       # Rust 科学计算核心：CHI 解析、CNLS 拟合、Lin-KK、原生 DRT、CC 拼接、Origin 调度
+│   └── eismaster-core/       # Rust 科学计算核：CHI/MPT 解析、CNLS/AST/TLM 拟合、Lin-KK、L-DRT、CC 拼接、Origin 调度
 ├── src/
-│   ├── adapters/             # Neware (.ndax)、LAND (.cex)、BioLogic (.mpt) 与通用表格脉冲数据解析适配层
-│   ├── science/              # 24 种材料预设、GITT / DCR / HPPC 物理公式、双几何误差传播、SOC 积分与 QC 契约
-│   ├── product/              # 材料自动适配、实验配方门控、多体系示例数据集、短时回归拟合与曲线状态管理
-│   ├── components/           # 出版级交互式 SVG 图表（Nyquist/Bode/DRT/BatchTrendPlot/TimelinePlot）
-│   ├── workspaces/           # 四大核心工作台视图（Eis / Pulse / Cc / CrossModal）
-│   └── app/                  # Web Worker 异步批处理、XLSX 生成、Origin 载荷组装与 .ecproject 归档
-├── src-tauri/                # Tauri v2 桌面宿主命令桥接、原子分块写盘与打包配置
-├── origin_bridge/            # OriginPro 2024+ Python COM 自动化绘图引擎、期刊样式预设与模板
+│   ├── science/              # 纯物理数学层：精确整数时间、24 种材料预设、GITT/DCR、EIS 衍生、循环 ICA/DVA、CV/Dunn、t+、PITT
+│   ├── adapters/             # 纯仪器解析层：Neware (.ndax/.ndc)、LAND (.cex)、BioLogic (.mpt)、表格及循环/CV/CA/PITT 解析器
+│   ├── platform/             # 运行时抽象单点：Tauri IPC、原生文件对话框、原子导出、localStorage、文件分类与流式 XLSX
+│   ├── eis/                  # EIS/CC/Arrhenius 领域模型、自定义电路拓扑预览、.ecproject 统一归档与命令桥接
+│   ├── product/              # GITT/DCR 领域协议、最小实验配方门控与曲线显隐状态投影
+│   ├── app/                  # 应用编排：批处理流水线、Web Worker 客户端、多化学体系示例与 XLSX/Origin 导出组装
+│   ├── workers/              # 独立 Web Workers（标准化解析、脉冲分析、大循环与项目归档）
+│   ├── components/           # 交互式科学图表组件（EIS、GITT/DCR、循环/CV/t+/PITT、跨模态）
+│   ├── workspaces/           # 五大专业工作台（Eis / Pulse / Kinetics / Cc / CrossModal）
+│   └── shell/                # 根会话管理（useWorkbenchSession）、左侧主导航栏与全局拖拽路由
+├── src-tauri/                # Tauri v2 桌面宿主命令层（resources / io / classify / eis / drt / cc / origin）
+├── origin_bridge/            # OriginPro 2024+ Python COM 绘图引擎（EIS / Pulse / Kinetics / Cross-Modal）与期刊样式预设
 ├── matlab_bridge/            # 外部 MATLAB DRTtools 批处理桥接脚本
 ├── matlab-DRTtools-local/    # 内置 DRTtools 参考实现（MIT License）
-├── tests/                    # 双独立 Python 第一性原理参考 Oracle、打包校验与性能压力测试
-├── docs/                     # 算法数学审计报告与界面展示配图 (docs/images/)
+├── tests/                    # 架构边界守卫、Python 第一性原理参考 Oracles 与 Windows 打包校验测试
+├── docs/                     # 架构地图 (ARCHITECTURE.md)、算法审计报告与工作台界面配图
 └── scripts/                  # Tauri 构建、隔离 Python 运行时预置与 GUI 启动自检脚本
 ```
 

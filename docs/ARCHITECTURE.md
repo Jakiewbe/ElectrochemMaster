@@ -1,6 +1,6 @@
 # ElectrochemMaster Architecture Map
 
-> Living architectural map of ElectrochemMaster (`v0.5.1`). Updated alongside every governance batch.
+> Living architectural map of ElectrochemMaster (`v0.6.0`). Updated alongside every governance batch.
 
 ## 1. System Overview & Target Layer DAG
 
