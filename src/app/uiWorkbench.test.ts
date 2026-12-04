@@ -614,7 +614,7 @@ describe('ElectrochemMaster UI workbench regression guards', () => {
 
   it('wires multi-sample DCR time-voltage comparison controls and syncs dcrTrimInitialRest to XLSX and Origin exports', () => {
     const pulseWorkbench = readProjectBundle(PULSE_WORKSPACE_FILES);
-    expect(pulseWorkbench).toContain('DCR 时间–电压曲线对比');
+    expect(pulseWorkbench).toContain('DCR 时间与电压曲线对比');
     expect(pulseWorkbench).toContain('脉冲区放大');
     expect(pulseWorkbench).toContain('零点：首次放电起算 (已对齐)');
     expect(pulseWorkbench).toContain('{ trimInitialRest: dcrTrimInitialRest }');

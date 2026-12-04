@@ -327,7 +327,7 @@ export function PulseDcrPage({
       <section className="product-section product-section--trend">
         <div className="product-section-heading product-section-heading--toolbar">
           <div>
-            <h3>DCR 时间–电压曲线对比</h3>
+            <h3>DCR 时间与电压曲线对比</h3>
           </div>
           <div className="product-section-heading__actions" style={{ flexWrap: 'wrap', gap: '8px' }}>
             {!dcrShowAllFiles && analyzedDcrEntries.length > 1 && selectedDcrEntry && (

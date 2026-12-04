@@ -7,7 +7,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globals: true,
-    include: ['src/**/*.test.ts', 'tests/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'tests/**/*.test.ts', 'tests/**/*.test.tsx'],
     // Private, data-dependent historical audits are explicitly opt-in; they
     // write analysis artifacts and are not portable application regressions.
     exclude: ['tests/qualification/**', 'tests/performance/**', 'node_modules/**'],

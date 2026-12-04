@@ -470,7 +470,7 @@ export function PulseGittPage({
         <div style={{ minWidth: 0 }}>
           <div className="product-section-heading">
             <div>
-              <h3>完整电压–时间曲线</h3>
+              <h3>完整电压与时间曲线</h3>
             </div>
             <div className="product-section-heading__actions">
               <button
@@ -478,7 +478,7 @@ export function PulseGittPage({
                 className="product-button product-button--secondary"
                 onClick={onToggleGittShowAllFiles}
                 aria-pressed={gittShowAllFiles}
-                title="切换完整电压–时间曲线的文件范围"
+                title="切换完整电压与时间曲线的文件范围"
               >
                 {gittShowAllFiles ? '仅显示当前文件' : '显示全部文件'}
               </button>
