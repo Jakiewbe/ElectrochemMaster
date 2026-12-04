@@ -2139,19 +2139,17 @@ body,
 
 .ecm-cross-studio-wrap {
   width: 100%;
-  background:
-    radial-gradient(ellipse 80% 34% at 50% 0%, rgba(46, 168, 189, 0.055), transparent 72%),
-    var(--ecm-bg);
+  background: var(--ecm-bg);
 }
 
 .ecm-cross-studio {
   max-width: 1460px;
   width: 100%;
   margin: 0 auto;
-  padding: 20px 26px 36px;
+  padding: 20px 24px 36px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .ecm-cross-grid {
@@ -2161,20 +2159,24 @@ body,
   align-items: start;
 }
 
+.ecm-cross-grid .ecm-data-table {
+  font-size: 14px;
+}
+
 .ecm-cross-grid .ecm-data-table th,
 .ecm-cross-grid .ecm-data-table td {
-  padding: 6px 5px;
+  padding: 8px 12px;
 }
 
 .ecm-inline-input {
-  width: 82px;
-  padding: 3px 6px;
-  border-radius: 4px;
+  width: 84px;
+  padding: 4px 8px;
+  border-radius: 8px;
   border: 1px solid var(--ecm-border-strong);
   background: var(--ecm-surface-well);
   color: var(--ecm-accent-strong);
   font-family: var(--ecm-font-num);
-  font-size: 11.5px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2919,9 +2921,83 @@ body,
   font-size: 14px;
 }
 
+.ecm-kinetics-workbench .ecm-kpi-tile strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+
 .ecm-kinetics-workbench .ecm-mini-pill {
   padding: 4px 8px;
+  border-radius: 8px;
   font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-cc-kpi-bar,
+.ecm-kinetics-workbench .ecm-cc-summary-pills {
+  gap: 12px;
+}
+
+.ecm-kinetics-workbench .ecm-cc-summary-pill {
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  box-shadow: none;
+}
+
+.ecm-kinetics-workbench .ecm-sliding-pill,
+.ecm-cross-studio .ecm-sliding-pill {
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.ecm-kinetics-workbench .ecm-diag-note {
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-empty-box {
+  margin: 24px 8px;
+  padding: 16px;
+  border-radius: 8px;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-empty-inline {
+  padding: 16px;
+  font-size: 14px;
+}
+
+.ecm-kinetics-workbench .ecm-hover-readout {
+  height: 36px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.ecm-multi-diff-section .ecm-btn,
+.ecm-multi-diff-section .ecm-select {
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  box-shadow: none;
+}
+
+.ecm-multi-diff-section .ecm-chart-card {
+  padding: 16px;
+  border-radius: 12px;
+  gap: 12px;
+  box-shadow: none;
+}
+
+.ecm-multi-diff-section .ecm-data-table {
+  font-size: 14px;
+}
+
+.ecm-multi-diff-section .ecm-data-table th,
+.ecm-multi-diff-section .ecm-data-table td {
+  padding: 8px 12px;
 }
 
 .ecm-kinetics-workbench .ecm-btn {

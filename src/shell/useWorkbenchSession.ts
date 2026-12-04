@@ -15,7 +15,7 @@ import { countKineticsItems, createEmptyKineticsState, hasAnyKineticsData, type 
 import type { PulseFileBatchHandoff, PulseProjectBridge, PulseProjectHandoff } from '../workspaces/PulseWorkbench';
 import type { ToastNotice } from './AppOverlays';
 import { buildUnifiedProjectStateSnapshot, decodeRestoredUnifiedSettings, prepareOperandoDemoSession, runOperandoDemoTauriFit } from './sessionDemoHelper';
-import { createKineticsImportGate, deserializeKineticsStateFromArchive, formatKineticsImportSummary, hasImportedKineticsItems, mergeImportedKineticsState, parseRoutedKineticsItems, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
+import { createKineticsImportGate, deserializeKineticsStateFromArchive, formatKineticsImportSummary, hasImportedKineticsItems, mayBatchTouchKinetics, mergeImportedKineticsState, parseRoutedKineticsItems, resolveDroppedFileImportName, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
 
 interface EcmSessionSnapshotV1 {
   kind: 'electrochemmaster_session_v1';
@@ -463,7 +463,7 @@ export function useWorkbenchSession({
     async (paths: string[]) => {
       if (paths.length === 0) return;
       const myOpSeq = ++navOpSeqRef.current;
-      const kinOrder = kineticsGateRef.current.nextCallOrder();
+      const kinOrder = mayBatchTouchKinetics(paths) ? kineticsGateRef.current.nextCallOrder() : -1;
       const startEpoch = projectEpochRef.current;
       if (paths.some((p) => isUnifiedProjectFileName(p.replace(/^.*[\\/]/, '')))) {
         latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
@@ -622,8 +622,9 @@ export function useWorkbenchSession({
       if (files.length === 0) return;
 
       const myOpSeq = ++navOpSeqRef.current;
-      const kinOrder = kineticsGateRef.current.nextCallOrder();
+      const kinOrder = mayBatchTouchKinetics(files.map((f) => f.name)) ? kineticsGateRef.current.nextCallOrder() : -1;
       const startEpoch = projectEpochRef.current;
+      const bareSeen = new Map<string, number>();
       if (files.some((f) => isUnifiedProjectFileName(f.name))) {
         latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
       }
@@ -680,8 +681,7 @@ export function useWorkbenchSession({
         } else {
           const kinTab = shouldInterceptDropForKinetics(f.name, buf, activeModuleRef.current);
           if (kinTab) {
-            const relName = ((f as File & { webkitRelativePath?: string }).webkitRelativePath || '').trim() || f.name;
-            kineticsCandidates.push({ name: relName, bytes: buf, targetTab: kinTab });
+            kineticsCandidates.push({ name: resolveDroppedFileImportName(f, bareSeen, buf, kineticsStateRef.current), bytes: buf, targetTab: kinTab });
           } else if (domain === 'pulse') {
             pulseCandidates.push(f);
           } else {

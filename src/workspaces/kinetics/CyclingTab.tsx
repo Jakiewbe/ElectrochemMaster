@@ -32,6 +32,8 @@ import {
 } from '../../science/cycling';
 import {
   createDefaultCyclingDatasetSettings,
+  pickNativeKineticsPayloads,
+  readBrowserKineticsFilePayloads,
   type CyclingDatasetSettings,
 } from './kineticsState';
 
@@ -186,11 +188,25 @@ function findMatchingSettingsEntry(
   allDatasets: readonly CyclingDataset[],
   settingsMap: Record<string, CyclingDatasetSettings>,
   nextDs: CyclingDataset,
+  batchPeers: readonly CyclingDataset[] = [nextDs],
 ): CyclingDatasetSettings | undefined {
   const direct = settingsMap[nextDs.datasetId];
   if (direct && direct.contentSignature === nextDs.contentSignature) return direct;
-  const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareLower = nextDs.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
+  const sameInBatch = batchPeers.filter(
+    (p) =>
+      p.contentSignature === nextDs.contentSignature &&
+      p.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === bareLower,
+  );
+  if (sameInBatch.length !== 1) return undefined;
+  const prevUnpathedMatches = allDatasets.filter(
+    (d) =>
+      (!d.sourcePath || !d.sourcePath.replace(/\\/g, '/').includes('/')) &&
+      d.contentSignature === nextDs.contentSignature &&
+      d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === bareLower,
+  );
+  if (prevUnpathedMatches.length > 1) return undefined;
+  const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareLegacyHashedId = deriveCyclingDatasetId(bareLower);
   for (const [oldKey, entry] of Object.entries(settingsMap)) {
     if (activeIds.has(oldKey)) continue;
@@ -341,9 +357,110 @@ export function CyclingTab({
     updateActiveConfig({ selectedOverlayCycles: [...current].sort((a, b) => a - b) });
   };
 
+  const importRawPayloads = async (
+    payloads: ReadonlyArray<{ name: string; displayName: string; bytes: Uint8Array }>,
+    abortController: AbortController,
+    canCommit: () => boolean,
+  ) => {
+    const imported: Array<{
+      dataset: CyclingDataset;
+      defaultSettings: CyclingDatasetSettings;
+      analysisForConfig: { config: CyclingAnalysisConfig; analysis: CyclingAnalysisResult };
+    }> = [];
+    const errors: string[] = [];
+
+    for (const item of payloads) {
+      if (!canCommit()) return;
+      try {
+        const candidateId = deriveCyclingDatasetId(item.name);
+        const priorEntry = settingsRef.current[candidateId];
+        const { dataset, analysis } = await parseAndAnalyzeCyclingBytes({
+          fileName: item.name,
+          bytes: item.bytes,
+          configOverrides: priorEntry?.config,
+          signal: abortController.signal,
+        });
+        if (!canCommit()) return;
+        const defaultSettings = createDefaultCyclingDatasetSettings(dataset);
+        imported.push({
+          dataset,
+          defaultSettings,
+          analysisForConfig: {
+            config: priorEntry?.config ?? defaultSettings.config,
+            analysis,
+          },
+        });
+      } catch (err) {
+        if (!canCommit() || (err instanceof Error && err.name === 'AbortError')) return;
+        errors.push(`${item.displayName}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (!canCommit()) return;
+    if (imported.length > 0) {
+      const batchDatasets = imported.map((item) => item.dataset);
+      const replacedKeys = new Set(batchDatasets.map((ds) => cyclingDatasetKey(ds)));
+      const importedSigBase = new Set(
+        batchDatasets
+          .filter((ds) => Boolean(ds.sourcePath && ds.sourcePath.replace(/\\/g, '/').includes('/')))
+          .map((ds) => `${ds.contentSignature}\0${ds.fileName.toLowerCase()}`),
+      );
+      const keptPrev = datasetsRef.current.filter((d) => {
+        if (replacedKeys.has(cyclingDatasetKey(d))) return false;
+        const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+        if (!hasDir && importedSigBase.has(`${d.contentSignature}\0${d.fileName.toLowerCase()}`)) return false;
+        return !batchDatasets.some((ds) => ds.datasetId === d.datasetId);
+      });
+      const nextDatasets = [...keptPrev, ...batchDatasets];
+      datasetsRef.current = nextDatasets;
+      setDatasets(nextDatasets);
+      setSettingsByDatasetId((prev) => {
+        const next: Record<string, CyclingDatasetSettings> = {};
+        for (const d of keptPrev) {
+          const ex = prev[d.datasetId];
+          next[d.datasetId] =
+            ex && ex.contentSignature === d.contentSignature
+              ? ex
+              : createDefaultCyclingDatasetSettings(d);
+        }
+        for (const item of imported) {
+          const id = item.dataset.datasetId;
+          const matched = findMatchingSettingsEntry(keptPrev, prev, item.dataset, batchDatasets);
+          next[id] = matched ?? item.defaultSettings;
+        }
+        return next;
+      });
+      setAnalysisByKey((prev) => {
+        const next = { ...prev };
+        for (const item of imported) {
+          const id = item.dataset.datasetId;
+          const matched = findMatchingSettingsEntry(
+            keptPrev,
+            settingsRef.current,
+            item.dataset,
+            batchDatasets,
+          );
+          const finalConfig = matched ? matched.config : item.defaultSettings.config;
+          const finalAnalysis =
+            finalConfig === item.analysisForConfig.config
+              ? item.analysisForConfig.analysis
+              : analyzeCyclingDataset(item.dataset, finalConfig);
+          const k = `${id}:${item.dataset.contentSignature}:${JSON.stringify(finalConfig)}`;
+          next[k] = finalAnalysis;
+        }
+        return next;
+      });
+      setSelectedDatasetId(imported[imported.length - 1].dataset.datasetId);
+      onNotify(
+        `成功导入 ${imported.length} 组循环/倍率测试数据${errors.length > 0 ? `（${errors.length} 个文件失败）` : ''}`,
+        errors.length > 0 ? 'warn' : 'ok',
+      );
+    } else if (errors.length > 0) {
+      onNotify(`循环数据解析失败：${errors[0]}`, 'err');
+    }
+  };
+
   const handleImportFiles = async (fileList: File[]) => {
-    const mySeq = ++importSeqRef.current;
-    const startedEpoch = projectEpochRef.current;
     const validFiles = fileList.filter((f) => SUPPORTED_CYCLING_EXT_RE.test(f.name));
     if (validFiles.length === 0) {
       if (fileList.length > 0) {
@@ -351,7 +468,8 @@ export function CyclingTab({
       }
       return;
     }
-
+    const mySeq = ++importSeqRef.current;
+    const startedEpoch = projectEpochRef.current;
     importAbortRef.current?.abort();
     const abortController = new AbortController();
     importAbortRef.current = abortController;
@@ -360,114 +478,40 @@ export function CyclingTab({
       projectEpochRef.current === startedEpoch &&
       importSeqRef.current === mySeq &&
       !abortController.signal.aborted;
-
     try {
       setBusy(true);
-      const imported: Array<{
-        dataset: CyclingDataset;
-        defaultSettings: CyclingDatasetSettings;
-        analysisForConfig: { config: CyclingAnalysisConfig; analysis: CyclingAnalysisResult };
-      }> = [];
-      const errors: string[] = [];
+      const payloads = await readBrowserKineticsFilePayloads(validFiles, datasetsRef.current, canCommit);
+      if (!payloads) return;
+      await importRawPayloads(payloads, abortController, canCommit);
+    } finally {
+      if (canCommit()) setBusy(false);
+    }
+  };
 
-      for (const file of validFiles) {
-        if (!canCommit()) return;
-        const fileKey = (file as File & { webkitRelativePath?: string }).webkitRelativePath?.trim() || file.name;
-        try {
-          const buf = await file.arrayBuffer();
-          if (!canCommit()) return;
-          const candidateId = deriveCyclingDatasetId(fileKey);
-          const priorEntry = settingsRef.current[candidateId];
-          const { dataset, analysis } = await parseAndAnalyzeCyclingBytes({
-            fileName: fileKey,
-            bytes: new Uint8Array(buf),
-            configOverrides: priorEntry?.config,
-            signal: abortController.signal,
-          });
-          if (!canCommit()) return;
-
-          const defaultSettings = createDefaultCyclingDatasetSettings(dataset);
-          const latestExisting = findMatchingSettingsEntry(
-            datasetsRef.current,
-            settingsRef.current,
-            dataset,
-          );
-
-          let activeConfig: CyclingAnalysisConfig;
-          let activeResult: CyclingAnalysisResult;
-          if (latestExisting) {
-            activeConfig = latestExisting.config;
-            activeResult =
-              priorEntry && priorEntry.config === latestExisting.config
-                ? analysis
-                : analyzeCyclingDataset(dataset, latestExisting.config);
-          } else {
-            activeConfig = defaultSettings.config;
-            activeResult = priorEntry ? analyzeCyclingDataset(dataset, defaultSettings.config) : analysis;
-          }
-
-          imported.push({
-            dataset,
-            defaultSettings,
-            analysisForConfig: { config: activeConfig, analysis: activeResult },
-          });
-        } catch (err) {
-          if (!canCommit() || (err instanceof Error && err.name === 'AbortError')) return;
-          errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
-        }
+  const handleOpenCyclingFiles = async () => {
+    const mySeq = ++importSeqRef.current;
+    const startedEpoch = projectEpochRef.current;
+    importAbortRef.current?.abort();
+    const abortController = new AbortController();
+    importAbortRef.current = abortController;
+    const canCommit = () =>
+      mountedRef.current &&
+      projectEpochRef.current === startedEpoch &&
+      importSeqRef.current === mySeq &&
+      !abortController.signal.aborted;
+    try {
+      setBusy(true);
+      const picked = await pickNativeKineticsPayloads(
+        [{ name: 'Cycling Data', extensions: ['ndax', 'cex', 'mpt', 'csv', 'tsv', 'txt', 'xlsx'] }],
+        canCommit,
+      );
+      if (picked === 'fallback_input') {
+        setBusy(false);
+        fileInputRef.current?.click();
+        return;
       }
-
-      if (!canCommit()) return;
-      if (imported.length > 0) {
-        const replacedKeys = new Set(imported.map((item) => cyclingDatasetKey(item.dataset)));
-        const importedSigBase = new Set(
-          imported.map((item) => `${item.dataset.contentSignature}\0${item.dataset.fileName.toLowerCase()}`),
-        );
-        setDatasets((prev) => {
-          const kept = prev.filter((d) => {
-            if (replacedKeys.has(cyclingDatasetKey(d))) return false;
-            const hasDir = Boolean(d.sourcePath?.includes('/'));
-            if (!hasDir && importedSigBase.has(`${d.contentSignature}\0${d.fileName.toLowerCase()}`)) return false;
-            return !imported.some((item) => item.dataset.datasetId === d.datasetId);
-          });
-          return [...kept, ...imported.map((item) => item.dataset)];
-        });
-        setSettingsByDatasetId((prev) => {
-          const next = { ...prev };
-          for (const item of imported) {
-            const id = item.dataset.datasetId;
-            const matched = findMatchingSettingsEntry(datasetsRef.current, prev, item.dataset);
-            next[id] = matched ?? item.defaultSettings;
-          }
-          return next;
-        });
-        setAnalysisByKey((prev) => {
-          const next = { ...prev };
-          for (const item of imported) {
-            const id = item.dataset.datasetId;
-            const matched = findMatchingSettingsEntry(
-              datasetsRef.current,
-              settingsRef.current,
-              item.dataset,
-            );
-            const finalConfig = matched ? matched.config : item.defaultSettings.config;
-            const finalAnalysis =
-              finalConfig === item.analysisForConfig.config
-                ? item.analysisForConfig.analysis
-                : analyzeCyclingDataset(item.dataset, finalConfig);
-            const k = `${id}:${item.dataset.contentSignature}:${JSON.stringify(finalConfig)}`;
-            next[k] = finalAnalysis;
-          }
-          return next;
-        });
-        setSelectedDatasetId(imported[imported.length - 1].dataset.datasetId);
-        onNotify(
-          `成功导入 ${imported.length} 组循环/倍率测试数据${errors.length > 0 ? `（${errors.length} 个文件失败）` : ''}`,
-          errors.length > 0 ? 'warn' : 'ok',
-        );
-      } else if (errors.length > 0) {
-        onNotify(`循环数据解析失败：${errors[0]}`, 'err');
-      }
+      if (!picked) return;
+      await importRawPayloads(picked, abortController, canCommit);
     } finally {
       if (canCommit()) setBusy(false);
     }
@@ -634,7 +678,7 @@ export function CyclingTab({
         </div>
 
         <div className="ecm-queue-actions" style={{ gap: 8, padding: '12px 12px 8px' }}>
-          <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={() => fileInputRef.current?.click()}>
+          <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={() => void handleOpenCyclingFiles()}>
             <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>导入数据
           </button>
           <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={handleLoadDemo}>
@@ -751,7 +795,7 @@ export function CyclingTab({
               <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={handleLoadDemo}>
                 <IconBox><FlaskConical size={18} strokeWidth={1.5} /></IconBox>加载循环与倍率演示
               </button>
-              <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={() => fileInputRef.current?.click()}>
+              <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={() => void handleOpenCyclingFiles()}>
                 <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>选择本地测试文件
               </button>
             </div>

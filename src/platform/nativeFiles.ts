@@ -77,6 +77,19 @@ export async function pickExecutablePath(): Promise<string | null> {
   return typeof p === 'string' ? p : null;
 }
 
+export async function pickNativeFilePaths(
+  filters?: Array<{ name: string; extensions: string[] }>,
+): Promise<string[] | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await open({
+    directory: false,
+    multiple: true,
+    filters,
+  });
+  if (!selected) return null;
+  return Array.isArray(selected) ? selected : [selected];
+}
+
 export async function readNativeFileBytes(path: string): Promise<Uint8Array> {
   const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('read_file_binary_cmd', { path });
   if (raw instanceof Uint8Array) return raw;

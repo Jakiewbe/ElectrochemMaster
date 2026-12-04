@@ -12,6 +12,7 @@ import {
   hasAnyKineticsData,
   normalizeKineticsPersistedState,
   pruneCvScanRateOverrides,
+  resolveKineticsImportFileKey,
   type KineticsPersistedStateV1,
   type KineticsSubTab,
 } from '../workspaces/kinetics/kineticsState';
@@ -126,34 +127,74 @@ export interface KineticsImportGate {
 
 export function createKineticsImportGate(): KineticsImportGate {
   let seq = 0;
-  let highestStartedOrder = 0;
+  let latestIssuedOrder = 0;
   let activeAbort: AbortController | null = null;
   return {
     nextCallOrder() {
       seq += 1;
+      latestIssuedOrder = seq;
+      activeAbort?.abort();
+      activeAbort = null;
       return seq;
     },
     invalidateAll() {
       seq += 1;
-      highestStartedOrder = seq;
+      latestIssuedOrder = seq;
       activeAbort?.abort();
       activeAbort = null;
     },
     beginParse(callOrder: number): AbortSignal | null {
-      if (callOrder < highestStartedOrder) return null;
-      if (callOrder > highestStartedOrder) {
-        activeAbort?.abort();
-      }
-      highestStartedOrder = callOrder;
+      if (callOrder < latestIssuedOrder) return null;
+      activeAbort?.abort();
       const controller = new AbortController();
       activeAbort = controller;
       return controller.signal;
     },
     canCommit(callOrder: number, signal?: AbortSignal | null): boolean {
       if (signal?.aborted) return false;
-      return callOrder >= highestStartedOrder && !(activeAbort?.signal.aborted ?? false);
+      return callOrder >= latestIssuedOrder && !(activeAbort?.signal.aborted ?? false);
     },
   };
+}
+
+export function mayBatchTouchKinetics(names: readonly string[]): boolean {
+  return names.some(
+    (n) =>
+      !/\.(?:ecproject|pulselab|ecmaster|gittdcr)$/i.test(n) &&
+      /\.(?:ndax|cex|mpt|csv|tsv|txt|xlsx)$/i.test(n),
+  );
+}
+
+export function resolveDroppedFileImportName(
+  file: File,
+  bareNameSeenCount: Map<string, number>,
+  bytes?: Uint8Array,
+  existingState?: KineticsPersistedStateV1,
+): string {
+  const withMeta = file as File & { path?: string; webkitRelativePath?: string };
+  const explicitPath = (withMeta.path || withMeta.webkitRelativePath || '').trim();
+  if (explicitPath) return explicitPath;
+  if (bytes) {
+    const assigned = new Set<string>();
+    for (const [k, cnt] of bareNameSeenCount.entries()) {
+      if (cnt > 0) assigned.add(k);
+    }
+    const existingItems = existingState
+      ? [
+          ...existingState.cyclingDatasets,
+          ...existingState.cvCurves,
+          ...existingState.caDatasets,
+          ...existingState.pittDatasets,
+        ]
+      : [];
+    const resolved = resolveKineticsImportFileKey(withMeta, bytes, existingItems, assigned);
+    bareNameSeenCount.set(resolved.toLowerCase(), 1);
+    return resolved;
+  }
+  const key = file.name.trim().toLowerCase();
+  const nextCnt = (bareNameSeenCount.get(key) ?? 0) + 1;
+  bareNameSeenCount.set(key, nextCnt);
+  return nextCnt > 1 ? `batch-${nextCnt}/${file.name}` : file.name;
 }
 
 function datasetIdentityKey(ds: { fileName: string; sourcePath?: string }): string {
@@ -265,6 +306,36 @@ function isLegacySingleNameMatch(
   return fileBasenameKey(oldName) === fileBasenameKey(newName);
 }
 
+function isUnambiguousLegacyMatch<
+  A extends { fileName: string; sourcePath?: string; contentSignature: string },
+  B extends { fileName: string; sourcePath?: string; contentSignature: string },
+>(
+  oldItem: A,
+  newItem: B,
+  allPrev: readonly A[],
+  allIncoming: readonly B[],
+): boolean {
+  if (!isLegacySingleNameMatch(
+    oldItem.sourcePath,
+    oldItem.fileName,
+    oldItem.contentSignature,
+    newItem.sourcePath,
+    newItem.fileName,
+    newItem.contentSignature,
+  )) {
+    return false;
+  }
+  const baseKey = fileBasenameKey(newItem.fileName);
+  const prevMatches = allPrev.filter(
+    (p) => !p.sourcePath && p.contentSignature === newItem.contentSignature && fileBasenameKey(p.fileName) === baseKey,
+  );
+  if (prevMatches.length !== 1) return false;
+  const incomingMatches = allIncoming.filter(
+    (inc) => inc.contentSignature === newItem.contentSignature && fileBasenameKey(inc.fileName) === baseKey,
+  );
+  return incomingMatches.length === 1;
+}
+
 function mergeKeyedDatasets<
   T extends { datasetId: string; fileName: string; sourcePath?: string; contentSignature: string },
   S extends { datasetId: string; contentSignature: string },
@@ -285,15 +356,18 @@ function mergeKeyedDatasets<
   const replacedKeys = new Set(incoming.map(datasetIdentityKey));
   const nextList = prevList.filter((ds) => {
     if (replacedKeys.has(datasetIdentityKey(ds))) return false;
-    return !incoming.some((inc) =>
-      isLegacySingleNameMatch(
-        ds.sourcePath,
-        ds.fileName,
-        ds.contentSignature,
-        inc.sourcePath,
-        inc.fileName,
-        inc.contentSignature,
-      ),
+    // Retire an un-pathed legacy dataset whenever >= 1 pathed incoming dataset shares its basename & signature
+    return !incoming.some(
+      (inc) =>
+        Boolean(inc.sourcePath && inc.sourcePath.replace(/\\/g, '/').includes('/')) &&
+        isLegacySingleNameMatch(
+          ds.sourcePath,
+          ds.fileName,
+          ds.contentSignature,
+          inc.sourcePath,
+          inc.fileName,
+          inc.contentSignature,
+        ),
     );
   });
 
@@ -312,14 +386,7 @@ function mergeKeyedDatasets<
       const legacyOld = prevList.find(
         (oldDs) =>
           oldDs.datasetId !== ds.datasetId &&
-          isLegacySingleNameMatch(
-            oldDs.sourcePath,
-            oldDs.fileName,
-            oldDs.contentSignature,
-            ds.sourcePath,
-            ds.fileName,
-            ds.contentSignature,
-          ),
+          isUnambiguousLegacyMatch(oldDs, ds, prevList, incoming),
       );
       if (legacyOld) {
         const cand = prevSettings[legacyOld.datasetId];
@@ -400,15 +467,17 @@ export function mergeImportedKineticsState(
   const replacedCvKeys = new Set(imported.cvCurves.map(datasetIdentityKey));
   const nextCv = prev.cvCurves.filter((c) => {
     if (replacedCvKeys.has(datasetIdentityKey(c))) return false;
-    return !imported.cvCurves.some((inc) =>
-      isLegacySingleNameMatch(
-        c.sourcePath,
-        c.fileName,
-        c.contentSignature,
-        inc.sourcePath,
-        inc.fileName,
-        inc.contentSignature,
-      ),
+    return !imported.cvCurves.some(
+      (inc) =>
+        Boolean(inc.sourcePath && inc.sourcePath.replace(/\\/g, '/').includes('/')) &&
+        isLegacySingleNameMatch(
+          c.sourcePath,
+          c.fileName,
+          c.contentSignature,
+          inc.sourcePath,
+          inc.fileName,
+          inc.contentSignature,
+        ),
     );
   });
 
@@ -423,14 +492,7 @@ export function mergeImportedKineticsState(
       const legacyOldCurve = prev.cvCurves.find(
         (oldC) =>
           oldC.curveId !== curve.curveId &&
-          isLegacySingleNameMatch(
-            oldC.sourcePath,
-            oldC.fileName,
-            oldC.contentSignature,
-            curve.sourcePath,
-            curve.fileName,
-            curve.contentSignature,
-          ),
+          isUnambiguousLegacyMatch(oldC, curve, prev.cvCurves, imported.cvCurves),
       );
       if (legacyOldCurve) {
         const legacyOv = prev.cvScanRateOverrides[legacyOldCurve.curveId];

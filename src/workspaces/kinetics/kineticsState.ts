@@ -1,4 +1,9 @@
 import {
+  pickNativeFilePaths,
+  readNativeFileBytes,
+} from '../../platform/nativeFiles';
+import { isTauriRuntime } from '../../platform/tauriRuntime';
+import {
   createDefaultCyclingAnalysisConfig,
   type CyclingAnalysisConfig,
   type CyclingDataset,
@@ -9,6 +14,7 @@ import {
   type CvScanRateOverrideMap,
   type CvSuiteConfig,
 } from '../../science/cv';
+import { sha256Hex } from '../../science/hash';
 import {
   DEFAULT_PITT_ANALYSIS_CONFIG,
   type PittAnalysisConfig,
@@ -156,21 +162,10 @@ export function normalizeKineticsPersistedState(raw: unknown): KineticsPersisted
       : 'cycling';
 
   const cyclingDatasets = Array.isArray(obj.cyclingDatasets)
-    ? obj.cyclingDatasets
-        .filter(
-          (d): d is CyclingDataset =>
-            Boolean(d && typeof d === 'object' && typeof d.datasetId === 'string' && Array.isArray(d.branches)),
-        )
-        .map((d) =>
-          !d.datasetId.startsWith('cyc-')
-            ? {
-                ...d,
-                branches: d.branches.map((b) =>
-                  b.cvTailStartIsExclusive === undefined ? { ...b, cvTailStartIsExclusive: true } : b,
-                ),
-              }
-            : d,
-        )
+    ? obj.cyclingDatasets.filter(
+        (d): d is CyclingDataset =>
+          Boolean(d && typeof d === 'object' && typeof d.datasetId === 'string' && Array.isArray(d.branches)),
+      )
     : [];
   const validDatasetSig = new Map(cyclingDatasets.map((d) => [d.datasetId, d.contentSignature]));
   const cyclingSettingsById: Record<string, CyclingDatasetSettings> = {};
@@ -285,4 +280,80 @@ export function normalizeKineticsPersistedState(raw: unknown): KineticsPersisted
     pittSettingsById,
     selectedPittId,
   };
+}
+
+export interface KineticsPathIdentityItem {
+  fileName: string;
+  sourcePath?: string;
+  contentSignature: string;
+}
+
+export function resolveKineticsImportFileKey(
+  file: { name: string; path?: string; webkitRelativePath?: string },
+  bytes: Uint8Array,
+  existingItems: readonly KineticsPathIdentityItem[],
+  assignedKeys: Set<string>,
+): string {
+  const explicitRel = (file.path || file.webkitRelativePath || '').trim();
+  if (explicitRel) {
+    assignedKeys.add(explicitRel.replace(/\\/g, '/').toLowerCase());
+    return explicitRel;
+  }
+  const sig = sha256Hex(bytes);
+  const baseLower = file.name.trim().replace(/^.*[\\/]/, '').toLowerCase();
+  const candidates = existingItems.filter((item) => {
+    if (item.contentSignature !== sig) return false;
+    if (item.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== baseLower) return false;
+    const rawKey = (item.sourcePath && item.sourcePath.trim() ? item.sourcePath : item.fileName)
+      .trim()
+      .replace(/\\/g, '/');
+    if (assignedKeys.has(rawKey.toLowerCase())) return false;
+    return !rawKey.includes('/') || rawKey.toLowerCase().startsWith('picker-');
+  });
+  if (candidates.length === 1) {
+    const reused = candidates[0].sourcePath?.trim() || candidates[0].fileName;
+    assignedKeys.add(reused.replace(/\\/g, '/').toLowerCase());
+    return reused;
+  }
+  let candidate = `picker-${sig.slice(0, 8)}/${file.name}`;
+  let dup = 2;
+  while (assignedKeys.has(candidate.toLowerCase())) {
+    candidate = `picker-${sig.slice(0, 8)}-${dup}/${file.name}`;
+    dup += 1;
+  }
+  assignedKeys.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export async function readBrowserKineticsFilePayloads(
+  files: readonly File[],
+  existingItems: readonly KineticsPathIdentityItem[],
+  canContinue: () => boolean,
+): Promise<Array<{ name: string; displayName: string; bytes: Uint8Array }> | null> {
+  const assignedKeys = new Set<string>();
+  const payloads: Array<{ name: string; displayName: string; bytes: Uint8Array }> = [];
+  for (const f of files) {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    if (!canContinue()) return null;
+    const withMeta = f as File & { path?: string; webkitRelativePath?: string };
+    const name = resolveKineticsImportFileKey(withMeta, bytes, existingItems, assignedKeys);
+    payloads.push({ name, displayName: f.name, bytes });
+  }
+  return payloads;
+}
+
+export async function pickNativeKineticsPayloads(
+  filters: Array<{ name: string; extensions: string[] }>,
+  canContinue: () => boolean,
+): Promise<Array<{ name: string; displayName: string; bytes: Uint8Array }> | 'fallback_input' | null> {
+  if (!isTauriRuntime()) return 'fallback_input';
+  const paths = await pickNativeFilePaths(filters);
+  if (!paths || paths.length === 0 || !canContinue()) return null;
+  const payloads: Array<{ name: string; displayName: string; bytes: Uint8Array }> = [];
+  for (const p of paths) {
+    const bytes = await readNativeFileBytes(p);
+    if (!canContinue()) return null;
+    payloads.push({ name: p, displayName: p.replace(/^.*[\\/]/, '') || p, bytes });
+  }
+  return payloads;
 }

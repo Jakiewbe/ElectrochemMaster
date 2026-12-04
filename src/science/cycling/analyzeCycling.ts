@@ -122,10 +122,8 @@ function mergeCyclePolarityBranches(branches: readonly CycleBranchTrace[]): Cycl
 
   const lastBranch = branches[branches.length - 1];
   const priorCount = voltageV.length - lastBranch.voltageV.length;
-  const cvTailStartIndex =
-    lastBranch.hasCvHoldTail && lastBranch.cvTailStartIndex !== null
-      ? priorCount + lastBranch.cvTailStartIndex
-      : null;
+  const lastCutExcl = resolveBranchCvTailCutExclusive(lastBranch);
+  const cvTailStartIndex = lastCutExcl !== null ? priorCount + lastCutExcl : null;
 
   return {
     cycleNumber: first.cycleNumber,
@@ -138,7 +136,7 @@ function mergeCyclePolarityBranches(branches: readonly CycleBranchTrace[]): Cycl
     capacityMah,
     hasCvHoldTail: cvTailStartIndex !== null,
     cvTailStartIndex,
-    cvTailStartIsExclusive: cvTailStartIndex !== null ? Boolean(lastBranch.cvTailStartIsExclusive) : true,
+    cvTailStartIsExclusive: true,
     hadTimeGap,
   };
 }
@@ -492,21 +490,10 @@ export function analyzeCyclingDataset(
     } else {
       baselineRow = completeRows.find((r) => r.cycleNumber === 1) ?? completeRows[0];
     }
-  } else {
-    const fallbackRows = cycleRows.filter((r) => primaryCapOf(r) !== null);
-    if (config.retentionBaselineMode === 'cycle_2_post_formation') {
-      baselineRow =
-        fallbackRows.find((r) => r.cycleNumber === 2) ?? fallbackRows[1] ?? fallbackRows[0];
-    } else if (
-      config.retentionBaselineMode === 'custom' &&
-      Number.isFinite(config.customBaselineCycle)
-    ) {
-      const customTarget = Math.max(1, Math.round(config.customBaselineCycle));
-      baselineRow =
-        fallbackRows.find((r) => r.cycleNumber === customTarget) ?? fallbackRows[0];
-    } else {
-      baselineRow = fallbackRows.find((r) => r.cycleNumber === 1) ?? fallbackRows[0];
-    }
+  } else if (cycleRows.length > 0) {
+    extraBaselineWarnings.push(
+      'no_complete_cycle_for_retention: 当前数据集仅含残缺半圈、无完整充放电周次，已跳过容量保持率计算（留空）。',
+    );
   }
 
   const baselineCycleUsed = baselineRow?.cycleNumber ?? null;

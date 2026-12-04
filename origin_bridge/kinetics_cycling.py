@@ -344,41 +344,33 @@ def _extract_vq_curves(samples: List[Dict[str, Any]]) -> List[Tuple[str, List[fl
     return curves_out
 
 
-def _clean_ica_branch(
+def _clean_ica_only_branch(
     raw_v: List[Any],
     raw_dq_dv: List[Any],
-    raw_dv_dq: Optional[List[Any]],
-) -> Tuple[List[float], List[float], List[float]]:
-    vx: List[float] = []
-    dq_y: List[float] = []
-    dv_y: List[float] = []
-    has_explicit_dvdq = isinstance(raw_dv_dq, list) and len(raw_dv_dq) > 0
-    for idx, (v_item, dq_item) in enumerate(zip(raw_v or [], raw_dq_dv or [])):
-        fv = _finite_float(v_item)
-        fdq = _finite_float(dq_item)
-        if fv is None or fdq is None:
-            continue
-        vx.append(fv)
-        dq_y.append(fdq)
-        if has_explicit_dvdq and raw_dv_dq is not None and idx < len(raw_dv_dq):
-            dv_y.append(_finite_or_nan(raw_dv_dq[idx]))
-        else:
-            dv_y.append(1.0 / fdq if abs(fdq) >= 1e-4 else float("nan"))
+) -> Tuple[List[float], List[float]]:
+    vx, dq_y = _clean_xy(raw_v or [], raw_dq_dv or [])
     if len(vx) > 2500:
-        # Preserve index alignment across (V, dQ/dV, dV/dQ) via stride + endpoints
-        step = max(1, len(vx) // 2000)
-        idxs = sorted(set(range(0, len(vx), step)) | {len(vx) - 1})
-        vx = [vx[i] for i in idxs]
-        dq_y = [dq_y[i] for i in idxs]
-        dv_y = [dv_y[i] for i in idxs]
-    return vx, dq_y, dv_y
+        return _downsample_trace_extrema(vx, dq_y, max_points=2000)
+    return vx, dq_y
+
+
+def _clean_dva_only_branch(
+    raw_q: Optional[List[Any]],
+    raw_dv_dq: Optional[List[Any]],
+) -> Tuple[List[float], List[float]]:
+    if not isinstance(raw_q, list) or not isinstance(raw_dv_dq, list) or not raw_q or not raw_dv_dq:
+        return [], []
+    qx, dv_y = _clean_xy(raw_q, raw_dv_dq)
+    if len(qx) > 2500:
+        return _downsample_trace_extrema(qx, dv_y, max_points=2000)
+    return qx, dv_y
 
 
 def _extract_ica_dva_curves(
     samples: List[Dict[str, Any]],
-) -> List[Tuple[str, List[float], List[float], List[float]]]:
+) -> List[Tuple[str, List[float], List[float], List[float], List[float]]]:
     multi = len(samples) > 1
-    curves_out: List[Tuple[str, List[float], List[float], List[float]]] = []
+    curves_out: List[Tuple[str, List[float], List[float], List[float], List[float]]] = []
     for s_idx, sample in enumerate(samples):
         s_lbl = short_label(_pick(sample, "label", "sample_id", "file_name") or f"S{s_idx + 1}", 18)
         raw_list = _pick(sample, "ica_dva_curves", "icaDvaCurves", "ica_curves", "icaCurves")
@@ -387,38 +379,52 @@ def _extract_ica_dva_curves(
         for c_idx, item in enumerate(raw_list):
             if not isinstance(item, dict):
                 continue
-            cyc_num = _finite_float(_pick(item, "cycle_index", "cycleIndex", "cycle"))
+            cyc_num = _finite_float(_pick(item, "cycle_index", "cycleIndex", "cycle", "cycle_number"))
             base_lbl = str(_pick(item, "label") or (f"Cycle {int(round(cyc_num))}" if cyc_num is not None else f"ICA {c_idx + 1}")).strip()
             lbl = f"{s_lbl} {base_lbl}" if multi and not base_lbl.startswith(s_lbl) else base_lbl
 
             chg_v = _pick(item, "charge_voltage_v", "chargeVoltageV")
             chg_dq = _pick(item, "charge_dq_dv", "chargeDqDv")
+            chg_qg = _pick(item, "charge_q_grid", "chargeQGrid", "charge_capacity_grid_q")
             chg_dv = _pick(item, "charge_dv_dq", "chargeDvDq")
             dchg_v = _pick(item, "discharge_voltage_v", "dischargeVoltageV")
             dchg_dq = _pick(item, "discharge_dq_dv", "dischargeDqDv")
+            dchg_qg = _pick(item, "discharge_q_grid", "dischargeQGrid", "discharge_capacity_grid_q")
             dchg_dv = _pick(item, "discharge_dv_dq", "dischargeDvDq")
 
-            cv, cdq, cdv = _clean_ica_branch(chg_v or [], chg_dq or [], chg_dv)
-            dv_x, ddq, ddv = _clean_ica_branch(dchg_v or [], dchg_dq or [], dchg_dv)
+            cv, cdq = _clean_ica_only_branch(chg_v or [], chg_dq or [])
+            dv_x, ddq = _clean_ica_only_branch(dchg_v or [], dchg_dq or [])
+            cqg, cdv = _clean_dva_only_branch(chg_qg, chg_dv)
+            dqg, ddv = _clean_dva_only_branch(dchg_qg, dchg_dv)
 
             if cv or dv_x:
                 if cv and dv_x:
                     vx = cv + [float("nan")] + dv_x
                     dq_y = cdq + [float("nan")] + ddq
-                    dv_y = cdv + [float("nan")] + ddv
                 elif cv:
-                    vx, dq_y, dv_y = cv, cdq, cdv
+                    vx, dq_y = cv, cdq
                 else:
-                    vx, dq_y, dv_y = dv_x, ddq, ddv
+                    vx, dq_y = dv_x, ddq
+                if cqg and dqg:
+                    qx = cqg + [float("nan")] + dqg
+                    dv_y = cdv + [float("nan")] + ddv
+                elif cqg:
+                    qx, dv_y = cqg, cdv
+                elif dqg:
+                    qx, dv_y = dqg, ddv
+                else:
+                    qx, dv_y = [], []
             else:
                 raw_v = _pick(item, "voltage_v", "voltageV", "voltage", "v") or []
                 raw_dq = _pick(item, "dq_dv", "dqDv", "ica") or []
+                raw_qg = _pick(item, "q_grid", "qGrid", "capacity_grid_q", "capacityGridQ")
                 raw_dv = _pick(item, "dv_dq", "dvDq", "dva")
-                vx, dq_y, dv_y = _clean_ica_branch(raw_v, raw_dq, raw_dv)
+                vx, dq_y = _clean_ica_only_branch(raw_v, raw_dq)
+                qx, dv_y = _clean_dva_only_branch(raw_qg, raw_dv)
 
             finite_pts = sum(1 for x, y in zip(vx, dq_y) if math.isfinite(x) and math.isfinite(y))
             if finite_pts >= 2:
-                curves_out.append((short_label(lbl, 28), vx, dq_y, dv_y))
+                curves_out.append((short_label(lbl, 28), vx, dq_y, qx, dv_y))
     return curves_out
 
 
@@ -747,7 +753,7 @@ def _build_cycling_section(
         wb_ica.name = "CycIcaDva"
         wks_ica = wb_ica[0]
         wks_ica.name = "CycIcaDva"
-        wks_ica.cols = len(ica_curves) * 3
+        wks_ica.cols = len(ica_curves) * 4
 
         gp_ica = op.new_graph(lname="Cycling_Differential_Capacity_ICA", template="origin")
         gp_ica.name = "G3CycIca"
@@ -759,11 +765,12 @@ def _build_cycling_section(
         all_dq: List[float] = []
         leg_ica: List[str] = []
 
-        for slot, (lbl, vx, dq_y, dv_y) in enumerate(ica_curves):
-            base = slot * 3
+        for slot, (lbl, vx, dq_y, qx, dv_y) in enumerate(ica_curves):
+            base = slot * 4
             wks_ica.from_list(base + 0, vx, lname="Voltage", units="V", comments=lbl, axis="X")
             wks_ica.from_list(base + 1, dq_y, lname=f"{lbl} dQ/dV", units=ica_unit, comments=lbl, axis="Y")
-            wks_ica.from_list(base + 2, dv_y, lname=f"{lbl} dV/dQ", units=dva_unit, comments=f"{lbl} (DVA)", axis="Y")
+            wks_ica.from_list(base + 2, qx, lname="Capacity", units=cap_unit, comments=f"{lbl} (DVA X)", axis="X")
+            wks_ica.from_list(base + 3, dv_y, lname=f"{lbl} dV/dQ", units=dva_unit, comments=f"{lbl} (DVA)", axis="Y")
 
             p_ica = gl_ica.add_plot(wks_ica, coly=base + 1, colx=base + 0, type="l")
             frac = slot / max(1, n_ica - 1)

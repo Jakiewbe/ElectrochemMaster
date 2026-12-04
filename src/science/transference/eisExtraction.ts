@@ -432,25 +432,33 @@ export function extractEisResistancePair(
     if (after.errorMessage) diagnostics.push(after.errorMessage);
   }
 
-  if (
+  const identicalSpectrumPair = Boolean(
     input.beforeFit?.spectrumKey &&
-    input.afterFit?.spectrumKey &&
-    input.beforeFit.spectrumKey === input.afterFit.spectrumKey
-  ) {
+      input.afterFit?.spectrumKey &&
+      input.beforeFit.spectrumKey === input.afterFit.spectrumKey,
+  );
+  if (identicalSpectrumPair) {
     pushUniqueCode(qcCodes, 'identical_eis_pair_selected');
-    diagnostics.push('极化前与极化后选择了同一张 EIS 阻抗谱，请核对文件配对是否正确。');
+    diagnostics.push(
+      '极化前与极化后选择了同一张 EIS 阻抗谱，缺少极化后的独立界面阻抗测量，已拒绝作为有效配对。',
+    );
   }
 
-  if (before.ok && after.ok && (before.warnStatus || after.warnStatus)) {
+  if (before.ok && after.ok && !identicalSpectrumPair && (before.warnStatus || after.warnStatus)) {
     pushUniqueCode(qcCodes, 'eis_fit_warn_status');
     diagnostics.push('配对的 EIS 拟合包含告警状态 (warn)，建议检查 Nyquist 残差与置信区间。');
   }
 
   return {
-    ok: before.ok && after.ok && before.rIntOhm !== null && after.rIntOhm !== null,
+    ok:
+      !identicalSpectrumPair &&
+      before.ok &&
+      after.ok &&
+      before.rIntOhm !== null &&
+      after.rIntOhm !== null,
     interfacialMode: input.interfacialMode,
-    r0Ohm: before.rIntOhm,
-    rssOhm: after.rIntOhm,
+    r0Ohm: identicalSpectrumPair ? null : before.rIntOhm,
+    rssOhm: identicalSpectrumPair ? null : after.rIntOhm,
     rb0Ohm: before.rbOhm,
     rbSsOhm: after.rbOhm,
     beforeFormula: before.formulaUsed,

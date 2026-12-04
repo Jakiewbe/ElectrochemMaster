@@ -420,9 +420,9 @@ describe('science/cycling analytical Savitzky-Golay & ICA/DVA oracles', () => {
     expect(res.cycleRows[0].isPartialCycle).toBe(true);
     expect(res.cycleRows[0].coulombicEfficiencyPct).toBeNull();
     expect(res.cycleRows[0].qcFlags).toContain('partial_cycle_missing_discharge');
-    // Charge-only dataset falls back primaryReversiblePolarity to 'charge' cleanly
+    // Charge-only dataset falls back primaryReversiblePolarity to 'charge' cleanly while keeping partial retentionPct null
     expect(res.primaryReversiblePolarity).toBe('charge');
-    expect(res.cycleRows[0].retentionPct).toBeCloseTo(100.0, 5);
+    expect(res.cycleRows[0].retentionPct).toBeNull();
   });
 
   it('Regression #1: mid-test recording starting on Cycle 4 trailing discharge keeps standard dchg_over_chg (90% CE, NOT 111.11%) under default & legacy auto', () => {

@@ -107,6 +107,8 @@ function ScientificSvgFrame({
     <svg
       viewBox={`0 0 ${width} ${height}`}
       className="ecm-svg"
+      role="img"
+      aria-label={`${yLabel} vs ${xLabel}`}
       onMouseMove={onMouseMove}
       onMouseLeave={onMouseLeave}
     >

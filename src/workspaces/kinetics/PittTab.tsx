@@ -38,6 +38,10 @@ import {
   buildPittWorkbookSheets,
   extractPittCrossModalSeries,
 } from './pittExport';
+import {
+  pickNativeKineticsPayloads,
+  readBrowserKineticsFilePayloads,
+} from './kineticsState';
 
 export { buildPittOriginPayload, buildPittWorkbookSheets, extractPittCrossModalSeries };
 
@@ -98,8 +102,14 @@ function findMatchingPittSettings(
 ): PittDatasetSettings | undefined {
   const direct = settingsMap[nextDs.datasetId];
   if (direct && direct.contentSignature === nextDs.contentSignature) return direct;
-  const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareLower = nextDs.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
+  const sameCount = allDatasets.filter(
+    (d) =>
+      d.contentSignature === nextDs.contentSignature &&
+      d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === bareLower,
+  ).length;
+  if (sameCount !== 1) return undefined;
+  const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareLegacyId = derivePittDatasetId(bareLower);
   for (const [oldKey, entry] of Object.entries(settingsMap)) {
     if (activeIds.has(oldKey)) continue;
@@ -278,13 +288,62 @@ export function PittTab({
     updateActiveConfig({ stepOverrides: nextOverrides });
   };
 
-  const handleImportFiles = async (fileList: File[]) => {
-    const mySeq = ++importSeqRef.current;
-    const startedEpoch = projectEpochRef.current;
-    importAbortRef.current?.abort();
-    const abortController = new AbortController();
-    importAbortRef.current = abortController;
+  const commitPittPayloads = (
+    payloads: ReadonlyArray<{ name: string; displayName: string; bytes: Uint8Array }>,
+    canCommit: () => boolean,
+  ) => {
+    const imported: PittDataset[] = [];
+    const errors: string[] = [];
+    for (let i = 0; i < payloads.length; i += 1) {
+      if (!canCommit()) return;
+      const item = payloads[i];
+      try {
+        imported.push(parsePittDataset(item.name, item.bytes));
+      } catch (err) {
+        if (!canCommit() || (err instanceof Error && err.name === 'AbortError')) return;
+        errors.push(`${item.displayName}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (!canCommit()) return;
+    if (imported.length > 0) {
+      const replacedKeys = new Set(imported.map((ds) => normalizePittFileKey(ds)));
+      const importedSigBase = new Set(
+        imported
+          .filter((ds) => Boolean(ds.sourcePath && ds.sourcePath.replace(/\\/g, '/').includes('/')))
+          .map((ds) => `${ds.contentSignature}\0${ds.fileName.toLowerCase()}`),
+      );
+      const keptPrev = datasetsRef.current.filter((d) => {
+        if (replacedKeys.has(normalizePittFileKey(d))) return false;
+        const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+        if (!hasDir && importedSigBase.has(`${d.contentSignature}\0${d.fileName.toLowerCase()}`)) return false;
+        return !imported.some((inc) => inc.datasetId === d.datasetId);
+      });
+      const nextDatasets = [...keptPrev, ...imported];
+      datasetsRef.current = nextDatasets;
+      setDatasets(nextDatasets);
+      setSettingsByDatasetId((prev) => {
+        const next: Record<string, PittDatasetSettings> = {};
+        for (let i = 0; i < nextDatasets.length; i += 1) {
+          const ds = nextDatasets[i];
+          next[ds.datasetId] =
+            findMatchingPittSettings(nextDatasets, prev, ds) ??
+            createDefaultPittDatasetSettings(ds);
+        }
+        return next;
+      });
+      const lastDs = imported[imported.length - 1];
+      setSelectedDatasetId(lastDs.datasetId);
+      setSelectedStepNumber(1);
+      onNotify(
+        `已导入 ${imported.length} 组 PITT 滴定数据 (${lastDs.steps.length} 个阶跃)${errors.length > 0 ? `；${errors.length} 个文件跳过` : ''}`,
+        errors.length > 0 ? 'warn' : 'ok',
+      );
+    } else if (errors.length > 0) {
+      onNotify(errors[0], 'err');
+    }
+  };
 
+  const handleImportFiles = async (fileList: File[]) => {
     const validFiles = fileList.filter((f) => SUPPORTED_PITT_EXT_RE.test(f.name));
     if (validFiles.length === 0) {
       if (fileList.length > 0) {
@@ -292,66 +351,50 @@ export function PittTab({
       }
       return;
     }
-
+    const mySeq = ++importSeqRef.current;
+    const startedEpoch = projectEpochRef.current;
+    importAbortRef.current?.abort();
+    const abortController = new AbortController();
+    importAbortRef.current = abortController;
     const canCommit = () =>
       mountedRef.current &&
       projectEpochRef.current === startedEpoch &&
       importSeqRef.current === mySeq &&
       !abortController.signal.aborted;
-
     try {
       setBusy(true);
-      const imported: PittDataset[] = [];
-      const errors: string[] = [];
+      const payloads = await readBrowserKineticsFilePayloads(validFiles, datasetsRef.current, canCommit);
+      if (!payloads) return;
+      commitPittPayloads(payloads, canCommit);
+    } finally {
+      if (canCommit()) setBusy(false);
+    }
+  };
 
-      for (let i = 0; i < validFiles.length; i += 1) {
-        if (!canCommit()) return;
-        const file = validFiles[i];
-        const fileKey =
-          (file as File & { webkitRelativePath?: string }).webkitRelativePath?.trim() || file.name;
-        try {
-          const buf = await file.arrayBuffer();
-          if (!canCommit()) return;
-          const ds = parsePittDataset(fileKey, new Uint8Array(buf));
-          if (!canCommit()) return;
-          imported.push(ds);
-        } catch (err) {
-          if (!canCommit() || (err instanceof Error && err.name === 'AbortError')) return;
-          errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
-        }
+  const handleOpenPittFiles = async () => {
+    const mySeq = ++importSeqRef.current;
+    const startedEpoch = projectEpochRef.current;
+    importAbortRef.current?.abort();
+    const abortController = new AbortController();
+    importAbortRef.current = abortController;
+    const canCommit = () =>
+      mountedRef.current &&
+      projectEpochRef.current === startedEpoch &&
+      importSeqRef.current === mySeq &&
+      !abortController.signal.aborted;
+    try {
+      setBusy(true);
+      const picked = await pickNativeKineticsPayloads(
+        [{ name: 'PITT Data', extensions: ['mpt', 'csv', 'tsv', 'txt'] }],
+        canCommit,
+      );
+      if (picked === 'fallback_input') {
+        setBusy(false);
+        fileInputRef.current?.click();
+        return;
       }
-
-      if (!canCommit()) return;
-
-      if (imported.length > 0) {
-        const replacedKeys = new Set(imported.map((ds) => normalizePittFileKey(ds)));
-        const nextDatasets = [
-          ...datasetsRef.current.filter((d) => !replacedKeys.has(normalizePittFileKey(d))),
-          ...imported,
-        ];
-        datasetsRef.current = nextDatasets;
-        setDatasets(nextDatasets);
-        setSettingsByDatasetId((prev) => {
-          const next: Record<string, PittDatasetSettings> = {};
-          for (let i = 0; i < nextDatasets.length; i += 1) {
-            const ds = nextDatasets[i];
-            next[ds.datasetId] =
-              findMatchingPittSettings(datasetsRef.current, prev, ds) ??
-              createDefaultPittDatasetSettings(ds);
-          }
-          return next;
-        });
-
-        const lastDs = imported[imported.length - 1];
-        setSelectedDatasetId(lastDs.datasetId);
-        setSelectedStepNumber(1);
-        onNotify(
-          `已导入 ${imported.length} 组 PITT 滴定数据 (${lastDs.steps.length} 个阶跃)${errors.length > 0 ? `；${errors.length} 个文件跳过` : ''}`,
-          errors.length > 0 ? 'warn' : 'ok',
-        );
-      } else if (errors.length > 0) {
-        onNotify(errors[0], 'err');
-      }
+      if (!picked) return;
+      commitPittPayloads(picked, canCommit);
     } finally {
       if (canCommit()) setBusy(false);
     }
@@ -498,7 +541,7 @@ export function PittTab({
         </div>
 
         <div className="ecm-queue-actions" style={{ gap: 8, padding: '12px 12px 8px' }}>
-          <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={() => fileInputRef.current?.click()}>
+          <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={() => void handleOpenPittFiles()}>
             <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>导入数据
           </button>
           <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={handleLoadDemo}>
@@ -565,7 +608,7 @@ export function PittTab({
                   <div className="ecm-queue-item__meta" style={{ gap: 8, fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>
                     <span>{ds.steps.length} 阶跃</span>
                     <span>
-                      {ds.steps[0]?.targetPotentialV.toFixed(2)}–{ds.steps[ds.steps.length - 1]?.targetPotentialV.toFixed(2)} V
+                      {ds.steps[0]?.targetPotentialV.toFixed(2)} ~ {ds.steps[ds.steps.length - 1]?.targetPotentialV.toFixed(2)} V
                     </span>
                   </div>
                 </div>
@@ -623,7 +666,7 @@ export function PittTab({
               <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={handleLoadDemo}>
                 <IconBox><FlaskConical size={18} strokeWidth={1.5} /></IconBox>加载 6 阶跃正极薄膜演示
               </button>
-              <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={() => fileInputRef.current?.click()}>
+              <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={() => void handleOpenPittFiles()}>
                 <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>选择本地测试文件
               </button>
             </div>

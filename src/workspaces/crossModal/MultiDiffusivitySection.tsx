@@ -150,17 +150,16 @@ export function collectMultiMethodDiffusivitySeries(params: {
       const eHalves = cvRes.curves
         .filter((c) => c.includedInFit && c.eHalfV !== null && Number.isFinite(c.eHalfV))
         .map((c) => c.eHalfV as number);
-      const refE =
-        eHalves.length > 0
-          ? eHalves.reduce((s, v) => s + v, 0) / eHalves.length
-          : out[0]?.points[Math.floor(out[0].points.length / 2)]?.potentialV ?? 3.7;
-      out.push({
-        id: 'cv-randles',
-        method: 'CV_Randles',
-        label: 'D_CV (Randles–Ševčík)',
-        color: '#7C3AED',
-        points: [{ potentialV: refE, dCm2PerS: rs.meanDCvCm2PerS, note: 'E_1/2 表观扩散' }],
-      });
+      if (eHalves.length > 0) {
+        const refE = eHalves.reduce((s, v) => s + v, 0) / eHalves.length;
+        out.push({
+          id: 'cv-randles',
+          method: 'CV_Randles',
+          label: 'D_CV (Randles–Ševčík)',
+          color: '#7C3AED',
+          points: [{ potentialV: refE, dCm2PerS: rs.meanDCvCm2PerS, note: 'E_1/2 表观扩散' }],
+        });
+      }
     }
   }
 
@@ -314,9 +313,12 @@ export function MultiDiffusivitySection({
 
   if (series.length === 0) {
     return (
-      <div className="ecm-chart-card" style={{ padding: 20, gap: 12, borderRadius: 12 }}>
+      <div
+        className="ecm-chart-card ecm-multi-diff-section"
+        style={{ padding: 20, gap: 12, borderRadius: 12 }}
+      >
         <h3 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>
-          共电位多方法表观扩散系数联合对比（GITT · PITT · EIS · CV）
+          共电位多方法表观扩散系数联合对比（GITT / PITT / EIS / CV）
         </h3>
         <p style={{ margin: 0, fontSize: 14, color: 'var(--ecm-muted)' }}>
           当前尚未汇聚到带电极电位的扩散系数点。可在脉冲页运行 GITT、在动力学页运行平面 PITT / 多扫速 CV，或在 EIS 物理派生页计算低频 Warburg D_EIS 后自动在此同轴对比。
@@ -370,7 +372,7 @@ export function MultiDiffusivitySection({
   const yTicks = niceTicks(yLo, yHi, 5);
 
   return (
-    <div className="ecm-stack" style={{ gap: 16 }}>
+    <div className="ecm-stack ecm-multi-diff-section" style={{ gap: 16 }}>
       <div className="ecm-chart-card" style={{ padding: 16, gap: 12, borderRadius: 12 }}>
         <div
           className="ecm-chart-card__head"

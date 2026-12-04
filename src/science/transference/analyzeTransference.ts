@@ -216,11 +216,13 @@ export function createDefaultTransferenceConfig(
   dataset?: Pick<CaTransientDataset, 'detectedDeltaVMv' | 'defaultPairedResistances'> | null,
 ): TransferenceAnalysisConfig {
   const detectedMv = dataset?.detectedDeltaVMv;
+  const paired = dataset?.defaultPairedResistances ?? null;
   const deltaVMv =
     typeof detectedMv === 'number' && Number.isFinite(detectedMv) && Math.abs(detectedMv) > 0
       ? detectedMv
-      : 10;
-  const paired = dataset?.defaultPairedResistances ?? null;
+      : paired !== null
+        ? 10
+        : null;
   return {
     deltaVMv,
     resistanceSource: 'manual',
@@ -269,8 +271,18 @@ export function analyzeTransferenceTransient(
   const diagnostics: string[] = [];
   let preQcStatus: TransferenceQcStatus = 'pass';
 
-  const rawDeltaVV = Number.isFinite(config.deltaVMv) ? config.deltaVMv * 1e-3 : Number.NaN;
-  const polaritySign: 1 | -1 = Number.isFinite(rawDeltaVV) && rawDeltaVV < 0 ? -1 : 1;
+  const rawDeltaVV =
+    config.deltaVMv !== null && Number.isFinite(config.deltaVMv)
+      ? config.deltaVMv * 1e-3
+      : Number.NaN;
+  const firstFiniteCurrent = dataset.currentA.find((c) => Number.isFinite(c) && c !== 0) ?? 1;
+  const polaritySign: 1 | -1 = Number.isFinite(rawDeltaVV)
+    ? rawDeltaVV < 0
+      ? -1
+      : 1
+    : firstFiniteCurrent < 0
+      ? -1
+      : 1;
 
   const nTotal = Math.min(dataset.timeS.length, dataset.currentA.length);
   const normalizedCurrentA = new Array<number>(nTotal);
@@ -314,7 +326,8 @@ export function analyzeTransferenceTransient(
         code === 'missing_eis_fit' ||
         code === 'stale_eis_fit' ||
         code === 'eis_fit_failed' ||
-        code === 'blocking_or_missing_interfacial_resistance'
+        code === 'blocking_or_missing_interfacial_resistance' ||
+        code === 'identical_eis_pair_selected'
       ) {
         preQcStatus = elevateStatus(preQcStatus, 'rejected');
       } else {
@@ -650,7 +663,7 @@ export function analyzeTransferenceTransient(
   }
 
   const core = evaluateBruceVincentCore({
-    deltaVMv: config.deltaVMv,
+    deltaVMv: config.deltaVMv ?? Number.NaN,
     i0A: i0RawA,
     issA: issRawA,
     r0Ohm,

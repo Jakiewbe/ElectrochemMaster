@@ -108,20 +108,17 @@ function auditStepBackground(
   flags: PittQcFlag[],
 ): PittBackgroundAudit {
   const n = tauS.length;
-  let iPeakAbsA = 0;
+  let rawPeakAbsA = 0;
   for (let i = 0; i < n; i += 1) {
     const a = Math.abs(rawCurrentA[i]);
-    if (a > iPeakAbsA) iPeakAbsA = a;
+    if (a > rawPeakAbsA) rawPeakAbsA = a;
   }
 
   const endCount = Math.max(1, Math.min(5, Math.floor(n * 0.08) || 1));
-  const endSlice: number[] = [];
-  for (let i = Math.max(0, n - endCount); i < n; i += 1) endSlice.push(rawCurrentA[i]);
-  const iEndSignedA = endSlice.length > 0 ? median(endSlice) : 0;
-  const iEndAbsA = Math.abs(iEndSignedA);
-  const endToPeakRatio = iPeakAbsA > 0 ? iEndAbsA / iPeakAbsA : 0;
-  const incompleteRelaxation = n >= 3 && iPeakAbsA > 0 && endToPeakRatio > 0.05;
-  if (incompleteRelaxation) addUniqueFlag(flags, 'incomplete_step_relaxation');
+  const rawEndSlice: number[] = [];
+  for (let i = Math.max(0, n - endCount); i < n; i += 1) rawEndSlice.push(rawCurrentA[i]);
+  const rawEndSignedA = rawEndSlice.length > 0 ? median(rawEndSlice) : 0;
+  const rawEndAbsA = Math.abs(rawEndSignedA);
 
   const tauSpan = n >= 2 ? tauS[n - 1] - tauS[0] : 0;
   const tailCutoffTau = n >= 2 ? tauS[n - 1] - 0.12 * tauSpan : 0;
@@ -142,8 +139,8 @@ function auditStepBackground(
       tailSlopeAPerS = reg.slope;
       const tailWinSpan = Math.max(1e-9, tauS[n - 1] - tauS[tailStartIdx]);
       const driftAcrossTail = Math.abs(reg.slope) * tailWinSpan;
-      const nearZeroSlope = driftAcrossTail <= Math.max(0.15 * iEndAbsA, 0.002 * iPeakAbsA);
-      tailIsSteady = nearZeroSlope && iEndAbsA <= 0.02 * iPeakAbsA;
+      const nearZeroSlope = driftAcrossTail <= Math.max(0.15 * rawEndAbsA, 0.002 * rawPeakAbsA);
+      tailIsSteady = nearZeroSlope && rawEndAbsA <= 0.02 * rawPeakAbsA;
     }
   }
 
@@ -153,13 +150,28 @@ function auditStepBackground(
     appliedBackgroundCurrentA = manualBgA;
     subtractionApplied = Math.abs(manualBgA) > 0;
   } else if (mode === 'auto_tail_steady') {
-    if (tailIsSteady && iEndAbsA <= 0.02 * iPeakAbsA) {
-      appliedBackgroundCurrentA = iEndSignedA;
-      subtractionApplied = Math.abs(iEndSignedA) > 0;
+    if (tailIsSteady && rawEndAbsA <= 0.02 * rawPeakAbsA) {
+      appliedBackgroundCurrentA = rawEndSignedA;
+      subtractionApplied = Math.abs(rawEndSignedA) > 0;
     } else {
       addUniqueFlag(flags, 'tail_not_steady_background_skipped');
     }
   }
+
+  let iPeakAbsA = 0;
+  for (let i = 0; i < n; i += 1) {
+    const a = Math.abs(rawCurrentA[i] - appliedBackgroundCurrentA);
+    if (a > iPeakAbsA) iPeakAbsA = a;
+  }
+  const corrEndSlice: number[] = [];
+  for (let i = Math.max(0, n - endCount); i < n; i += 1) {
+    corrEndSlice.push(rawCurrentA[i] - appliedBackgroundCurrentA);
+  }
+  const iEndSignedA = corrEndSlice.length > 0 ? median(corrEndSlice) : 0;
+  const iEndAbsA = Math.abs(iEndSignedA);
+  const endToPeakRatio = iPeakAbsA > 0 ? iEndAbsA / iPeakAbsA : 0;
+  const incompleteRelaxation = n >= 3 && iPeakAbsA > 0 && endToPeakRatio > 0.05;
+  if (incompleteRelaxation) addUniqueFlag(flags, 'incomplete_step_relaxation');
 
   return {
     mode,
@@ -389,16 +401,6 @@ export function analyzePittStep(
   }
 
   const rawIntegratedChargeC = integrateTrapezoidRaw(validTau, validRawI);
-  const stepSign: 1 | -1 =
-    Math.abs(rawIntegratedChargeC) > 1e-18
-      ? rawIntegratedChargeC >= 0
-        ? 1
-        : -1
-      : step.deltaPotentialV >= 0
-        ? 1
-        : -1;
-  const polarity: 'anodic' | 'cathodic' = stepSign > 0 ? 'anodic' : 'cathodic';
-
   const backgroundAudit = auditStepBackground(
     validTau,
     validRawI,
@@ -407,7 +409,21 @@ export function analyzePittStep(
     flags,
   );
 
-  const faradaicCurrentA: number[] = [];
+  const faradaicCurrentA: number[] = new Array<number>(validTau.length);
+  for (let i = 0; i < validTau.length; i += 1) {
+    faradaicCurrentA[i] = validRawI[i] - backgroundAudit.appliedBackgroundCurrentA;
+  }
+  const preliminaryFaradaicChargeC = integrateTrapezoidRaw(validTau, faradaicCurrentA);
+  const stepSign: 1 | -1 =
+    Math.abs(preliminaryFaradaicChargeC) > 1e-18
+      ? preliminaryFaradaicChargeC >= 0
+        ? 1
+        : -1
+      : step.deltaPotentialV >= 0
+        ? 1
+        : -1;
+  const polarity: 'anodic' | 'cathodic' = stepSign > 0 ? 'anodic' : 'cathodic';
+
   const absFaradaicCurrentA: number[] = [];
   const invSqrtTau: number[] = [];
   const iSqrtTau: number[] = [];
@@ -423,13 +439,12 @@ export function analyzePittStep(
 
   for (let i = 0; i < validTau.length; i += 1) {
     const tau = validTau[i];
-    const iFar = validRawI[i] - backgroundAudit.appliedBackgroundCurrentA;
+    const iFar = faradaicCurrentA[i];
     const absI = Math.abs(iFar);
     const invSq = 1 / Math.sqrt(tau);
     const y = absI * Math.sqrt(tau);
     const sameSign = iFar * stepSign > 0;
 
-    faradaicCurrentA.push(iFar);
     absFaradaicCurrentA.push(absI);
     invSqrtTau.push(invSq);
     iSqrtTau.push(y);
@@ -685,12 +700,13 @@ export function analyzePittStep(
     if (!(absQ > 0)) {
       shortQc = 'rejected';
       addUniqueFlag(flags, 'non_positive_faradaic_charge');
+    } else if (backgroundAudit.incompleteRelaxation) {
+      shortQc = 'rejected';
+      effectiveDeltaQUsedC = null;
+      dShortM2PerS = null;
     } else {
       effectiveDeltaQUsedC = absQ;
       dShortM2PerS = Math.PI * thicknessM * thicknessM * (cottrellM / absQ) ** 2;
-      if (backgroundAudit.incompleteRelaxation) {
-        shortQc = mergeQcStatus(shortQc, 'review');
-      }
     }
   }
 
@@ -1080,17 +1096,36 @@ export function extractPittCrossModalSeries(
   const out: PittCrossModalStepPoint[] = [];
   for (let i = 0; i < result.steps.length; i += 1) {
     const s = result.steps[i];
-    if (s.qcStatus === 'rejected') continue;
-    if (s.dShortCm2PerS === null && s.dLongCm2PerS === null) continue;
+    const acceptedShort =
+      s.shortTime.qcStatus !== 'rejected' &&
+      s.dShortCm2PerS !== null &&
+      Number.isFinite(s.dShortCm2PerS) &&
+      s.dShortCm2PerS > 0
+        ? s.dShortCm2PerS
+        : null;
+    const acceptedLong =
+      s.longTime.qcStatus !== 'rejected' &&
+      s.dLongCm2PerS !== null &&
+      Number.isFinite(s.dLongCm2PerS) &&
+      s.dLongCm2PerS > 0
+        ? s.dLongCm2PerS
+        : null;
+    if (acceptedShort === null && acceptedLong === null) continue;
+    const pointQc: PittQcStatus =
+      acceptedShort !== null && acceptedLong !== null
+        ? mergeQcStatus(s.shortTime.qcStatus, s.longTime.qcStatus)
+        : acceptedShort !== null
+          ? s.shortTime.qcStatus
+          : s.longTime.qcStatus;
     out.push({
       datasetId: dataset.datasetId,
       fileName: dataset.fileName,
       stepNumber: s.stepNumber,
       targetPotentialV: s.targetPotentialV,
       equilibriumPotentialV: s.equilibriumPotentialV,
-      dShortCm2PerS: s.dShortCm2PerS,
-      dLongCm2PerS: s.dLongCm2PerS,
-      qcStatus: s.qcStatus,
+      dShortCm2PerS: acceptedShort,
+      dLongCm2PerS: acceptedLong,
+      qcStatus: pointQc,
     });
   }
   return out;

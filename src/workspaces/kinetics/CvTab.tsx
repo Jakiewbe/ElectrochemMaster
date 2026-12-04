@@ -30,7 +30,11 @@ import {
   type CvSuiteConfig,
   type CvTargetCycleMode,
 } from '../../science/cv';
-import { pruneCvScanRateOverrides } from './kineticsState';
+import {
+  pickNativeKineticsPayloads,
+  pruneCvScanRateOverrides,
+  readBrowserKineticsFilePayloads,
+} from './kineticsState';
 
 export { DEFAULT_CV_SUITE_CONFIG, pruneCvScanRateOverrides };
 export type { CvParsedCurve, CvScanRateOverride, CvScanRateOverrideMap, CvSuiteAnalysisResult, CvSuiteConfig };
@@ -113,8 +117,17 @@ export function migrateCvOverridesForReimport(
   let changed = false;
   const next: CvScanRateOverrideMap = { ...prevOverrides };
   for (const newCurve of importedCurves) {
-    const legacyOld = prevCurves.find((oldC) => isLegacySameCurveMatch(oldC, newCurve));
-    if (!legacyOld) continue;
+    const prevMatches = prevCurves.filter((oldC) => isLegacySameCurveMatch(oldC, newCurve));
+    if (prevMatches.length !== 1) continue;
+    const legacyOld = prevMatches[0];
+    const incomingMatches = importedCurves.filter((inc) => isLegacySameCurveMatch(legacyOld, inc));
+    if (incomingMatches.length !== 1) {
+      if (legacyOld.curveId in next) {
+        delete next[legacyOld.curveId];
+        changed = true;
+      }
+      continue;
+    }
     const legacyOv = prevOverrides[legacyOld.curveId];
     if (legacyOv && legacyOv.contentSignature === legacyOld.contentSignature) {
       if (!(newCurve.curveId in next)) {
@@ -390,6 +403,48 @@ export function CvTab({
     [curves, config, scanRateOverrides],
   );
 
+  const commitRawCvPayloads = (
+    rawPayloads: ReadonlyArray<{ name: string; bytes: Uint8Array }>,
+    canContinue: () => boolean,
+  ) => {
+    const parsedCurves: CvParsedCurve[] = [];
+    const errors: string[] = [];
+    for (const item of rawPayloads) {
+      try {
+        parsedCurves.push(...parseCvFileBytes(item.name, item.bytes));
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (!canContinue()) return;
+
+    if (parsedCurves.length > 0) {
+      const baseCurves = curvesRef.current;
+      const merged = mergeImportedCvCurves(baseCurves, parsedCurves);
+      curvesRef.current = merged;
+      setCurves(merged);
+      setScanRateOverrides((ov) =>
+        pruneCvScanRateOverrides(
+          migrateCvOverridesForReimport(baseCurves, ov, parsedCurves),
+          merged,
+        ),
+      );
+
+      const foundArea = parsedCurves.find((c) => c.electrodeAreaCm2 && c.electrodeAreaCm2 > 0)?.electrodeAreaCm2;
+      if (foundArea && config.electrodeAreaValue === null) {
+        setConfig((prev) => ({ ...prev, electrodeAreaValue: foundArea, electrodeAreaUnit: 'cm2' }));
+      }
+      const polaroCount = parsedCurves.filter((c) => c.detectedSignConvention === 'polarographic_cathodic_pos').length;
+      const signNote = polaroCount > 0 ? `（${polaroCount} 条文件头声明极谱，已按 IUPAC 解析）` : '';
+      onNotify(
+        `已导入 ${parsedCurves.length} 条 CV 曲线${signNote}${errors.length > 0 ? `；${errors.length} 个文件跳过` : ''}`,
+        errors.length > 0 ? 'warn' : 'ok',
+      );
+    } else if (errors.length > 0) {
+      onNotify(errors[0], 'err');
+    }
+  };
+
   const importFilesList = async (files: File[]) => {
     if (files.length === 0) return;
     const seq = ++importSeqRef.current;
@@ -401,53 +456,40 @@ export function CvTab({
 
     try {
       setBusy(true);
-      const rawPayloads = await Promise.all(
-        files.map(async (f) => {
-          const relPath = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
-          return {
-            name: relPath && relPath.trim() ? relPath : f.name,
-            bytes: new Uint8Array(await f.arrayBuffer()),
-          };
-        }),
+      const rawPayloads = await readBrowserKineticsFilePayloads(
+        files,
+        curvesRef.current,
+        canContinue,
       );
-      if (!canContinue()) return;
+      if (!rawPayloads) return;
+      commitRawCvPayloads(rawPayloads, canContinue);
+    } catch (err) {
+      if (canContinue()) onNotify(`导入 CV 文件失败: ${err instanceof Error ? err.message : String(err)}`, 'err');
+    } finally {
+      if (canContinue()) setBusy(false);
+    }
+  };
 
-      const parsedCurves: CvParsedCurve[] = [];
-      const errors: string[] = [];
-      for (const item of rawPayloads) {
-        try {
-          parsedCurves.push(...parseCvFileBytes(item.name, item.bytes));
-        } catch (err) {
-          errors.push(err instanceof Error ? err.message : String(err));
-        }
+  const handleOpenCvFiles = async () => {
+    const seq = ++importSeqRef.current;
+    const startedEpoch = projectEpochRef.current;
+    const canContinue = () =>
+      mountedRef.current &&
+      projectEpochRef.current === startedEpoch &&
+      importSeqRef.current === seq;
+    try {
+      setBusy(true);
+      const picked = await pickNativeKineticsPayloads(
+        [{ name: 'CV Data', extensions: ['mpt', 'txt', 'csv', 'tsv', 'bin'] }],
+        canContinue,
+      );
+      if (picked === 'fallback_input') {
+        setBusy(false);
+        fileInputRef.current?.click();
+        return;
       }
-      if (!canContinue()) return;
-
-      if (parsedCurves.length > 0) {
-        const baseCurves = curvesRef.current;
-        const merged = mergeImportedCvCurves(baseCurves, parsedCurves);
-        curvesRef.current = merged;
-        setCurves(merged);
-        setScanRateOverrides((ov) =>
-          pruneCvScanRateOverrides(
-            migrateCvOverridesForReimport(baseCurves, ov, parsedCurves),
-            merged,
-          ),
-        );
-
-        const foundArea = parsedCurves.find((c) => c.electrodeAreaCm2 && c.electrodeAreaCm2 > 0)?.electrodeAreaCm2;
-        if (foundArea && config.electrodeAreaValue === null) {
-          setConfig((prev) => ({ ...prev, electrodeAreaValue: foundArea, electrodeAreaUnit: 'cm2' }));
-        }
-        const polaroCount = parsedCurves.filter((c) => c.detectedSignConvention === 'polarographic_cathodic_pos').length;
-        const signNote = polaroCount > 0 ? `（${polaroCount} 条文件头声明极谱，已按 IUPAC 解析）` : '';
-        onNotify(
-          `已导入 ${parsedCurves.length} 条 CV 曲线${signNote}${errors.length > 0 ? `；${errors.length} 个文件跳过` : ''}`,
-          errors.length > 0 ? 'warn' : 'ok',
-        );
-      } else if (errors.length > 0) {
-        onNotify(errors[0], 'err');
-      }
+      if (!picked) return;
+      commitRawCvPayloads(picked, canContinue);
     } catch (err) {
       if (canContinue()) onNotify(`导入 CV 文件失败: ${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
@@ -580,14 +622,14 @@ export function CvTab({
             <Activity size={18} strokeWidth={1.5} style={{ color: 'var(--ecm-accent)' }} />
           </IconBox>
           <h3 style={{ fontSize: 18, fontWeight: 600 }}>
-            多扫速 CV 幂律 b 值 · Dunn 赝电容解卷积 · Randles–Ševčík 扩散
+            多扫速 CV 幂律 b 值、Dunn 赝电容解卷积与 Randles-Ševčík 扩散
           </h3>
           <p>
             支持 BioLogic EC-Lab <code>.mpt</code>（保留原始周次并拆多扫速）、辰华 CHI <code>.txt/.csv</code>
             （支持全局或逐条切换极谱/IUPAC 电流符号）及标准双引号 <code>.csv/.tsv</code>。
           </p>
           <div className="ecm-row-gap" style={{ gap: 12 }}>
-            <button type="button" className="ecm-btn ecm-btn--primary" disabled={busy} onClick={() => fileInputRef.current?.click()}>
+            <button type="button" className="ecm-btn ecm-btn--primary" disabled={busy} onClick={() => void handleOpenCvFiles()}>
               <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>
               导入 CV 曲线文件
             </button>
@@ -631,7 +673,7 @@ export function CvTab({
             </div>
 
             <div className="ecm-row-gap" style={{ gap: 8 }}>
-              <button type="button" className="ecm-btn" disabled={busy} onClick={() => fileInputRef.current?.click()}>
+              <button type="button" className="ecm-btn" disabled={busy} onClick={() => void handleOpenCvFiles()}>
                 <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>
                 追加导入
               </button>
@@ -967,7 +1009,7 @@ export function CvTab({
 
               <div className="ecm-section-box" style={{ padding: 16, gap: 12, borderRadius: 12 }}>
                 <div className="ecm-section-head">
-                  <h3 style={SECTION_TITLE_STYLE}>Randles–Ševčík 参数</h3>
+                  <h3 style={SECTION_TITLE_STYLE}>Randles-Ševčík 参数</h3>
                 </div>
                 <div className="ecm-two-col" style={{ gap: 8 }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
@@ -1001,7 +1043,7 @@ export function CvTab({
                       type="text"
                       className="ecm-input ecm-input--sm"
                       style={{ fontVariantNumeric: 'tabular-nums' }}
-                      placeholder="必填 (> 0)"
+                      placeholder="必填（正数）"
                       value={config.electrodeAreaValue ?? ''}
                       onChange={(e) => setConfig((p) => ({ ...p, electrodeAreaValue: parseNullablePositive(e.target.value) }))}
                     />
@@ -1027,7 +1069,7 @@ export function CvTab({
                       type="text"
                       className="ecm-input ecm-input--sm"
                       style={{ fontVariantNumeric: 'tabular-nums' }}
-                      placeholder="必填 (> 0)"
+                      placeholder="必填（正数）"
                       value={config.concentrationValue ?? ''}
                       onChange={(e) => setConfig((p) => ({ ...p, concentrationValue: parseNullablePositive(e.target.value) }))}
                     />

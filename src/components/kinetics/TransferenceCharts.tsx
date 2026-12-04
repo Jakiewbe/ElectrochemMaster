@@ -178,6 +178,8 @@ function ScientificSvgFrame({
     <svg
       viewBox={`0 0 ${width} ${height}`}
       className="ecm-svg"
+      role="img"
+      aria-label={`${yLabel} vs ${xLabel}`}
       onMouseMove={onMouseMove}
       onMouseLeave={onMouseLeave}
     >
@@ -490,7 +492,7 @@ export function PolarizationTransientChart({
               </span>
               {ssWin && (
                 <span>
-                  稳态窗口 [{ssWin.windowStartS.toFixed(0)}–{ssWin.windowEndS.toFixed(0)} s] 漂移{' '}
+                  稳态窗口 [{ssWin.windowStartS.toFixed(0)} ~ {ssWin.windowEndS.toFixed(0)} s] 漂移{' '}
                   {(ssWin.relativeDrift * 100).toFixed(2)}%
                 </span>
               )}

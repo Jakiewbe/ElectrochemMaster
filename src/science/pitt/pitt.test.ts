@@ -240,9 +240,10 @@ describe('Wen-Boukamp-Huggins-Weppner (1979) planar PITT diffusion solver', () =
     expect(res.qcFlags).toContain('tail_not_steady_background_skipped');
     expect(res.backgroundAudit.subtractionApplied).toBe(false);
     expect(res.backgroundAudit.appliedBackgroundCurrentA).toBe(0);
-    expect(res.shortTime.qcStatus).toBe('review');
-    // Unrelaxed |Delta Q_int| < |Delta Q_inf| causes D_short to overestimate true D
-    expect(res.dShortCm2PerS!).toBeGreaterThan(dTrue * 2);
+    expect(res.shortTime.qcStatus).toBe('rejected');
+    expect(res.dShortCm2PerS).toBeNull();
+    expect(res.dShortM2PerS).toBeNull();
+    expect(res.shortTime.cottrellSlopeM).not.toBeNull();
   });
 
   it('strictly rejects D_long with low_eigenmode_linearity when R^2 < 0.90', () => {

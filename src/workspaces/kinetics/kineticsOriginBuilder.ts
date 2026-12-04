@@ -55,9 +55,11 @@ function buildCyclingOriginSection(
       label: string;
       charge_voltage_v: number[];
       charge_dq_dv: number[];
+      charge_q_grid: number[];
       charge_dv_dq: Array<number | null>;
       discharge_voltage_v: number[];
       discharge_dq_dv: number[];
+      discharge_q_grid: number[];
       discharge_dv_dq: Array<number | null>;
     }
   >();
@@ -69,9 +71,11 @@ function buildCyclingOriginSection(
         label: `Cycle ${ic.cycleNumber}`,
         charge_voltage_v: [],
         charge_dq_dv: [],
+        charge_q_grid: [],
         charge_dv_dq: [],
         discharge_voltage_v: [],
         discharge_dq_dv: [],
+        discharge_q_grid: [],
         discharge_dv_dq: [],
       };
       icaByCycle.set(ic.cycleNumber, entry);
@@ -79,10 +83,12 @@ function buildCyclingOriginSection(
     if (ic.polarity === 'charge') {
       entry.charge_voltage_v = [...ic.voltageGridV];
       entry.charge_dq_dv = [...ic.dQdV];
+      entry.charge_q_grid = [...ic.capacityGridQ];
       entry.charge_dv_dq = [...ic.dVdQ];
     } else {
       entry.discharge_voltage_v = [...ic.voltageGridV];
       entry.discharge_dq_dv = [...ic.dQdV];
+      entry.discharge_q_grid = [...ic.capacityGridQ];
       entry.discharge_dv_dq = [...ic.dVdQ];
     }
   }

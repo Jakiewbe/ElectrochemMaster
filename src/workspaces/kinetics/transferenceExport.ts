@@ -45,11 +45,19 @@ export function findMatchingTransferenceSettings(
   allDatasets: readonly CaTransientDataset[],
   settingsMap: Readonly<Record<string, TransferenceDatasetSettings>>,
   target: CaTransientDataset,
+  batchPeers: readonly CaTransientDataset[] = [target],
 ): TransferenceDatasetSettings | undefined {
   const direct = settingsMap[target.datasetId];
   if (direct && direct.contentSignature === target.contentSignature) {
     return direct;
   }
+  const baseLower = target.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
+  const sameInBatch = batchPeers.filter(
+    (p) =>
+      p.contentSignature === target.contentSignature &&
+      p.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === baseLower,
+  );
+  if (sameInBatch.length !== 1) return undefined;
   const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareId = deriveCaDatasetId(target.fileName);
   if (!activeIds.has(bareId)) {
@@ -78,9 +86,17 @@ export function mergeImportedCaDatasets(
 } {
   const incomingKeys = new Set(incoming.map((d) => normalizeCaFileKey(d)));
   const incomingIds = new Set(incoming.map((d) => d.datasetId));
-  const kept = prevDatasets.filter(
-    (d) => !incomingKeys.has(normalizeCaFileKey(d)) && !incomingIds.has(d.datasetId),
+  const pathedSigBase = new Set(
+    incoming
+      .filter((d) => Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/')))
+      .map((d) => `${d.contentSignature}\0${d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}`),
   );
+  const kept = prevDatasets.filter((d) => {
+    if (incomingKeys.has(normalizeCaFileKey(d)) || incomingIds.has(d.datasetId)) return false;
+    const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+    const baseLower = d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
+    return !(!hasDir && pathedSigBase.has(`${d.contentSignature}\0${baseLower}`));
+  });
   const nextDatasets = [...kept];
   for (let i = 0; i < incoming.length; i += 1) {
     nextDatasets.push(incoming[i]);
@@ -98,7 +114,7 @@ export function mergeImportedCaDatasets(
   }
   for (let i = 0; i < incoming.length; i += 1) {
     const d = incoming[i];
-    const matched = findMatchingTransferenceSettings(prevDatasets, prevSettings, d);
+    const matched = findMatchingTransferenceSettings(kept, prevSettings, d, incoming);
     nextSettings[d.datasetId] = matched ?? createDefaultTransferenceDatasetSettings(d);
   }
 
@@ -212,6 +228,7 @@ export interface TransferenceOriginPayloadV1 {
   rb0_ohm: number | null;
   rb_ss_ohm: number | null;
   ss_window_s: [number, number] | null;
+  steady_window_s: [number, number] | null;
   time_s: number[];
   current_ua: number[];
   before_eis?: TransferenceOriginNyquistTrace;
@@ -312,6 +329,9 @@ export function buildTransferenceOriginPayload(
     rb0_ohm: result.rb0Ohm,
     rb_ss_ohm: result.rbSsOhm,
     ss_window_s: result.steadyStateAudit
+      ? [result.steadyStateAudit.windowStartS, result.steadyStateAudit.windowEndS]
+      : null,
+    steady_window_s: result.steadyStateAudit
       ? [result.steadyStateAudit.windowStartS, result.steadyStateAudit.windowEndS]
       : null,
     time_s: timeS,

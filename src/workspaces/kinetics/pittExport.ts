@@ -225,6 +225,8 @@ export function buildPittOriginPayload(
         step_number: repStep.stepNumber,
         potential_v: repStep.targetPotentialV,
         current_unit: 'mA',
+        short_qc_status: repStep.shortTime.qcStatus,
+        long_qc_status: repStep.longTime.qcStatus,
         tau_s: repStep.diagnostics.tauS,
         inv_sqrt_tau: repStep.diagnostics.invSqrtTau,
         current_ma: repStep.diagnostics.faradaicCurrentA.map((c) => c * 1e3),
@@ -233,11 +235,13 @@ export function buildPittOriginPayload(
           v !== null ? v + lnScaleMaOffset : null,
         ),
         cottrell_plateau:
-          repStep.shortTime.cottrellSlopeM !== null
+          repStep.shortTime.qcStatus !== 'rejected' && repStep.shortTime.cottrellSlopeM !== null
             ? repStep.shortTime.cottrellSlopeM * 1e3
             : null,
         cottrell_window_s:
-          repStep.shortTime.tauMinS !== null && repStep.shortTime.tauMaxS !== null
+          repStep.shortTime.qcStatus !== 'rejected' &&
+          repStep.shortTime.tauMinS !== null &&
+          repStep.shortTime.tauMaxS !== null
             ? [repStep.shortTime.tauMinS, repStep.shortTime.tauMaxS]
             : null,
         eigen_slope:

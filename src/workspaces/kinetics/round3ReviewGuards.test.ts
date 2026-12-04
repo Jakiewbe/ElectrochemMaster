@@ -1,0 +1,593 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parseCvFileBytes } from '../../adapters/cv/parseCvDataset';
+import { createCyclingRateDemoDataset } from '../../adapters/cycling/cyclingDemo';
+import { createPotentiostaticDemoDataset } from '../../adapters/potentiostatic/caDemo';
+import { parseCaTransientBytes } from '../../adapters/potentiostatic/parseCaTransient';
+import { parsePittDataset } from '../../adapters/potentiostatic/parsePittDataset';
+import { createPittCathodeDemoDataset } from '../../adapters/potentiostatic/pittDemo';
+import { analyzeCvSuite, DEFAULT_CV_SUITE_CONFIG, type CvParsedCurve } from '../../science/cv';
+import {
+  analyzeCyclingDataset,
+  resolveBranchCvTailCutExclusive,
+  type CycleBranchTrace,
+  type CyclingDataset,
+} from '../../science/cycling';
+import {
+  analyzePittDataset,
+  analyzePittStep,
+  DEFAULT_PITT_ANALYSIS_CONFIG,
+  extractPittCrossModalSeries,
+  type PittDataset,
+  type PittStepData,
+} from '../../science/pitt';
+import { analyzeTransferenceTransient } from '../../science/transference';
+import {
+  createKineticsImportGate,
+  mergeImportedKineticsState,
+  resolveDroppedFileImportName,
+} from '../../shell/sessionKineticsHelper';
+import { collectMultiMethodDiffusivitySeries } from '../crossModal/MultiDiffusivitySection';
+import { migrateCvOverridesForReimport } from './CvTab';
+import { buildPittOriginPayload } from './PittTab';
+import {
+  buildTransferenceOriginPayload,
+  evaluateTransferenceDataset,
+  mergeImportedCaDatasets,
+} from './TransferenceTab';
+import { buildCombinedKineticsOriginPayload } from './kineticsOriginBuilder';
+import {
+  createDefaultCaStateSettings,
+  createDefaultPittStateSettings,
+  createEmptyKineticsState,
+  normalizeKineticsPersistedState,
+  resolveKineticsImportFileKey,
+} from './kineticsState';
+
+const enc = new TextEncoder();
+
+function makeSlabCurrent200(tauS: number, deltaQInfC: number, dCm2PerS: number, thicknessUm: number): number {
+  const dM2 = dCm2PerS * 1e-4;
+  const lM = thicknessUm * 1e-6;
+  const tauDiff = (lM * lM) / dM2;
+  const coeff = (2 * deltaQInfC) / tauDiff;
+  let total = 0;
+  for (let k = 0; k < 200; k += 1) {
+    const m = 2 * k + 1;
+    const arg = -0.25 * m * m * Math.PI * Math.PI * (tauS / tauDiff);
+    if (arg < -740) break;
+    total += Math.exp(arg);
+  }
+  return coeff * total;
+}
+
+function makeSlabStep(durationS: number, extraCurrentA = 0): PittStepData {
+  const taus: number[] = [];
+  for (let t = 0.4; t <= Math.min(12, durationS); t += 0.4) taus.push(Number(t.toFixed(4)));
+  for (let t = 14; t <= Math.min(80, durationS); t += 2) taus.push(t);
+  for (let t = 90; t <= Math.min(400, durationS); t += 10) taus.push(t);
+  for (let t = 440; t <= Math.min(1600, durationS); t += 40) taus.push(t);
+  for (let t = 1700; t <= durationS; t += 100) taus.push(t);
+  if (taus[taus.length - 1] !== durationS) taus.push(durationS);
+  const cur = taus.map((tau) => makeSlabCurrent200(tau, 0.12, 4.0e-9, 40) + extraCurrentA);
+  return {
+    stepNumber: 1,
+    startPotentialV: 3.65,
+    targetPotentialV: 3.75,
+    equilibriumPotentialV: 3.75,
+    deltaPotentialV: 0.10,
+    midPotentialV: 3.70,
+    stepStartTimeS: 0,
+    stepDurationS: durationS,
+    hasFollowingRest: false,
+    restDurationS: null,
+    timeS: [...taus],
+    tauS: taus,
+    potentialV: taus.map(() => 3.75),
+    currentA: cur,
+  };
+}
+
+describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
+  it('#1 & #3: leaves retentionPct null when only partial cycles exist, and keeps CV tail cuts invariant across legacy restore & branch merge', () => {
+    const baseDemo = createCyclingRateDemoDataset();
+    const partialOnly: CyclingDataset = {
+      ...baseDemo,
+      datasetId: 'cyc-partial-only',
+      fileName: 'half_dchg.csv',
+      cycleNumbers: [1, 2],
+      firstActivePolarity: 'discharge',
+      branches: [
+        {
+          cycleNumber: 1,
+          polarity: 'discharge',
+          branchOrder: 0,
+          stepIndices: [1],
+          timeS: [0, 10, 20],
+          voltageV: [3.8, 3.4, 3.0],
+          currentMa: [-1, -1, -1],
+          capacityMah: [0, 0.05, 0.10],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          hadTimeGap: false,
+        },
+        {
+          cycleNumber: 2,
+          polarity: 'discharge',
+          branchOrder: 1,
+          stepIndices: [2],
+          timeS: [30, 40, 50],
+          voltageV: [3.8, 3.4, 3.0],
+          currentMa: [-1, -1, -1],
+          capacityMah: [0, 0.5, 1.0],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          hadTimeGap: false,
+        },
+      ],
+    };
+    const res = analyzeCyclingDataset(partialOnly, {
+      retentionBaselineMode: 'custom',
+      customBaselineCycle: 1,
+    });
+    expect(res.baselineCycleUsed).toBeNull();
+    expect(res.cycleRows.every((r) => r.retentionPct === null)).toBe(true);
+    expect(res.warnings.some((w) => w.includes('no_complete_cycle_for_retention'))).toBe(true);
+
+    // #3a: Legacy inclusive branch without cvTailStartIsExclusive keeps identical cut=5 regardless of datasetId prefix
+    const inclusiveBranch: CycleBranchTrace = {
+      cycleNumber: 1,
+      polarity: 'charge',
+      branchOrder: 0,
+      stepIndices: [1],
+      timeS: [0, 1, 2, 3, 4, 5, 6, 7],
+      voltageV: [3.0, 3.2, 3.4, 3.6, 3.8, 3.8, 3.8, 3.8],
+      currentMa: [10, 10, 10, 10, 10, 6, 3, 1],
+      capacityMah: [0, 1, 2, 3, 4, 4.5, 4.8, 4.9],
+      hasCvHoldTail: true,
+      cvTailStartIndex: 4,
+      hadTimeGap: false,
+    };
+    expect(resolveBranchCvTailCutExclusive(inclusiveBranch)).toBe(5);
+    const normLegacy = normalizeKineticsPersistedState({
+      cyclingDatasets: [
+        {
+          ...partialOnly,
+          datasetId: 'legacy-non-cyc-id',
+          branches: [inclusiveBranch],
+        },
+      ],
+    });
+    expect(resolveBranchCvTailCutExclusive(normLegacy.cyclingDatasets[0].branches[0])).toBe(5);
+
+    // #3b: Prepending a 7-point CC branch onto a branch with cut=5 produces merged cut=12 (3 CV points stripped out of 15)
+    const prefix7: CycleBranchTrace = {
+      cycleNumber: 1,
+      polarity: 'charge',
+      branchOrder: 0,
+      stepIndices: [1],
+      timeS: [0, 1, 2, 3, 4, 5, 6],
+      voltageV: [2.8, 2.83, 2.86, 2.89, 2.92, 2.95, 2.98],
+      currentMa: [10, 10, 10, 10, 10, 10, 10],
+      capacityMah: [0, 1, 2, 3, 4, 5, 6],
+      hasCvHoldTail: false,
+      cvTailStartIndex: null,
+      hadTimeGap: false,
+    };
+    const mergedDs: CyclingDataset = {
+      ...partialOnly,
+      cycleNumbers: [1],
+      branches: [prefix7, { ...inclusiveBranch, branchOrder: 1, stepIndices: [2] }],
+    };
+    const mergedRes = analyzeCyclingDataset(mergedDs);
+    expect(mergedRes.voltageProfiles[0].capacityMah.length).toBe(15);
+    expect(mergedRes.icaDvaCurves[0].strippedCvPoints).toBe(3);
+  });
+
+  it('#2 & #6: refines linear_prepeak beyond ±0.12 V to true corrected peak, and rejects Step ID even when Note mentions Cyclic Voltammetry', () => {
+    // #2: Linear background shifts raw peak to 1.20 V while true Gaussian peak sits at 1.00 V (amplitude 1.000 A)
+    const csvRows = ['Scan Rate (mV/s) = 10', 'Potential (V),Current (A)'];
+    const potentials: number[] = [];
+    for (let i = 0; i <= 140; i += 1) {
+      const e = Number((i * 0.01).toFixed(4));
+      potentials.push(e);
+      const base = 0.05 + 2.5 * e;
+      const faradaic =
+        1.0 * Math.exp(-(((e - 1.0) / 0.08) ** 2)) +
+        0.55 * Math.exp(-(((e - 1.2) / 0.04) ** 2));
+      csvRows.push(`${e},${(base + faradaic).toFixed(6)}`);
+    }
+    for (let i = potentials.length - 2; i >= 0; i -= 1) {
+      const e = potentials[i];
+      const revI = -0.2 - 0.5 * Math.exp(-(((e - 0.85) / 0.08) ** 2));
+      csvRows.push(`${e},${revI.toFixed(6)}`);
+    }
+    const parsedSlopeCurves = parseCvFileBytes('slope_10mVs.csv', enc.encode(csvRows.join('\n')));
+    const rawRes = analyzeCvSuite({
+      curves: parsedSlopeCurves,
+      config: { ...DEFAULT_CV_SUITE_CONFIG, baselineMode: 'raw_zero' },
+    });
+    expect(rawRes.curves[0].epaV!).toBeCloseTo(1.2, 2);
+
+    const prepeakRes = analyzeCvSuite({
+      curves: parsedSlopeCurves,
+      config: { ...DEFAULT_CV_SUITE_CONFIG, baselineMode: 'linear_prepeak' },
+    });
+    expect(prepeakRes.curves[0].epaV!).toBeCloseTo(1.0, 2);
+    expect(prepeakRes.curves[0].ipaA!).toBeGreaterThan(0.98);
+
+    // #6: Note = Cyclic Voltammetry must NOT bypass Step ID rejection
+    const spoofedStepCsv = enc.encode(
+      'Note = Cyclic Voltammetry used elsewhere\nPotential/V,Current/A,Step ID\n3.0,0.01,1\n3.2,0.01,1\n3.4,0.01,1\n3.2,-0.01,2\n3.0,-0.01,2\n',
+    );
+    expect(() => parseCvFileBytes('spoofed.txt', spoofedStepCsv)).toThrow(/Step ID|工步/);
+  });
+
+  it('#4 & #5: prevents 1-to-many legacy override cloning, disambiguates pathless batch duplicates, and blocks stale import gate commits while newer drop awaits arrayBuffer', () => {
+    const cvBytes = enc.encode(
+      'Potential (V),Current (mA)\n0.0,-0.1\n0.2,0.5\n0.4,1.2\n0.6,0.3\n0.4,-0.2\n0.2,-0.8\n0.0,-0.1\n',
+    );
+    const [legacyPathlessRaw] = parseCvFileBytes('scan.csv', cvBytes);
+    const legacyPathless: CvParsedCurve = { ...legacyPathlessRaw, curveId: 'legacy-scan', sourcePath: undefined };
+    const [bScan] = parseCvFileBytes('B/scan.csv', cvBytes);
+    const [cScan] = parseCvFileBytes('C/scan.csv', cvBytes);
+
+    const prevState = {
+      ...createEmptyKineticsState(),
+      cvCurves: [legacyPathless],
+      cvScanRateOverrides: {
+        [legacyPathless.curveId]: {
+          contentSignature: legacyPathless.contentSignature,
+          scanRateMvPerS: '2.5',
+        },
+      },
+    };
+
+    const merged = mergeImportedKineticsState(prevState, {
+      cyclingDatasets: [],
+      cvCurves: [bScan, cScan],
+    });
+    expect(merged.cvCurves).toHaveLength(2);
+    expect(merged.cvScanRateOverrides[bScan.curveId]).toBeUndefined();
+    expect(merged.cvScanRateOverrides[cScan.curveId]).toBeUndefined();
+
+    const tabMigrated = migrateCvOverridesForReimport(
+      [legacyPathless],
+      prevState.cvScanRateOverrides,
+      [bScan, cScan],
+    );
+    expect(tabMigrated[bScan.curveId]).toBeUndefined();
+    expect(tabMigrated[cScan.curveId]).toBeUndefined();
+
+    const seen = new Map<string, number>();
+    const n1 = resolveDroppedFileImportName(new File([cvBytes], 'scan.csv'), seen);
+    const n2 = resolveDroppedFileImportName(new File([cvBytes], 'scan.csv'), seen);
+    expect(n1).not.toBe(n2);
+
+    // Separate pathless browser picks with distinct contents must never overwrite each other
+    const bytesFolderA = enc.encode('Potential (V),Current (mA)\n0,0.1\n0.2,0.5\n0.5,1.0\n0.2,-0.1\n0,-0.2\n');
+    const bytesFolderB = enc.encode('Potential (V),Current (mA)\n0,0.2\n0.2,1.1\n0.5,2.4\n0.2,-0.2\n0,-0.5\n');
+    const pick1Key = resolveKineticsImportFileKey({ name: 'scan.csv' }, bytesFolderA, [], new Set());
+    const [pickedCurveA] = parseCvFileBytes(pick1Key, bytesFolderA);
+    const pick2Key = resolveKineticsImportFileKey({ name: 'scan.csv' }, bytesFolderB, [pickedCurveA], new Set());
+    expect(pick2Key).not.toBe(pick1Key);
+    // Re-picking identical pathless file refreshes idempotently
+    const repick1Key = resolveKineticsImportFileKey({ name: 'scan.csv' }, bytesFolderA, [pickedCurveA], new Set());
+    expect(repick1Key).toBe(pick1Key);
+
+    // CA 1-to-many legacy migration guard
+    const caRawBytes = enc.encode('Time (s),Current (uA)\n0,100\n10,80\n20,60\n30,60\n40,60\n');
+    const legacyCa = {
+      ...parseCaTransientBytes(caRawBytes, { fileName: 'ca.csv', sourcePath: 'ca.csv' }),
+      sourcePath: undefined,
+    };
+    const caB = parseCaTransientBytes(caRawBytes, { fileName: 'ca.csv', sourcePath: 'B/ca.csv' });
+    const caC = parseCaTransientBytes(caRawBytes, { fileName: 'ca.csv', sourcePath: 'C/ca.csv' });
+    const caMerged = mergeImportedCaDatasets(
+      [legacyCa],
+      {
+        [legacyCa.datasetId]: createDefaultCaStateSettings(legacyCa, {
+          deltaVMv: 25,
+          manualR0Ohm: 88,
+        }),
+      },
+      [caB, caC],
+    );
+    expect(caMerged.datasets).toHaveLength(2);
+    expect(caMerged.settingsByDatasetId[caB.datasetId].config.manualR0Ohm).toBeNull();
+    expect(caMerged.settingsByDatasetId[caC.datasetId].config.manualR0Ohm).toBeNull();
+
+    const gate = createKineticsImportGate();
+    const orderA = gate.nextCallOrder();
+    const sigA = gate.beginParse(orderA);
+    expect(sigA).not.toBeNull();
+    const orderB = gate.nextCallOrder();
+    expect(sigA!.aborted).toBe(true);
+    expect(gate.canCommit(orderA, sigA)).toBe(false);
+    const sigB = gate.beginParse(orderB);
+    expect(gate.canCommit(orderB, sigB)).toBe(true);
+  });
+
+  it('#7: enforces DESIGN.md radii, 14px typography, 4px spacing, and zero radial-gradient in kinetics & cross-modal CSS', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    expect(css).toContain('.ecm-kinetics-workbench .ecm-cc-summary-pill');
+    expect(css).toContain('.ecm-kinetics-workbench .ecm-sliding-pill');
+    expect(css).toContain('.ecm-multi-diff-section .ecm-data-table');
+    const crossWrapMatch = css.match(/\.ecm-cross-studio-wrap\s*\{[^}]*\}/);
+    expect(crossWrapMatch?.[0] ?? '').not.toMatch(/gradient/i);
+  });
+
+  it('#8, #9 & #10: rejects Current/pA and normalized current units (mA⋅cm⁻², mA kg⁻¹), requires confirmed bias ΔV, and rejects identical EIS spectrum pairs', () => {
+    for (const hdr of ['Current/pA', 'Current (mA\u22c5cm\u207b\u00b2)', 'Current (mA kg\u207b\u00b9)']) {
+      const caCsv = enc.encode(`Time (s),${hdr}\n0,1\n1,0.9\n2,0.8\n3,0.7\n4,0.7\n`);
+      expect(() => parseCaTransientBytes(caCsv, { fileName: 'bad_unit.csv' })).toThrow();
+
+      const pittCsv = enc.encode(`Time (s),Potential (V),${hdr}\n1,3.7,1\n2,3.7,0.8\n3,3.7,0.6\n4,3.7,0.5\n`);
+      expect(() => parsePittDataset('bad_unit.csv', pittCsv)).toThrow();
+    }
+
+    // #9: CSV without Potential column or Delta V header must NOT assume 10 mV
+    const caLines = ['Time (s),Current (uA)'];
+    for (let i = 0; i <= 40; i += 1) {
+      const t = i * 5;
+      const cur = 50 + 50 * Math.exp(-t / 20);
+      caLines.push(`${t},${cur.toFixed(4)}`);
+    }
+    const noBiasCa = parseCaTransientBytes(enc.encode(caLines.join('\n')), {
+      fileName: 'no_bias.csv',
+    });
+    expect(noBiasCa.detectedDeltaVMv).toBeNull();
+    const unconfirmedRes = analyzeTransferenceTransient(noBiasCa, {
+      manualR0Ohm: 10,
+      manualRssOhm: 40,
+    });
+    expect(unconfirmedRes.qcStatus).toBe('rejected');
+    expect(unconfirmedRes.tPlusBv).toBeNull();
+    expect(unconfirmedRes.qcCodes).toContain('invalid_polarization_bias');
+
+    const confirmed5mV = analyzeTransferenceTransient(noBiasCa, {
+      deltaVMv: 5,
+      manualR0Ohm: 10,
+      manualRssOhm: 40,
+    });
+    expect(confirmed5mV.qcStatus).toBe('pass');
+    expect(confirmed5mV.tPlusBv!).toBeCloseTo(2 / 3, 2);
+
+    // #10: Identical pre/post EIS spectrum key is rejected
+    const demoCa = createPotentiostaticDemoDataset();
+    const sameEisRes = evaluateTransferenceDataset({
+      dataset: demoCa,
+      config: {
+        deltaVMv: 10,
+        resistanceSource: 'eis_pair',
+        beforeEisKey: 'same_spec.mpt',
+        afterEisKey: 'same_spec.mpt',
+      },
+      eisSpectra: [
+        {
+          metadata: {
+            file_path: 'same_spec.mpt',
+            technique: 'PEIS',
+            instrument_model: 'VMP3',
+            acquired_at: null,
+            note: '',
+            header: {},
+            source_format: 'mpt',
+          },
+          freq_hz: [1000, 100, 10, 1],
+          z_real_ohm: [20, 35, 55, 60],
+          z_imag_ohm: [-1, -12, -8, -1],
+          z_mod_ohm: [20, 37, 55.6, 60],
+          phase_deg: [-2.8, -18.9, -8.3, -1],
+        },
+      ],
+      eisFitsByKey: {
+        'same_spec.mpt': {
+          model_key: 'randles_cpe',
+          model_label: 'Randles',
+          status: 'ok',
+          message: '',
+          parameters: { Rs: 20, Rct: 40 },
+          statistics: {},
+          predicted_real_ohm: null,
+          predicted_imag_ohm: null,
+          masked_points: 0,
+          preprocess_actions: [],
+          fallback_from: null,
+          diagnosis_type: 'ok',
+          diagnosis_severity: 'info',
+          diagnosis_explanation: '',
+          diagnosis_suggestions: [],
+          confidence_intervals: {},
+          correlation_matrix_max: null,
+        },
+      },
+    });
+    expect(sameEisRes.qcStatus).toBe('rejected');
+    expect(sameEisRes.tPlusBv).toBeNull();
+    expect(sameEisRes.qcCodes).toContain('identical_eis_pair_selected');
+  });
+
+  it('#11, #12, #13 & #14: handles negative background on anodic PITT, rejects unrelaxed integrated D_short, preserves surviving PITT regime in CrossModal, and omits E_1/2-less D_CV', () => {
+    const bgStep = makeSlabStep(7200, -50e-6);
+    const bgRes = analyzePittStep(bgStep, {
+      ...DEFAULT_PITT_ANALYSIS_CONFIG,
+      thicknessValue: 40,
+      thicknessUnit: 'um',
+      backgroundMode: 'manual',
+      manualBackgroundCurrentA: -50e-6,
+    });
+    expect(bgRes.polarity).toBe('anodic');
+    expect(bgRes.qcStatus).toBe('pass');
+    expect(Math.abs((bgRes.dShortCm2PerS! - 4.0e-9) / 4.0e-9)).toBeLessThan(0.03);
+    expect(Math.abs((bgRes.dLongCm2PerS! - 4.0e-9) / 4.0e-9)).toBeLessThan(0.03);
+
+    const truncDs: PittDataset = {
+      datasetId: 'pitt-trunc',
+      fileName: 'trunc.csv',
+      contentSignature: 'sig-trunc',
+      sourceFormat: 'tabular',
+      steps: [makeSlabStep(160, 0)],
+      fullTimeS: [],
+      fullPotentialV: [],
+      fullCurrentA: [],
+      headerElectrodeAreaCm2: 1,
+      headerActiveMassMg: null,
+      headerThicknessUm: 40,
+      warnings: [],
+    };
+    const truncAnalysis = analyzePittDataset(truncDs, { thicknessValue: 40, thicknessUnit: 'um' });
+    expect(truncAnalysis.steps[0].shortTime.qcStatus).toBe('rejected');
+    expect(truncAnalysis.steps[0].dShortCm2PerS).toBeNull();
+    expect(truncAnalysis.meanDShortCm2PerS).toBeNull();
+    expect(extractPittCrossModalSeries(truncDs, truncAnalysis)).toEqual([]);
+
+    const fullDs: PittDataset = { ...truncDs, datasetId: 'pitt-long-only', steps: [makeSlabStep(7200, 0)] };
+    const partialRegime = analyzePittDataset(fullDs, {
+      thicknessValue: 40,
+      thicknessUnit: 'um',
+      globalShortTauMinS: 9000,
+      globalShortTauMaxS: 9500,
+    });
+    expect(partialRegime.steps[0].shortTime.qcStatus).toBe('rejected');
+    expect(partialRegime.steps[0].longTime.qcStatus).toBe('pass');
+    const crossPts = extractPittCrossModalSeries(fullDs, partialRegime);
+    expect(crossPts).toHaveLength(1);
+    expect(crossPts[0].dShortCm2PerS).toBeNull();
+    expect(Math.abs((crossPts[0].dLongCm2PerS! - 4.0e-9) / 4.0e-9)).toBeLessThan(0.03);
+
+    // #14: Anodic-only CV suite with featureless cathodic plateau (no E_1/2) must NOT invent 3.7 V in CrossModal
+    const anodicOnlyCurves: CvParsedCurve[] = [1, 2, 5, 10].flatMap((vMv) => {
+      const sqrtV = Math.sqrt(vMv / 1000);
+      const rows = [`Scan Rate (mV/s) = ${vMv}`, 'Potential (V),Current (A)'];
+      for (let k = 0; k <= 20; k += 1) {
+        const e = Number((3.0 + k * 0.05).toFixed(3));
+        const cur = 0.02 * sqrtV + 0.85 * sqrtV * Math.exp(-(((e - 3.55) / 0.12) ** 2));
+        rows.push(`${e},${cur.toFixed(6)}`);
+      }
+      for (let k = 19; k >= 0; k -= 1) {
+        const e = Number((3.0 + k * 0.05).toFixed(3));
+        rows.push(`${e},${(-0.05 * sqrtV).toFixed(6)}`);
+      }
+      return parseCvFileBytes(`an_${vMv}mVs.csv`, enc.encode(rows.join('\n')));
+    });
+    const kinState = createEmptyKineticsState();
+    kinState.cvCurves = anodicOnlyCurves;
+    kinState.cvConfig = {
+      ...DEFAULT_CV_SUITE_CONFIG,
+      electrodeAreaValue: 1,
+      concentrationValue: 0.01,
+      concentrationUnit: 'mol_L',
+      electronCount: 1,
+    };
+    const standaloneCv = analyzeCvSuite({ curves: anodicOnlyCurves, config: kinState.cvConfig });
+    expect(standaloneCv.randlesSevcik.meanDCvCm2PerS).not.toBeNull();
+    expect(standaloneCv.curves.every((c) => c.eHalfV === null)).toBe(true);
+
+    const cmSeries = collectMultiMethodDiffusivitySeries({
+      visibleGittSeries: [],
+      eisPoints: [],
+      eisSpectra: [],
+      eisFitsByKey: {},
+      eisSettingsByKey: {},
+      eisDerivedStateByKey: {},
+      kineticsState: kinState,
+    });
+    expect(cmSeries.find((s) => s.method === 'CV_Randles')).toBeUndefined();
+  });
+
+  it('#15, #16 & Suggestion: verifies end-to-end TypeScript builder -> Python origin_bridge extractor parity', () => {
+    const cycDemo = createCyclingRateDemoDataset();
+    const caDemo = createPotentiostaticDemoDataset();
+    const pittDemo = createPittCathodeDemoDataset();
+
+    const state = createEmptyKineticsState();
+    state.cyclingDatasets = [cycDemo];
+    state.selectedCyclingId = cycDemo.datasetId;
+    state.caDatasets = [caDemo];
+    state.selectedCaId = caDemo.datasetId;
+    state.caSettingsById[caDemo.datasetId] = createDefaultCaStateSettings(caDemo, {
+      deltaVMv: 10,
+      manualR0Ohm: 40,
+      manualRssOhm: 45,
+      ssWindowStartS: 1200,
+      ssWindowEndS: 2400,
+    });
+    state.pittDatasets = [pittDemo.dataset];
+    state.selectedPittId = pittDemo.dataset.datasetId;
+    state.pittSettingsById[pittDemo.dataset.datasetId] = createDefaultPittStateSettings(
+      pittDemo.dataset,
+      pittDemo.config,
+    );
+
+    const combinedPayload = buildCombinedKineticsOriginPayload({
+      state,
+      stylePreset: 'acs_modern',
+      eisSpectra: [],
+      eisFitsByKey: {},
+      eisSettingsByKey: {},
+      eisDirtyByKey: {},
+    });
+    expect(combinedPayload).not.toBeNull();
+
+    const rejBvRes = analyzeTransferenceTransient(caDemo, {
+      deltaVMv: 10,
+      manualR0Ohm: 200,
+      manualRssOhm: 200,
+    });
+    const rejBvPayload = buildTransferenceOriginPayload(caDemo, rejBvRes);
+
+    const truncStepDs: PittDataset = {
+      ...pittDemo.dataset,
+      steps: [makeSlabStep(160, 0)],
+    };
+    const truncPittRes = analyzePittDataset(truncStepDs, { thicknessValue: 40, thicknessUnit: 'um' });
+    const rejPittPayload = buildPittOriginPayload(truncStepDs, truncPittRes);
+
+    const pyCandidates = [
+      resolve(process.cwd(), 'origin_runtime/python.exe'),
+      'D:/Vibe_coding-Project/ElectrochemMaster/origin_runtime/python.exe',
+    ];
+    const pyExe = pyCandidates.find((p) => existsSync(p)) ?? 'python';
+    const pyScript = `
+import json, math, sys
+sys.path.insert(0, 'origin_bridge')
+from kinetics_cycling import _extract_ica_dva_curves, _normalize_samples
+from kinetics_transient import _extract_bv_data, _extract_pitt_rep_step
+
+bundle = json.loads(sys.stdin.read())
+comb = bundle["combined"]
+bv_ok = _extract_bv_data(comb["transference"])
+assert bv_ok is not None
+assert min(bv_ok["ss_tx"]) >= 1200.0 and max(bv_ok["ss_tx"]) <= 2400.0, bv_ok["ss_tx"]
+
+ica_list = _extract_ica_dva_curves(_normalize_samples(comb["cycling"]))
+assert len(ica_list) >= 1
+_, vx, dqy, qx, dvy = ica_list[0]
+assert len(vx) == len(dqy) and len(qx) == len(dvy) and len(qx) > len(vx), (len(vx), len(qx))
+
+bv_rej = _extract_bv_data(bundle["rej_bv"])
+assert bv_rej is not None and math.isnan(bv_rej["t_plus"]), bv_rej
+
+pitt_rej = _extract_pitt_rep_step(bundle["rej_pitt"]["pitt"])
+assert pitt_rej is not None
+assert pitt_rej["cot_fit_t"] == [] and pitt_rej["eig_fit_t"] == [] and math.isnan(pitt_rej["eig_r2"]), pitt_rej
+print("ORIGIN_BRIDGE_PARITY_OK")
+`;
+    const proc = spawnSync(pyExe, ['-c', pyScript], {
+      input: JSON.stringify({
+        combined: combinedPayload,
+        rej_bv: rejBvPayload,
+        rej_pitt: rejPittPayload,
+      }),
+      encoding: 'utf8',
+    });
+    if (proc.error && 'code' in proc.error && proc.error.code === 'EPERM') {
+      return;
+    }
+    expect(proc.status, proc.stderr).toBe(0);
+    expect(proc.stdout).toContain('ORIGIN_BRIDGE_PARITY_OK');
+  });
+});

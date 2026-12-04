@@ -680,7 +680,10 @@ function parseBiologicMptCv(fileName: string, sourcePath: string, fileHash: stri
 }
 
 const isChiCvText = (lines: readonly string[]): boolean => {
-  const head = lines.slice(0, 35).join('\n');
+  const head = lines
+    .slice(0, 35)
+    .filter((line) => !/^\s*(?:note|remark|comment|备注|说明)\s*[:=]/i.test(line))
+    .join('\n');
   return /(?:Cyclic Voltammetry|Linear Sweep Voltammetry)/i.test(head) || (/Scan Rate\s*\(\s*(?:(?:m|u|µ|μ)?V\/s)\s*\)\s*=/i.test(head) && /Potential\/m?V/i.test(head));
 };
 
@@ -706,6 +709,11 @@ function parseChiCvText(fileName: string, sourcePath: string, fileHash: string, 
   const headerLine = rawLines[dataHeaderIdx];
   const delimiter = detectCsvDelimiter(headerLine);
   const rawHeaders = splitDelimitedLine(headerLine, delimiter);
+  if (rawHeaders.some((c) => isCyclingOrPulseStepHeader(c))) {
+    throw new Error(
+      `检测到充放电/脉冲工步表头 (${rawHeaders.filter((c) => isCyclingOrPulseStepHeader(c)).join(', ')})，非循环伏安曲线: ${fileName}`,
+    );
+  }
   const headers = rawHeaders.map(normalizeHeaderCell);
 
   const eCol = headers.findIndex((h) => h.startsWith('potential'));
@@ -754,7 +762,10 @@ function isCyclingOrPulseStepHeader(cell: string): boolean {
 }
 
 function hasExplicitCvMarker(metaLines: readonly string[], _headers: readonly string[]): boolean {
-  return /(?:\bcyclic\s+voltammetry\b|\blinear\s+sweep\s+voltammetry\b|循环伏安)/i.test(metaLines.join('\n'));
+  const cleanMeta = metaLines
+    .filter((line) => !/^\s*(?:note|remark|comment|备注|说明)\s*[:=]/i.test(line))
+    .join('\n');
+  return /(?:\bcyclic\s+voltammetry\b|\blinear\s+sweep\s+voltammetry\b|循环伏安)/i.test(cleanMeta);
 }
 
 function classifyPotentialScale(header: string, unitHint = ''): number | null {

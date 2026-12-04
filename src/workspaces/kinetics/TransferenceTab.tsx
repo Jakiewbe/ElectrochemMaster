@@ -25,6 +25,10 @@ import {
   type TransferenceAnalysisResult,
 } from '../../science/transference';
 import {
+  pickNativeKineticsPayloads,
+  readBrowserKineticsFilePayloads,
+} from './kineticsState';
+import {
   buildTransferenceEisPairInput,
   buildTransferenceOriginPayload,
   buildTransferenceWorkbookSheets,
@@ -243,6 +247,46 @@ export function TransferenceTab({
     });
   };
 
+  const commitCaPayloads = (
+    payloads: ReadonlyArray<{ name: string; displayName: string; bytes: Uint8Array }>,
+    abortController: AbortController,
+    canCommit: () => boolean,
+  ) => {
+    const parsedList: CaTransientDataset[] = [];
+    const errors: string[] = [];
+    for (let i = 0; i < payloads.length; i += 1) {
+      if (!canCommit()) return;
+      const item = payloads[i];
+      try {
+        parsedList.push(
+          parseCaTransientBytes(item.bytes, {
+            fileName: item.displayName,
+            sourcePath: item.name,
+            signal: abortController.signal,
+          }),
+        );
+      } catch (err) {
+        if (!canCommit() || (err instanceof Error && err.name === 'AbortError')) return;
+        errors.push(`${item.displayName}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (!canCommit()) return;
+    if (parsedList.length > 0) {
+      const merged = mergeImportedCaDatasets(datasetsRef.current, settingsRef.current, parsedList);
+      datasetsRef.current = merged.datasets;
+      settingsRef.current = merged.settingsByDatasetId;
+      setDatasets(merged.datasets);
+      setSettingsByDatasetId(merged.settingsByDatasetId);
+      setSelectedDatasetId(parsedList[parsedList.length - 1].datasetId);
+      onNotify(
+        `成功导入 ${parsedList.length} 组恒电位极化数据${errors.length > 0 ? `（${errors.length} 个文件失败）` : ''}`,
+        errors.length > 0 ? 'warn' : 'ok',
+      );
+    } else if (errors.length > 0) {
+      onNotify(`恒电位极化文件解析失败：${errors[0]}`, 'err');
+    }
+  };
+
   const handleImportFiles = async (fileList: File[]) => {
     const validFiles = fileList.filter((f) => SUPPORTED_CA_EXT_RE.test(f.name));
     if (validFiles.length === 0) {
@@ -251,61 +295,50 @@ export function TransferenceTab({
       }
       return;
     }
-
-    // Synchronously increment sequence & wire AbortController BEFORE any `await file.arrayBuffer()`
     const mySeq = ++importSeqRef.current;
     const startedEpoch = projectEpochRef.current;
     importAbortRef.current?.abort();
     const abortController = new AbortController();
     importAbortRef.current = abortController;
-
     const canCommit = () =>
       mountedRef.current &&
       projectEpochRef.current === startedEpoch &&
       importSeqRef.current === mySeq &&
       !abortController.signal.aborted;
-
     try {
       setBusy(true);
-      const parsedList: CaTransientDataset[] = [];
-      const errors: string[] = [];
+      const payloads = await readBrowserKineticsFilePayloads(validFiles, datasetsRef.current, canCommit);
+      if (!payloads) return;
+      commitCaPayloads(payloads, abortController, canCommit);
+    } finally {
+      if (canCommit()) setBusy(false);
+    }
+  };
 
-      for (let i = 0; i < validFiles.length; i += 1) {
-        if (!canCommit()) return;
-        const file = validFiles[i];
-        const relPath =
-          (file as File & { webkitRelativePath?: string; path?: string }).webkitRelativePath?.trim() ||
-          (file as File & { path?: string }).path?.trim() ||
-          file.name;
-        try {
-          const buf = await file.arrayBuffer();
-          if (!canCommit()) return;
-          const ds = parseCaTransientBytes(new Uint8Array(buf), {
-            fileName: file.name,
-            sourcePath: relPath,
-            signal: abortController.signal,
-          });
-          if (!canCommit()) return;
-          parsedList.push(ds);
-        } catch (err) {
-          if (!canCommit() || (err instanceof Error && err.name === 'AbortError')) return;
-          errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
-        }
+  const handleOpenCaFiles = async () => {
+    const mySeq = ++importSeqRef.current;
+    const startedEpoch = projectEpochRef.current;
+    importAbortRef.current?.abort();
+    const abortController = new AbortController();
+    importAbortRef.current = abortController;
+    const canCommit = () =>
+      mountedRef.current &&
+      projectEpochRef.current === startedEpoch &&
+      importSeqRef.current === mySeq &&
+      !abortController.signal.aborted;
+    try {
+      setBusy(true);
+      const picked = await pickNativeKineticsPayloads(
+        [{ name: 'CA Data', extensions: ['mpt', 'txt', 'csv', 'tsv'] }],
+        canCommit,
+      );
+      if (picked === 'fallback_input') {
+        setBusy(false);
+        fileInputRef.current?.click();
+        return;
       }
-
-      if (!canCommit()) return;
-      if (parsedList.length > 0) {
-        const merged = mergeImportedCaDatasets(datasetsRef.current, settingsRef.current, parsedList);
-        setDatasets(merged.datasets);
-        setSettingsByDatasetId(merged.settingsByDatasetId);
-        setSelectedDatasetId(parsedList[parsedList.length - 1].datasetId);
-        onNotify(
-          `成功导入 ${parsedList.length} 组恒电位极化数据${errors.length > 0 ? `（${errors.length} 个文件失败）` : ''}`,
-          errors.length > 0 ? 'warn' : 'ok',
-        );
-      } else if (errors.length > 0) {
-        onNotify(`恒电位极化文件解析失败：${errors[0]}`, 'err');
-      }
+      if (!picked) return;
+      commitCaPayloads(picked, abortController, canCommit);
     } finally {
       if (canCommit()) setBusy(false);
     }
@@ -428,7 +461,7 @@ export function TransferenceTab({
             className="ecm-btn ecm-btn--primary"
             style={BODY_14_STYLE}
             disabled={busy}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => void handleOpenCaFiles()}
           >
             <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>导入极化
           </button>
@@ -506,12 +539,12 @@ export function TransferenceTab({
             className="ecm-empty-box"
             style={{ padding: 32, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, fontSize: 14 }}
           >
-            <h2 style={HEADING_18_STYLE}>Bruce–Vincent 阳离子迁移数工作台</h2>
+            <h2 style={HEADING_18_STYLE}>Bruce-Vincent 阳离子迁移数工作台</h2>
             <p style={{ margin: 0, color: 'var(--ecm-muted)', ...BODY_14_STYLE }}>
-              导入对称电池恒电位极化 I–t 数据并配对极化前后界面电阻 R_0 / R_ss，自动完成稳态漂移与欧姆压降审计。
+              导入对称电池恒电位极化 I-t 数据并配对极化前后界面电阻 R_0 / R_ss，自动完成稳态漂移与欧姆压降审计。
             </p>
             <div style={{ display: 'flex', gap: 12 }}>
-              <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} onClick={() => fileInputRef.current?.click()}>
+              <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} onClick={() => void handleOpenCaFiles()}>
                 <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>选择极化数据文件
               </button>
               <button type="button" className="ecm-btn" style={BODY_14_STYLE} onClick={handleLoadDemo}>
@@ -689,11 +722,9 @@ export function TransferenceTab({
                     step="0.5"
                     className="ecm-input"
                     style={NUM_14_STYLE}
-                    value={activeSettings.config.deltaVMv}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) updateActiveConfig({ deltaVMv: v });
-                    }}
+                    placeholder="请输入实测偏压，如 10"
+                    value={activeSettings.config.deltaVMv ?? ''}
+                    onChange={(e) => updateActiveConfig({ deltaVMv: parseOptionalSignedNumber(e.target.value) })}
                   />
                 </label>
 

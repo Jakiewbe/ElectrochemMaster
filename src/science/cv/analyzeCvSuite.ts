@@ -355,24 +355,31 @@ function extractBranchPeak(
     );
   }
 
-  // Refine peak potential on the baseline-subtracted trace so linear background slope never shifts Ep
+  // Refine peak potential across the full post-foot eligible trace on the baseline-subtracted signal
   const corrAt = (idx: number) =>
     sign * (currentsAsc[idx] - (reg.intercept + reg.slope * potentialsAsc[idx]));
-  let refinedIdx = peakIdx;
-  let bestCorr = corrAt(peakIdx);
+  let refinedIdx = -1;
+  let bestCorr = Number.NEGATIVE_INFINITY;
   for (let p = 1; p < m - 1; p += 1) {
     const k = eligible[p];
     const ek = potentialsAsc[k];
     const afterFoot = branch === 'anodic' ? ek > footBound : ek < footBound;
-    if (!afterFoot || Math.abs(ek - ep) > 0.12) continue;
+    if (!afterFoot) continue;
     const cMid = corrAt(k);
     const cLeft = corrAt(eligible[p - 1]);
     const cRight = corrAt(eligible[p + 1]);
-    if (cMid > 0 && cMid >= cLeft - tieTol && cMid >= cRight - tieTol && (cMid > cLeft + tieTol || cMid > cRight + tieTol) && cMid > bestCorr) {
+    if (
+      cMid > 0 &&
+      cMid >= cLeft - tieTol &&
+      cMid >= cRight - tieTol &&
+      (cMid > cLeft + tieTol || cMid > cRight + tieTol) &&
+      cMid > bestCorr
+    ) {
       bestCorr = cMid;
       refinedIdx = k;
     }
   }
+  if (refinedIdx < 0) refinedIdx = peakIdx;
   ep = potentialsAsc[refinedIdx];
   ipRaw = currentsAsc[refinedIdx];
 

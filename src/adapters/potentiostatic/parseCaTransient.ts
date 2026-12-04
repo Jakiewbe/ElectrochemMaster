@@ -213,8 +213,8 @@ export function isCurrentDensityOrSpecificHeader(header: string, unitHint = ''):
     /(?:电流)/.test(combined);
   if (!looksCurrentOrJ) return false;
   return (
-    /(?:\/|·|\.|\s|_|\()(?:cm\s*(?:\^?\s*-?2|²|⁻²)|mm\s*(?:\^?\s*-?2|²|⁻²)|m\s*(?:\^?\s*-?2|²|⁻²)|(?:m?g)\s*(?:\^?\s*-1|⁻¹))/i.test(lower) ||
-    /(?:ma|ua|\u00b5a|\u03bca|na|(?<![a-z\u00b5\u03bc])a)\s*(?:\/|_per_)\s*(?:cm2|cm\^2|cm²|mm2|mm²|m2|m\^2|m²|g\b|mg\b)/i.test(combined)
+    /(?:\/|·|\u22c5|\u2219|×|\.|\s|_|\()(?:(?:cm|mm|dm|um|\u00b5m|\u03bcm|nm|m)\s*(?:\^?\s*-?2|²|⁻²)|(?:(?:m|k|u|\u00b5|\u03bc)?g|mol|l|ml)\s*(?:\^?\s*-1|⁻¹))/i.test(lower) ||
+    /(?:ma|ua|\u00b5a|\u03bca|na|pa|ka|(?<![a-z\u00b5\u03bc])a)\s*(?:\/|_per_|\s+per\s+)\s*(?:cm2|cm\^2|cm²|mm2|mm\^2|mm²|m2|m\^2|m²|(?:m|k|u|\u00b5|\u03bc)?g\b|mol\b|l\b|ml\b)/i.test(combined)
   );
 }
 
@@ -233,6 +233,21 @@ export function isCyclingChargeDischargeHeader(cell: string): boolean {
   );
 }
 
+function parseStrictAbsoluteCurrentUnitToken(rawUnit: string): number | null {
+  const token = rawUnit
+    .trim()
+    .replace(/^[\s/(:=_\[,-]+/, '')
+    .replace(/[\s)\],-]+$/, '')
+    .trim()
+    .toLowerCase();
+  if (!token) return null;
+  if (/^(?:na|纳安)$/.test(token)) return 1e-9;
+  if (/^(?:ua|\u00b5a|\u03bca|微安)$/.test(token)) return 1e-6;
+  if (/^(?:ma|毫安)$/.test(token)) return 1e-3;
+  if (/^(?:a|amp|amps|ampere|amperes|安|安培)$/.test(token)) return 1;
+  return null;
+}
+
 export function resolveCurrentUnitScaleToAmp(header: string, unitHint = ''): number | null {
   if (isCurrentDensityOrSpecificHeader(header, unitHint)) return null;
   const combined = `${header} ${unitHint}`.replace(/\s+/g, ' ').trim();
@@ -241,14 +256,13 @@ export function resolveCurrentUnitScaleToAmp(header: string, unitHint = ''): num
     /^<?i>?(?:_[a-z0-9.\u00b5\u03bc_-]+)?(?:\s*[/([]|$)/i.test(header.trim()) ||
     /(?:电流|极化电流)/.test(combined);
   if (!hasCurrentName) return null;
-  const unitZone = unitHint.trim()
-    ? unitHint.trim()
-    : header.trim().replace(/^<?(?:current|i_pol|ipol|i_ca|ica|i_total|itotal|极化电流|电流|i)>?/i, '');
-  if (/(?:\/|\(|\[|\s|^|_)na(?:\)|\]|\s|_|$)/i.test(unitZone)) return 1e-9;
-  if (/(?:\/|\(|\[|\s|^|_)(?:ua|\u00b5a|\u03bca)(?:\)|\]|\s|_|$)/i.test(unitZone)) return 1e-6;
-  if (/(?:\/|\(|\[|\s|^|_)ma(?:\)|\]|\s|_|$)/i.test(unitZone)) return 1e-3;
-  if (/(?:\/|\(|\[|\s|^|_)(?:a|amp|amps|ampere)(?:\)|\]|\s|_|$)/i.test(unitZone)) return 1;
-  return 1;
+  const strippedHeader = header
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^<?(?:current|i_pol|ipol|i_ca|ica|i_total|itotal|极化电流|电流|i)>?/i, '');
+  const unitZone = unitHint.trim() ? unitHint.trim() : strippedHeader;
+  if (!unitZone.trim() && /^(?:amp|amps|ampere|amperes)$/i.test(header.trim())) return 1;
+  return parseStrictAbsoluteCurrentUnitToken(unitZone);
 }
 
 export function resolveTimeUnitScaleToSec(header: string, unitHint = ''): number | null {

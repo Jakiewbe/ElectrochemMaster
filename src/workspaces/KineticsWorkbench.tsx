@@ -368,16 +368,21 @@ export function KineticsWorkbench({
           <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.3 }}>
             循环充放电与伏安动力学工作台
           </h1>
-          <span
+          <div
             style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
               fontSize: 14,
               color: 'var(--ecm-muted)',
               fontVariantNumeric: 'tabular-nums',
             }}
           >
-            循环 {state.cyclingDatasets.length} · CV {state.cvCurves.length} · 迁移数{' '}
-            {state.caDatasets.length} · PITT {state.pittDatasets.length}
-          </span>
+            <span>循环 {state.cyclingDatasets.length}</span>
+            <span>CV {state.cvCurves.length}</span>
+            <span>迁移数 {state.caDatasets.length}</span>
+            <span>PITT {state.pittDatasets.length}</span>
+          </div>
 
           <div
             ref={tabBarRef}

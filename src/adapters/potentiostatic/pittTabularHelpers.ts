@@ -184,10 +184,10 @@ export function isPittCurrentDensityHeader(header: string, unitHint = ''): boole
     /(?:电流)/.test(combined);
   if (!looksCurrentOrJ) return false;
   return (
-    /(?:\/|·|\.|\s|_|\()(?:cm\s*(?:\^?\s*-?2|²|⁻²)|mm\s*(?:\^?\s*-?2|²|⁻²)|m\s*(?:\^?\s*-?2|²|⁻²)|(?:m?g)\s*(?:\^?\s*-1|⁻¹))/.test(
+    /(?:\/|·|\u22c5|\u2219|×|\.|\s|_|\()(?:(?:cm|mm|dm|um|\u00b5m|\u03bcm|nm|m)\s*(?:\^?\s*-?2|²|⁻²)|(?:(?:m|k|u|\u00b5|\u03bc)?g|mol|l|ml)\s*(?:\^?\s*-1|⁻¹))/.test(
       combined,
     ) ||
-    /(?:ma|ua|\u00b5a|\u03bca|na|(?<![a-z\u00b5\u03bc])a)\s*(?:\/|_per_)\s*(?:cm2|cm\^2|cm²|mm2|mm²|m2|m\^2|m²|g\b|mg\b)/.test(
+    /(?:ma|ua|\u00b5a|\u03bca|na|pa|ka|(?<![a-z\u00b5\u03bc])a)\s*(?:\/|_per_|\s+per\s+)\s*(?:cm2|cm\^2|cm²|mm2|mm\^2|mm²|m2|m\^2|m²|(?:m|k|u|\u00b5|\u03bc)?g\b|mol\b|l\b|ml\b)/.test(
       combined,
     )
   );
@@ -201,10 +201,10 @@ export function throwCurrentDensityRejected(cols: readonly string[], fileName: s
 
 export function resolvePittCurrentUnitScale(header: string, unitHint = ''): number | null {
   if (isPittCurrentDensityHeader(header, unitHint)) return null;
-  const hTrim = header.trim().toLowerCase();
+  const hTrim = header.replace(/\s+/g, ' ').trim().toLowerCase();
   const combined = `${header} ${unitHint}`.toLowerCase();
   const isCurrentCol =
-    /(?:^|[^a-z])(?:current|i_total|itotal|i_we|iwe|ifar|i_far)(?:$|[^a-z])/.test(combined) ||
+    /(?:^|[^a-z])(?:current|i_total|itotal|i_we|iwe|ifar|i_far|ampere|amps?)(?:$|[^a-z])/.test(combined) ||
     /^<?i>?(?:_[a-z0-9.\u00b5\u03bc_-]+)?(?:\s*[/([]|$)/.test(hTrim) ||
     /(?:电流)/.test(combined);
   if (!isCurrentCol) return null;
@@ -212,12 +212,20 @@ export function resolvePittCurrentUnitScale(header: string, unitHint = ''): numb
   const unitZone = unitHint.trim()
     ? unitHint.trim().toLowerCase()
     : hTrim.replace(/^<?(?:current|i_total|itotal|i_we|iwe|ifar|i_far|电流|i)>?/, '');
+  const token = unitZone
+    .trim()
+    .replace(/^[\s/(:=_\[,-]+/, '')
+    .replace(/[\s)\],-]+$/, '')
+    .trim();
 
-  if (/(?:^|\/|\(|\[|_|\s)(?:na|纳安)(?:\)|\]|\s|$)/.test(unitZone)) return 1e-9;
-  if (/(?:^|\/|\(|\[|_|\s)(?:ua|\u00b5a|\u03bca|微安)(?:\)|\]|\s|$)/.test(unitZone)) return 1e-6;
-  if (/(?:^|\/|\(|\[|_|\s)(?:ma|毫安)(?:\)|\]|\s|$)/.test(unitZone)) return 1e-3;
-  if (/(?:^|\/|\(|\[|_|\s)(?:a|amp|amps|ampere|安)(?:\)|\]|\s|$)/.test(unitZone)) return 1;
-  return 1;
+  if (!token) {
+    return /^(?:amp|amps|ampere|amperes)$/.test(hTrim) ? 1 : null;
+  }
+  if (/^(?:na|纳安)$/.test(token)) return 1e-9;
+  if (/^(?:ua|\u00b5a|\u03bca|微安)$/.test(token)) return 1e-6;
+  if (/^(?:ma|毫安)$/.test(token)) return 1e-3;
+  if (/^(?:a|amp|amps|ampere|amperes|安|安培)$/.test(token)) return 1;
+  return null;
 }
 
 export function resolvePittPotentialUnitScale(header: string, unitHint = ''): number | null {

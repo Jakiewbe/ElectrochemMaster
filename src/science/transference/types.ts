@@ -75,8 +75,8 @@ export interface CaTransientDataset {
 }
 
 export interface TransferenceAnalysisConfig {
-  /** Applied polarization bias step `ΔV` in `mV` (signed; e.g. `10` for `+10 mV`). */
-  deltaVMv: number;
+  /** Applied polarization bias step `ΔV` in `mV` (signed; `null` when missing from file and unconfirmed). */
+  deltaVMv: number | null;
   /** Source of interfacial resistances `R0` and `Rss`. */
   resistanceSource: ResistanceSourceMode;
   /** Manual pre-polarization interfacial resistance `R0` (`Ω`). */

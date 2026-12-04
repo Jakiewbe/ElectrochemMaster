@@ -485,7 +485,7 @@ export function VoltageProfileOverlayChart({ profiles, capacityUnit }: VoltagePr
   return (
     <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
       <div className="ecm-chart-card__head" style={{ gap: 12 }}>
-        <strong style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>多圈充放电曲线叠加 V–Q</strong>
+        <strong style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>多圈充放电曲线叠加 V(Q)</strong>
         <div className="ecm-chart-card__legend" style={{ gap: 8, fontSize: 14 }}>
           {cycleOrder.map((cyc) => (
             <div key={cyc} className="ecm-legend-chip" style={{ fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>

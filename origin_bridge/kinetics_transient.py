@@ -153,15 +153,22 @@ def _extract_bv_data(transference: Any) -> Optional[Dict[str, Any]]:
 
     r0_ohm = _finite_float(_pick(summary_src, "r0_ohm", "r0Ohm", "r_initial_ohm", "r0"))
     rss_ohm = _finite_float(_pick(summary_src, "r_ss_ohm", "rss_ohm", "rSsOhm", "r_steady_ohm", "rss"))
+    qc_str = str(_pick(summary_src, "qc_status", "qcStatus") or "").strip().lower()
+    explicit_t_plus_none = any(
+        k in summary_src and summary_src[k] is None
+        for k in ("t_plus_bv", "tPlusBv", "t_plus", "transference_number")
+    )
     t_plus = _finite_float(_pick(summary_src, "t_plus_bv", "tPlusBv", "t_plus", "transference_number"))
 
-    if t_plus is None and all(v is not None for v in (dv_v, i0_val, iss_val, r0_ohm, rss_ohm)):
+    if qc_str == "rejected" or explicit_t_plus_none:
+        t_plus = None
+    elif t_plus is None and all(v is not None for v in (dv_v, i0_val, iss_val, r0_ohm, rss_ohm)):
         i0_a = float(i0_val) * i_scale_to_a
         iss_a = float(iss_val) * i_scale_to_a
         denom = i0_a * (float(dv_v) - iss_a * float(rss_ohm))
         if abs(denom) > 1e-18:
             cand = (iss_a * (float(dv_v) - i0_a * float(r0_ohm))) / denom
-            if math.isfinite(cand):
+            if math.isfinite(cand) and 0.0 < cand < 1.0:
                 t_plus = cand
 
     simple_ratio = (
@@ -175,10 +182,12 @@ def _extract_bv_data(transference: Any) -> Optional[Dict[str, Any]]:
         return None
 
     # Steady-state window points
-    win_raw = _pick(bv, "steady_window", "steady_window_s", "steadyWindowS", "steady_state_window")
+    win_keys = ("ss_window_s", "ssWindowS", "steady_window", "steady_window_s", "steadyWindowS", "steady_state_window")
+    win_raw = _pick(bv, *win_keys)
+    explicit_win_none = win_raw is None and any(k in bv and bv[k] is None for k in win_keys)
     ss_tx: List[float] = []
     ss_iy: List[float] = []
-    if len(tx) >= 2:
+    if len(tx) >= 2 and not explicit_win_none:
         t_start: Optional[float] = None
         t_end: Optional[float] = None
         if isinstance(win_raw, (list, tuple)) and len(win_raw) >= 2:
@@ -561,10 +570,17 @@ def _extract_pitt_rep_step(pitt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
     # Cottrell plateau fit segment
+    short_qc = str(_pick(rep, "short_qc_status", "shortQcStatus") or "").strip().lower()
+    explicit_no_cot = (
+        short_qc == "rejected"
+        or ("cottrell_window_s" in rep and rep["cottrell_window_s"] is None)
+        or ("cottrellWindowS" in rep and rep["cottrellWindowS"] is None)
+        or ("cottrell_plateau" in rep and rep["cottrell_plateau"] is None)
+    )
     cot_pairs = [(t, c) for t, c in zip(tau_out, cot_out) if math.isfinite(c)]
     cot_fit_t: List[float] = []
     cot_fit_y: List[float] = []
-    if len(cot_pairs) >= 2:
+    if len(cot_pairs) >= 2 and not explicit_no_cot:
         c_win = _pick(rep, "cottrell_window_s", "cottrellWindowS", "short_window_s")
         if isinstance(c_win, (list, tuple)) and len(c_win) >= 2:
             w0, w1 = _finite_float(c_win[0]), _finite_float(c_win[1])
@@ -583,13 +599,20 @@ def _extract_pitt_rep_step(pitt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         cot_fit_y = [plateau_val, plateau_val]
 
     # Eigenmode long-time linear fit
+    long_qc = str(_pick(rep, "long_qc_status", "longQcStatus") or "").strip().lower()
+    explicit_no_eig = (
+        long_qc == "rejected"
+        or ("eigen_window_s" in rep and rep["eigen_window_s"] is None)
+        or ("eigenWindowS" in rep and rep["eigenWindowS"] is None)
+        or ("eigen_slope" in rep and rep["eigen_slope"] is None)
+    )
     ln_pairs = [(t, lv) for t, lv in zip(tau_out, ln_out) if math.isfinite(lv)]
     eig_fit_t: List[float] = []
     eig_fit_y: List[float] = []
-    eig_r2 = _finite_or_nan(_pick(rep, "eigen_r2", "long_time_r2", "longTimeR2"))
-    eig_slope = _finite_float(_pick(rep, "eigen_slope", "long_time_slope"))
-    eig_int = _finite_float(_pick(rep, "eigen_intercept", "long_time_intercept"))
-    if len(ln_pairs) >= 2:
+    eig_r2 = float("nan") if explicit_no_eig else _finite_or_nan(_pick(rep, "eigen_r2", "long_time_r2", "longTimeR2"))
+    eig_slope = None if explicit_no_eig else _finite_float(_pick(rep, "eigen_slope", "long_time_slope"))
+    eig_int = None if explicit_no_eig else _finite_float(_pick(rep, "eigen_intercept", "long_time_intercept"))
+    if len(ln_pairs) >= 2 and not explicit_no_eig:
         e_win = _pick(rep, "eigen_window_s", "eigenWindowS", "long_window_s")
         if isinstance(e_win, (list, tuple)) and len(e_win) >= 2:
             ew0, ew1 = _finite_float(e_win[0]), _finite_float(e_win[1])

@@ -355,6 +355,83 @@ class KineticsOriginBridgeTest(unittest.TestCase):
             self.assertEqual(out_opju.read_bytes(), b"KEEP_EXISTING_OPJU")
             self.assertEqual(list(Path(tmpdir).glob("*__ecmtmp_*")), [])
 
+    def test_preserves_rejected_states_ss_window_and_separate_dva_q_grid(self) -> None:
+        from kinetics_cycling import _extract_ica_dva_curves
+        from kinetics_transient import _extract_bv_data, _extract_pitt_rep_step
+
+        # #15a: Rejected BV payload must NOT recompute t_plus, and ss_window_s=[3,5] must be honored
+        rej_bv = _extract_bv_data(
+            {
+                "qc_status": "rejected",
+                "delta_v_mv": 10.0,
+                "i0_ua": 100.0,
+                "i_ss_ua": 50.0,
+                "r0_ohm": 20.0,
+                "rss_ohm": 40.0,
+                "t_plus_bv": None,
+                "ss_window_s": [3.0, 5.0],
+                "time_s": [0.0, 1.0, 3.0, 4.0, 5.0, 8.0, 10.0],
+                "current_ua": [100.0, 80.0, 60.0, 55.0, 52.0, 50.5, 50.0],
+            }
+        )
+        self.assertIsNotNone(rej_bv)
+        assert rej_bv is not None
+        self.assertTrue(math.isnan(rej_bv["t_plus"]))
+        self.assertEqual(rej_bv["ss_tx"], [3.0, 4.0, 5.0])
+
+        # #15b: Cleared/rejected PITT eigenmode must NOT re-fit Cottrell tail
+        rej_pitt = _extract_pitt_rep_step(
+            {
+                "representative_step": {
+                    "short_qc_status": "pass",
+                    "long_qc_status": "rejected",
+                    "tau_s": [1.0, 4.0, 9.0, 16.0, 25.0, 36.0],
+                    "current_ma": [1.0, 0.5, 0.333, 0.25, 0.20, 0.167],
+                    "i_sqrt_tau": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                    "ln_abs_i": [0.0, -0.693, -1.099, -1.386, -1.609, -1.791],
+                    "cottrell_plateau": 1.0,
+                    "cottrell_window_s": [1.0, 25.0],
+                    "eigen_slope": None,
+                    "eigen_intercept": None,
+                    "eigen_window_s": None,
+                }
+            }
+        )
+        self.assertIsNotNone(rej_pitt)
+        assert rej_pitt is not None
+        self.assertEqual(rej_pitt["cot_fit_t"], [1.0, 25.0])
+        self.assertEqual(rej_pitt["eig_fit_t"], [])
+        self.assertTrue(math.isnan(rej_pitt["eig_slope"]))
+        self.assertTrue(math.isnan(rej_pitt["eig_r2"]))
+
+        # #16: 73 ICA voltage points vs 181 DVA capacity points stay on independent X grids
+        v73 = [3.0 + i * 0.015 for i in range(73)]
+        dq73 = [50.0 + (i % 10) for i in range(73)]
+        q181 = [float(i) for i in range(181)]
+        dv181 = [0.005 + i * 1e-5 for i in range(181)]
+        curves = _extract_ica_dva_curves(
+            [
+                {
+                    "label": "Cell1",
+                    "ica_curves": [
+                        {
+                            "cycle_index": 1,
+                            "charge_voltage_v": v73,
+                            "charge_dq_dv": dq73,
+                            "charge_q_grid": q181,
+                            "charge_dv_dq": dv181,
+                        }
+                    ],
+                }
+            ]
+        )
+        self.assertEqual(len(curves), 1)
+        _, vx, dqy, qx, dvy = curves[0]
+        self.assertEqual(len(vx), 73)
+        self.assertEqual(len(dqy), 73)
+        self.assertEqual(len(qx), 181)
+        self.assertEqual(len(dvy), 181)
+
 
 if __name__ == "__main__":
     unittest.main()
