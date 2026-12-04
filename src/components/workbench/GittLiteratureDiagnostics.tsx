@@ -162,9 +162,19 @@ export function resolveReferenceLabelPositions<T extends { rawY: number }>(
   }));
 }
 
-function extent(values: number[], relativePadding = 0.06): [number, number] {
-  const minimum = Math.min(...values);
-  const maximum = Math.max(...values);
+function minMaxBounds(values: readonly number[]): [number, number] {
+  let minimum = Infinity;
+  let maximum = -Infinity;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i];
+    if (v < minimum) minimum = v;
+    if (v > maximum) maximum = v;
+  }
+  return minimum <= maximum ? [minimum, maximum] : [0, 1];
+}
+
+function extent(values: readonly number[], relativePadding = 0.06): [number, number] {
+  const [minimum, maximum] = minMaxBounds(values);
   if (minimum === maximum) {
     const padding = Math.max(Math.abs(minimum) * relativePadding, 0.001);
     return [minimum - padding, maximum + padding];
@@ -206,8 +216,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
   const timelinePlot = useMemo(() => {
     if (model.timeline.length === 0) return null;
     const xValues = model.timeline.map((point) => point.timeMinutes);
-    const dataXMin = Math.min(...xValues);
-    const dataXMax = Math.max(...xValues);
+    const [dataXMin, dataXMax] = minMaxBounds(xValues);
     const annotationVoltages = [
       model.preRestEndPotentialV,
       model.pulseStartVoltageV,
@@ -456,7 +465,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
         <div><span>WH 手算法结果</span><strong>{formatScientific(result.metricValueCm2PerS)}</strong></div>
         <div><span>{isCustomAuxWindow ? '早期 √t slope D_app' : 'CFx 10 s slope D_app'}</span><strong>{formatScientific(activeAuxWindow?.metricValueCm2PerS ?? null)}</strong></div>
         <div><span>窗口稳定性</span><strong>{finite(result.windowStabilityDecades) ? `${result.windowStabilityDecades.toFixed(3)} decade` : '—'}</strong></div>
-        <div><span>Endpoint–slope 偏差</span><strong>{finite(result.absMethodDivergenceDecades) ? `${result.absMethodDivergenceDecades.toFixed(3)} decade` : '—'}</strong></div>
+        <div><span>Endpoint 与斜率偏差</span><strong>{finite(result.absMethodDivergenceDecades) ? `${result.absMethodDivergenceDecades.toFixed(3)} decade` : '—'}</strong></div>
         <div><span>Rest→loaded t=0</span><strong>{finite(result.onsetObservedDropV) ? `${(result.onsetObservedDropV * 1_000).toFixed(2)} mV` : '—'}</strong></div>
         <div><span>Endpoint QC</span><strong><StatusBadge kind="qc" value={result.primaryEndpointQcStatus} /></strong></div>
         <div><span>{isCustomAuxWindow ? '早期 √t 辅助斜率 QC' : 'CFx10s QC'}</span><strong><StatusBadge kind="qc" value={result.auxiliarySlopeQcStatus ?? result.cfx10SlopeQcStatus} /></strong></div>
@@ -475,8 +484,8 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
           <div><dt>Pulse start (loaded t=0)</dt><dd>{formatPotential(result.pulseT0VoltageV)}</dd></div>
           <div><dt>Pulse t=0 current</dt><dd>{finite(result.pulseT0CurrentA) ? `${result.pulseT0CurrentA.toExponential(3)} A` : '—'}</dd></div>
           <div><dt>Pulse end</dt><dd>{formatPotential(result.pulseEndVoltageV)}</dd></div>
-          <div><dt>Pre-rest robust end</dt><dd>{formatPotential(result.preRestEndPotentialV)}</dd></div>
-          <div><dt>Post-rest robust end</dt><dd>{formatPotential(result.postRestEndPotentialV)}</dd></div>
+          <div><dt>Pre-rest window end</dt><dd>{formatPotential(result.preRestEndPotentialV)}</dd></div>
+          <div><dt>Post-rest window end</dt><dd>{formatPotential(result.postRestEndPotentialV)}</dd></div>
           <div><dt>t=0→first positive-time</dt><dd>{finite(result.earlyPolarizationDropV) ? `${(result.earlyPolarizationDropV * 1_000).toFixed(2)} mV` : '—'}</dd></div>
           <div><dt>First positive sample</dt><dd>{finite(result.firstPositivePulseTimeS) && finite(result.firstPositivePulseVoltageV) ? `${result.firstPositivePulseTimeS.toFixed(2)} s · ${formatPotential(result.firstPositivePulseVoltageV)}` : '—'}</dd></div>
           <div><dt>Legacy first-positive ΔEₜ</dt><dd>{formatPotential(result.legacyFirstPositiveDeltaEtV)}</dd></div>
@@ -496,7 +505,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
                 <th className="product-table__number">15 min</th>
                 <th className="product-table__number">5 min</th>
                 <th className="product-table__number">最后原始点</th>
-                <th className="product-table__number">robust spread</th>
+                <th className="product-table__number">window spread</th>
               </tr>
             </thead>
             <tbody>
@@ -571,7 +580,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
               <div className="gitt-qc-reason" key={`${reason.code}-${index}`}>
                 <strong>{reason.code}</strong>
                 <span>{reason.message}</span>
-                <small>{reason.domain} · {reason.severity} · 值={reason.value ?? '—'} · 阈值={reason.threshold ?? '—'} · 规则={reason.sourceRule}</small>
+                <small>{reason.domain} / {reason.severity}（值={reason.value ?? '无'}，阈值={reason.threshold ?? '无'}，规则={reason.sourceRule}）</small>
               </div>
             ))}
           </div>
@@ -581,7 +590,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
       <div className="gitt-diagnostic-grid">
         <article className="gitt-science-plot">
           <div className="gitt-science-plot__heading">
-            <div><h4>静置–脉冲–静置电压响应 (E–t)</h4></div>
+            <div><h4>静置 / 脉冲 / 静置电压响应 (E 对 t)</h4></div>
             <span>关键电位来自同一分析收据</span>
           </div>
           {timelinePlot === null ? <p className="plot-empty">没有可绘制的脉冲时间序列。</p> : (
@@ -805,14 +814,14 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
 
         <article className="gitt-science-plot">
           <div className="gitt-science-plot__heading">
-            <div><h4>τ¹ᐟ²–电压与短时线性扩散拟合</h4></div>
+            <div><h4>τ¹ᐟ² 对电压与短时线性扩散拟合</h4></div>
             <span>
               {tauFitEquation !== null
                 ? `${model.fitIsManual ? '手动窗口' : `前 ${model.fitPointCount} 点拟合`}${tauFitWindowLabel !== null ? ` (${tauFitWindowLabel})` : ''} · ${tauFitEquation}${finite(activeTauRSquared) ? ` · R² = ${activeTauRSquared.toFixed(4)}` : ''}`
                 : '已去掉 loaded t=0 点；默认取前 5 个正时间点线性拟合'}
             </span>
           </div>
-          {tauPlot === null ? <p className="plot-empty">没有可绘制的 τ¹ᐟ²–电压数据。</p> : (
+          {tauPlot === null ? <p className="plot-empty">没有可绘制的 τ¹ᐟ² 对电压数据。</p> : (
             <div className="ecm-plot-stage">
               <svg
                 viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
@@ -833,7 +842,7 @@ export const GittLiteratureDiagnostics = memo(function GittLiteratureDiagnostics
                 onMouseLeave={() => setTauHoverSvg(null)}
               >
               <title id={tauTitleId}>
-                脉冲 {pulseOrder} 的 τ¹ᐟ²–电压与{model.fitIsManual ? '手动窗口' : `前 ${model.fitPointCount || 5} 点`}线性拟合图
+                脉冲 {pulseOrder} 的 τ¹ᐟ² 对电压与{model.fitIsManual ? '手动窗口' : `前 ${model.fitPointCount || 5} 点`}线性拟合图
               </title>
               <defs>
                 <clipPath id={tauClipId}>

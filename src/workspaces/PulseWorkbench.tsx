@@ -2761,7 +2761,7 @@ export function PulseWorkbench({
               <div className="product-recipe__physical-heading">
                 <div>
                   <strong>回归验证窗口（可选）</strong>
-                  <p>只影响 E–√t 回归诊断，不影响 endpoint、τ、中值电压、协议筛选或 DCR。</p>
+                  <p>只影响 E 对 √t 回归诊断，不影响 endpoint、τ、中值电压、协议筛选或 DCR。</p>
                 </div>
                 <span>单位：pulse elapsed time / s</span>
               </div>

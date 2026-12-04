@@ -59,11 +59,10 @@ export function NavigationRail({
           title="ElectrochemMaster (Ctrl+1)"
         >
           <span className="ecm-rail__logo">
-            <Layers size={18} />
+            <Layers size={18} strokeWidth={1.5} />
           </span>
           <span className="ecm-rail__brand-copy">
             <strong>ElectrochemMaster</strong>
-            <small>v0.5 · EIS / GITT·DCR / CC</small>
           </span>
         </button>
         <button
@@ -74,7 +73,9 @@ export function NavigationRail({
           aria-label={isRailCollapsed ? '展开主导航栏' : '收起主导航栏'}
           aria-expanded={!isRailCollapsed}
         >
-          {isRailCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          <i className="ecm-icon-box" aria-hidden="true">
+            {isRailCollapsed ? <PanelLeftOpen size={18} strokeWidth={1.5} /> : <PanelLeftClose size={18} strokeWidth={1.5} />}
+          </i>
         </button>
       </div>
 
@@ -90,7 +91,7 @@ export function NavigationRail({
           aria-current={activeModule === 'eis' ? 'page' : undefined}
           title="交流阻抗 EIS / DRT (Ctrl+1)"
         >
-          <Waves size={17} />
+          <i className="ecm-icon-box" aria-hidden="true"><Waves size={18} strokeWidth={1.5} /></i>
           <span>交流阻抗 EIS / DRT</span>
           {eisCount > 0 && <b className="ecm-rail__badge">{eisCount}</b>}
         </button>
@@ -104,7 +105,7 @@ export function NavigationRail({
           aria-current={activeModule === 'pulse' ? 'page' : undefined}
           title="脉冲动力学 GITT / DCR (Ctrl+2)"
         >
-          <Activity size={17} />
+          <i className="ecm-icon-box" aria-hidden="true"><Activity size={18} strokeWidth={1.5} /></i>
           <span>脉冲动力学 GITT / DCR</span>
           {pulseCount > 0 && <b className="ecm-rail__badge">{pulseCount}</b>}
         </button>
@@ -118,7 +119,7 @@ export function NavigationRail({
           aria-current={activeModule === 'cc' ? 'page' : undefined}
           title="恒流充放电拼接 CC (Ctrl+3)"
         >
-          <BatteryCharging size={17} />
+          <i className="ecm-icon-box" aria-hidden="true"><BatteryCharging size={18} strokeWidth={1.5} /></i>
           <span>恒流充放电拼接 CC</span>
           {ccCount > 0 && <b className="ecm-rail__badge">{ccCount}</b>}
         </button>
@@ -130,14 +131,14 @@ export function NavigationRail({
           onClick={() => onSwitchModule('kinetics')}
           aria-label="循环与伏安动力学"
           aria-current={activeModule === 'kinetics' ? 'page' : undefined}
-          title="循环充放电 · 多扫速 CV · 迁移数 t+ · 平面 PITT (Ctrl+5)"
+          title="循环充放电 / 多扫速 CV / 迁移数 t+ / 平面 PITT (Ctrl+4)"
         >
-          <FlaskConical size={17} />
+          <i className="ecm-icon-box" aria-hidden="true"><FlaskConical size={18} strokeWidth={1.5} /></i>
           <span>循环与伏安动力学</span>
           {kineticsCount > 0 && <b className="ecm-rail__badge">{kineticsCount}</b>}
         </button>
 
-        <span className="ecm-rail__section-title" style={{ marginTop: 10 }}>
+        <span className="ecm-rail__section-title" style={{ marginTop: 12 }}>
           多模态联动
         </span>
         <button
@@ -147,9 +148,9 @@ export function NavigationRail({
           onClick={() => onSwitchModule('cross')}
           aria-label="跨表征动力学联合"
           aria-current={activeModule === 'cross' ? 'page' : undefined}
-          title="跨表征动力学联合 (Ctrl+4)"
+          title="跨表征动力学联合 (Ctrl+5)"
         >
-          <GitCompareArrows size={17} />
+          <i className="ecm-icon-box" aria-hidden="true"><GitCompareArrows size={18} strokeWidth={1.5} /></i>
           <span>跨表征动力学联合</span>
           {readyModalCount > 0 && (
             <b className="ecm-rail__badge" title={`已就绪 ${readyModalCount}/4 类实验模态`}>
@@ -175,7 +176,7 @@ export function NavigationRail({
             aria-pressed={themeMode === 'system'}
             title="外观与图谱底色跟随系统"
           >
-            <Monitor size={12} />
+            <Monitor size={14} strokeWidth={1.5} />
             自动
           </button>
           <button
@@ -186,7 +187,7 @@ export function NavigationRail({
             aria-pressed={themeMode === 'light'}
             title="切换浅色实验纸面外观"
           >
-            <Sun size={12} />
+            <Sun size={14} strokeWidth={1.5} />
             浅色
           </button>
           <button
@@ -197,7 +198,7 @@ export function NavigationRail({
             aria-pressed={themeMode === 'dark'}
             title="切换深色仪器外观"
           >
-            <Moon size={12} />
+            <Moon size={14} strokeWidth={1.5} />
             深色
           </button>
         </div>
@@ -210,13 +211,15 @@ export function NavigationRail({
             aria-label={`界面外观：${themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色'}`}
             title={`外观模式：${themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色'}（点击切换）`}
           >
-            {themeMode === 'system' ? (
-              <Monitor size={14} />
-            ) : themeMode === 'light' ? (
-              <Sun size={14} />
-            ) : (
-              <Moon size={14} />
-            )}
+            <i className="ecm-icon-box" aria-hidden="true">
+              {themeMode === 'system' ? (
+                <Monitor size={18} strokeWidth={1.5} />
+              ) : themeMode === 'light' ? (
+                <Sun size={18} strokeWidth={1.5} />
+              ) : (
+                <Moon size={18} strokeWidth={1.5} />
+              )}
+            </i>
           </button>
         )}
 
@@ -232,7 +235,13 @@ export function NavigationRail({
               : '图谱底色：白底论文（点击切换深色仪器；点击外观「自动」恢复跟随）'
           }
         >
-          {plotSurface === 'paper' ? <Sun size={14} /> : <Moon size={14} />}
+          <i className="ecm-icon-box" aria-hidden="true">
+            {plotSurface === 'paper' ? (
+              <Sun size={18} strokeWidth={1.5} />
+            ) : (
+              <Moon size={18} strokeWidth={1.5} />
+            )}
+          </i>
           <span>
             {plotSurface === 'paper' ? '图谱：白底论文' : '图谱：深色仪器'}
             {plotSurfacePinned ? ' (固定)' : ''}
@@ -257,7 +266,9 @@ export function NavigationRail({
           aria-label="打开工程"
           title="打开已保存的 .ecproject / .pulselab / .gittdcr 工程"
         >
-          <FolderOpen size={14} />
+          <i className="ecm-icon-box" aria-hidden="true">
+            <FolderOpen size={18} strokeWidth={1.5} />
+          </i>
           <span>打开工程</span>
         </button>
 
@@ -273,7 +284,9 @@ export function NavigationRail({
               : '保存全工作台工程为 .ecproject (Ctrl+S)'
           }
         >
-          <Save size={14} />
+          <i className="ecm-icon-box" aria-hidden="true">
+            <Save size={18} strokeWidth={1.5} />
+          </i>
           <span>{isSavingProject ? '保存中…' : '保存工程'}</span>
         </button>
 

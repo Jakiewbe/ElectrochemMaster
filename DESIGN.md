@@ -1,6 +1,6 @@
 # ElectrochemMaster 桌面科学工作台界面规范（DESIGN.md）
 
-本规范锁定 ElectrochemMaster（含 EIS / DRT、GITT / DCR / HPPC、CHI CC、Cross-Modal 四大工作台）的界面基线，所有新增与重构界面必须严格遵守以下五项约束。
+本规范锁定 ElectrochemMaster（含 EIS / DRT、GITT / DCR / HPPC、CHI CC、循环与伏安动力学（Cycling / CV / t+ / PITT）、跨表征动力学联合（Cross-Modal）五大工作台）的界面基线，所有新增与重构界面必须严格遵守以下五项约束。
 
 ## 1. 布局与信息层级
 - **浅层级容器**：严禁大框套小框、嵌套卡片与多余装饰性分割线，容器嵌套深度 `<= 1`；组内使用留白、对齐与明确标题分层。

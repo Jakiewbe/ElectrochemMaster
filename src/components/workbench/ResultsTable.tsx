@@ -77,7 +77,7 @@ function GittTable({ results }: { results: GittResultV1[] }) {
   return (
     <div className="results-table-wrap product-table-wrap" role="region" aria-label="GITT 结果表，可使用方向键横向滚动" tabIndex={0}>
       <table className="results-table product-table">
-        <caption className="sr-only">GITT Weppner–Huggins 端点手算法结果</caption>
+        <caption className="sr-only">GITT Weppner Huggins 端点手算法结果</caption>
         <thead>
           <tr>
             <th scope="col">脉冲</th>

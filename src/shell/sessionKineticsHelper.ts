@@ -118,6 +118,41 @@ export function hasGenuineEisTextHeader(fileName: string, headerBytes: Uint8Arra
     cleanHead.includes('galvano electrochemical impedance')
   );
 }
+
+export function isUnrecognizedHeaderless2Or3ColTabular(
+  fileName: string,
+  headerBytes: Uint8Array,
+): boolean {
+  if (!/\.(?:txt|csv|tsv)$/i.test(fileName)) return false;
+  if (hasGenuineEisTextHeader(fileName, headerBytes)) return false;
+  const preview = decodeHeaderPreview(
+    headerBytes.subarray(0, Math.min(headerBytes.length, 16384)),
+  ).replace(/^\uFEFF/, '');
+  const lines = preview
+    .split(/\r\n|\n|\r/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith('#'))
+    .slice(0, 12);
+  if (lines.length === 0) return false;
+  const splitLine = (line: string): string[] => {
+    if (line.includes('\t')) return line.split('\t').map((s) => s.trim()).filter(Boolean);
+    if (line.includes(',')) return line.split(',').map((s) => s.trim()).filter(Boolean);
+    if (line.includes(';')) return line.split(';').map((s) => s.trim()).filter(Boolean);
+    return line.split(/\s+/).filter(Boolean);
+  };
+  const rows = lines.map(splitLine);
+  const numericRows = rows.filter(
+    (r) => r.length >= 2 && r.every((cell) => Number.isFinite(Number(cell))),
+  );
+  if (numericRows.length === 0) return false;
+  // Pure 2-column tables (e.g. E-I CV or t-I CA) can never be EIS (needs >= 3 cols)
+  if (numericRows.every((r) => r.length === 2)) return true;
+  // 3-column tables whose first numeric row starts at col[0] <= 0 (e.g. t=0 s or E<=0 V; EIS freq_hz > 0)
+  if (numericRows.every((r) => r.length === 3) && Number(numericRows[0][0]) <= 0) {
+    return true;
+  }
+  return false;
+}
 export function hasExplicitCaHeaderSignature(fileName: string, headerBytes: Uint8Array): boolean {
   if (!/\.(mpt|txt|csv|tsv)$/i.test(fileName.toLowerCase())) return false;
   if (hasCyclerOrPulseStepSignature(fileName, headerBytes)) return false;
@@ -322,6 +357,10 @@ export async function classifyAndStageDroppedFiles(params: {
             bytes: buf,
             targetTab: kinTab,
           });
+          continue;
+        }
+        if (isUnrecognizedHeaderless2Or3ColTabular(f.name, buf)) {
+          unsupported.push(f.name);
           continue;
         }
       }

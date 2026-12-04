@@ -457,7 +457,7 @@ export function PulseGittPage({
             </>
           ) : (
             <>
-              <strong>—</strong>
+              <strong>暂无</strong>
               <span title="脉冲非欧姆扩散极化增量 |ΔEₜ − ΔEs|，不含瞬态 iR 压降">
                 中位扩散极化 η_diff
               </span>

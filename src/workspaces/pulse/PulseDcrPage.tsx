@@ -244,7 +244,7 @@ export function PulseDcrPage({
         <div>
           <h2>{hasHppc ? '脉冲内阻 (DCR / HPPC) 分析' : '脉冲内阻 (DCR) 分析'}</h2>
           <p>
-            支持两电流差分、静置–单脉冲 DCIR 与整芯双向 HPPC；按目标时间点直接计算，缺失点保持留空不插值。
+            支持两电流差分、静置转单脉冲 DCIR 与整芯双向 HPPC；按目标时间点直接计算，缺失点保持留空不插值。
           </p>
         </div>
         <div className="product-section-heading__actions">

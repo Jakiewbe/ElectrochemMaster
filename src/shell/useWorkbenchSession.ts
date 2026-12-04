@@ -14,8 +14,8 @@ import type { EisDerivedState } from '../workspaces/eis/EisDerivedViews';
 import { countKineticsItems, createEmptyKineticsState, hasAnyKineticsData, type KineticsPersistedStateV1, type KineticsSubTab } from '../workspaces/kinetics/kineticsState';
 import type { PulseFileBatchHandoff, PulseProjectBridge, PulseProjectHandoff } from '../workspaces/PulseWorkbench';
 import type { ToastNotice } from './AppOverlays';
-import { buildUnifiedProjectStateSnapshot, decodeRestoredUnifiedSettings, prepareOperandoDemoSession, runOperandoDemoTauriFit } from './sessionDemoHelper';
-import { classifyAndStageDroppedFiles, createKineticsImportGate, deserializeKineticsStateFromArchive, formatKineticsImportSummary, hasGenuineEisTextHeader, hasImportedKineticsItems, mayBatchTouchKinetics, mergeImportedKineticsState, runGatedKineticsParseAndCommit, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
+import { buildUnifiedProjectStateSnapshot, captureDemoOverwriteSnapshot, decodeRestoredUnifiedSettings, executeOperandoDemoLoad, type DemoOverwriteSnapshot } from './sessionDemoHelper';
+import { classifyAndStageDroppedFiles, createKineticsImportGate, deserializeKineticsStateFromArchive, formatKineticsImportSummary, hasGenuineEisTextHeader, hasImportedKineticsItems, isUnrecognizedHeaderless2Or3ColTabular, mayBatchTouchKinetics, mergeImportedKineticsState, runGatedKineticsParseAndCommit, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
 
 interface EcmSessionSnapshotV1 {
   kind: 'electrochemmaster_session_v1';
@@ -45,6 +45,7 @@ export function useWorkbenchSession({
   const [projectEpoch, setProjectEpoch] = useState(0);
   const projectEpochRef = useRef(0);
   const unifiedRestoreSeqRef = useRef(0);
+  const demoSeqRef = useRef(0);
   const navOpSeqRef = useRef(0);
   const latestProjectSwitchSeqRef = useRef(0);
   const kineticsGateRef = useRef(createKineticsImportGate());
@@ -52,6 +53,7 @@ export function useWorkbenchSession({
   const advanceProjectEpoch = useCallback(() => {
     const nextEpoch = projectEpochRef.current + 1;
     projectEpochRef.current = nextEpoch;
+    demoSeqRef.current += 1;
     kineticsGateRef.current.invalidateAll();
     setProjectEpoch(nextEpoch);
     return nextEpoch;
@@ -72,28 +74,19 @@ export function useWorkbenchSession({
   eisDirtyByKeyRef.current = eisDirtyByKey;
   const [eisBatchConfig, setEisBatchConfig] = useState<EisBatchConfig>(() => defaultBatchConfig());
   const [eisLinKkByKey, setEisLinKkByKey] = useState<Record<string, LinKkResult>>({});
-  const [eisAutoFitBatch, setEisAutoFitBatch] = useState<{ token: number; keys: string[] } | null>(
-    null,
-  );
+  const [eisAutoFitBatch, setEisAutoFitBatch] = useState<{ token: number; keys: string[] } | null>(null);
   const [ccCurves, setCcCurves] = useState<CCCurve[]>([]);
   const [ccCurrentMaInput, setCcCurrentMaInput] = useState('');
   const [ccActiveMassMgInput, setCcActiveMassMgInput] = useState('');
   const [voltageOverrides, setVoltageOverrides] = useState<Record<string, string>>({});
   const [tempOverrides, setTempOverrides] = useState<Record<string, string>>({});
-  const [eisDerivedStateByKey, setEisDerivedStateByKey] = useState<Record<string, EisDerivedState>>(
-    {},
-  );
-  const [conductivityState, setConductivityState] = useState<ConductivityArrheniusPanelState>(
-    DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
-  );
+  const [eisDerivedStateByKey, setEisDerivedStateByKey] = useState<Record<string, EisDerivedState>>({});
+  const [conductivityState, setConductivityState] = useState<ConductivityArrheniusPanelState>(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
   const [kineticsState, setKineticsState] = useState<KineticsPersistedStateV1>(createEmptyKineticsState);
   const kineticsStateRef = useRef(kineticsState);
   kineticsStateRef.current = kineticsState;
   const [pulseStats, setPulseStats] = useState({ total: 0, gitt: 0, dcr: 0 });
-  const [pulsePayload, setPulsePayload] = useState<PulseCrossModalPayload>({
-    gittSeries: [],
-    dcrRows: [],
-  });
+  const [pulsePayload, setPulsePayload] = useState<PulseCrossModalPayload>({ gittSeries: [], dcrRows: [] });
 
   // Tokenized, epoch-stamped external handoff queues into PulseWorkbench
   const handoffSeqRef = useRef(1);
@@ -187,7 +180,16 @@ export function useWorkbenchSession({
           unsupported.length ? 'warn' : 'ok',
         );
       } else if (unsupported.length > 0) {
-        notify(`未能识别所选文件格式: ${unsupported.join(', ')}`, 'warn');
+        const canJumpKinetics =
+          activeModuleRef.current !== 'kinetics' &&
+          unsupported.some((u) => /\.(?:csv|tsv|txt)\b/i.test(u));
+        notify(
+          `未能识别所选文件格式: ${unsupported.join(', ')}`,
+          'warn',
+          canJumpKinetics
+            ? { actionLabel: '前往动力学页导入', onAction: () => switchModule('kinetics') }
+            : undefined,
+        );
       }
     },
     [ensureMounted, notify, switchModule],
@@ -273,63 +275,63 @@ export function useWorkbenchSession({
     [advanceProjectEpoch, ensureMounted, notify, switchModule],
   );
 
-  const handleLoadDemo = useCallback(async () => {
-    const prepared = prepareOperandoDemoSession();
-    const opSeq = ++navOpSeqRef.current;
-    latestProjectSwitchSeqRef.current = opSeq;
-    unifiedRestoreSeqRef.current += 1;
-    const demoEpoch = advanceProjectEpoch();
-    setEisAutoFitBatch(null);
-    eisSpectraRef.current = prepared.spectra;
-    eisFitsByKeyRef.current = {};
-    eisSettingsByKeyRef.current = prepared.demoSettings;
-    eisDirtyByKeyRef.current = {};
-    setEisSpectra(prepared.spectra);
-    setEisFitsByKey({});
-    setEisSettingsByKey(prepared.demoSettings);
-    setEisDirtyByKey({});
-    setEisLinKkByKey({});
-    setEisDerivedStateByKey({});
-    setConductivityState(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
-    setKineticsState(createEmptyKineticsState());
-    setCcCurves(prepared.ccCurves);
-    setCcCurrentMaInput('');
-    setCcActiveMassMgInput('');
-    ensureMounted(['eis', 'cc', 'cross']);
-    switchModule('eis');
+  const demoSourceRef = useRef<DemoOverwriteSnapshot>({
+    eisSpectra, eisFitsByKey, eisSettingsByKey, eisDirtyByKey, eisLinKkByKey,
+    eisDerivedStateByKey, conductivityState, ccCurves, ccCurrentMaInput, ccActiveMassMgInput,
+  });
+  demoSourceRef.current = {
+    eisSpectra, eisFitsByKey, eisSettingsByKey, eisDirtyByKey, eisLinKkByKey,
+    eisDerivedStateByKey, conductivityState, ccCurves, ccCurrentMaInput, ccActiveMassMgInput,
+  };
 
-    if (isTauriRuntime()) {
-      try {
-        const merged = await runOperandoDemoTauriFit({
-          prepared,
-          getLiveState: () => ({
-            liveSpectra: eisSpectraRef.current,
-            currentFits: eisFitsByKeyRef.current,
-            currentDirty: eisDirtyByKeyRef.current,
-            currentSettingsByKey: eisSettingsByKeyRef.current,
-          }),
-          isStillValid: () =>
-            projectEpochRef.current === demoEpoch && opSeq >= latestProjectSwitchSeqRef.current,
-        });
-        if (!merged) return;
-        setEisFitsByKey(merged.nextFits);
-        setEisDirtyByKey(merged.nextDirty);
-        notify(
-          merged.acceptedCount > 0
-            ? `已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据并完成 ${merged.acceptedCount} 组拟合`
-            : '已加载原位演示数据集',
-          'ok',
-        );
-        return;
-      } catch {
-        // Fall through to raw load
-      }
-    }
-    if (projectEpochRef.current !== demoEpoch || opSeq < latestProjectSwitchSeqRef.current) {
-      return;
-    }
-    notify('已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据集', 'ok');
-  }, [advanceProjectEpoch, ensureMounted, notify, switchModule]);
+  const applyEisCcState = useCallback((snap: DemoOverwriteSnapshot) => {
+    setEisAutoFitBatch(null);
+    eisSpectraRef.current = snap.eisSpectra;
+    eisFitsByKeyRef.current = snap.eisFitsByKey;
+    eisSettingsByKeyRef.current = snap.eisSettingsByKey;
+    eisDirtyByKeyRef.current = snap.eisDirtyByKey;
+    setEisSpectra(snap.eisSpectra);
+    setEisFitsByKey(snap.eisFitsByKey);
+    setEisSettingsByKey(snap.eisSettingsByKey);
+    setEisDirtyByKey(snap.eisDirtyByKey);
+    setEisLinKkByKey(snap.eisLinKkByKey);
+    setEisDerivedStateByKey(snap.eisDerivedStateByKey);
+    setConductivityState(snap.conductivityState);
+    setCcCurves(snap.ccCurves);
+    setCcCurrentMaInput(snap.ccCurrentMaInput);
+    setCcActiveMassMgInput(snap.ccActiveMassMgInput);
+  }, []);
+
+  const handleLoadDemo = useCallback(async () => {
+    const prevSnapshot = captureDemoOverwriteSnapshot(demoSourceRef.current);
+    unifiedRestoreSeqRef.current += 1;
+    const myDemoSeq = ++demoSeqRef.current;
+    const demoEpoch = projectEpochRef.current;
+    await executeOperandoDemoLoad({
+      prevSnapshot,
+      applyState: applyEisCcState,
+      setFitsAndDirty: (fits, dirty) => {
+        setEisFitsByKey(fits);
+        setEisDirtyByKey(dirty);
+      },
+      getLiveState: () => ({
+        liveSpectra: eisSpectraRef.current,
+        currentFits: eisFitsByKeyRef.current,
+        currentDirty: eisDirtyByKeyRef.current,
+        currentSettingsByKey: eisSettingsByKeyRef.current,
+      }),
+      isStillValid: () =>
+        projectEpochRef.current === demoEpoch && demoSeqRef.current === myDemoSeq,
+      invalidateDemoSeq: () => {
+        demoSeqRef.current += 1;
+      },
+      onBeforeFit: () => {
+        ensureMounted(['eis', 'cc', 'cross']);
+        if (activeModuleRef.current !== 'cross') switchModule('eis');
+      },
+      notify,
+    });
+  }, [applyEisCcState, ensureMounted, notify, switchModule]);
 
   const handleSaveUnifiedProject = useCallback(async () => {
     if (isSavingProject) return;
@@ -405,24 +407,10 @@ export function useWorkbenchSession({
       setIsSavingProject(false);
     }
   }, [
-    isSavingProject,
-    eisSpectra,
-    eisFitsByKey,
-    eisSettingsByKey,
-    eisDirtyByKey,
-    eisBatchConfig,
-    eisLinKkByKey,
-    ccCurves,
-    ccCurrentMaInput,
-    ccActiveMassMgInput,
-    voltageOverrides,
-    tempOverrides,
-    eisDerivedStateByKey,
-    conductivityState,
-    kineticsState,
-    pulseStats.total,
-    notify,
-    clearToast,
+    isSavingProject, eisSpectra, eisFitsByKey, eisSettingsByKey, eisDirtyByKey,
+    eisBatchConfig, eisLinKkByKey, ccCurves, ccCurrentMaInput, ccActiveMassMgInput,
+    voltageOverrides, tempOverrides, eisDerivedStateByKey, conductivityState,
+    kineticsState, pulseStats.total, notify, clearToast,
   ]);
 
   const applyLegacyJsonSession = useCallback(
@@ -517,6 +505,10 @@ export function useWorkbenchSession({
                   if (kinTab) {
                     kineticsGateRef.current.claimKinetics(kinOrder);
                     kineticsItems.push({ name: item.path, bytes: raw, targetTab: kinTab });
+                    continue;
+                  }
+                  if (isUnrecognizedHeaderless2Or3ColTabular(item.name, raw)) {
+                    unsupported.push(item.name);
                     continue;
                   }
                 }
@@ -635,14 +627,7 @@ export function useWorkbenchSession({
         kineticsGateRef.current.releaseOrder(kinOrder);
       }
     },
-    [
-      applyLegacyJsonSession,
-      commitParsedEisSpectra,
-      ensureMounted,
-      finalizeRoutedImport,
-      notify,
-      restoreUnifiedProjectBlob,
-    ],
+    [applyLegacyJsonSession, commitParsedEisSpectra, ensureMounted, finalizeRoutedImport, notify, restoreUnifiedProjectBlob],
   );
 
   const routeDroppedFiles = useCallback(
@@ -766,14 +751,7 @@ export function useWorkbenchSession({
         targetModule,
       });
     },
-    [
-      applyLegacyJsonSession,
-      commitParsedEisSpectra,
-      ensureMounted,
-      finalizeRoutedImport,
-      notify,
-      restoreUnifiedProjectBlob,
-    ],
+    [applyLegacyJsonSession, commitParsedEisSpectra, ensureMounted, finalizeRoutedImport, notify, restoreUnifiedProjectBlob],
   );
 
   const hasAnyWorkbenchData =

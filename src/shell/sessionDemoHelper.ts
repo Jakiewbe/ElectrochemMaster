@@ -1,3 +1,4 @@
+import type { NotifyOptions } from '../app/workbenchTypes';
 import { fitBatchSpectra } from '../eis/bridge';
 import { buildOperandoDemoBundle } from '../eis/metadata';
 import {
@@ -8,13 +9,103 @@ import {
   spectrumContentSignature,
   spectrumKey,
 } from '../eis/spectrumState';
-import type { CCCurve, EisSpectrumSettings, FitOutcome, SpectrumData } from '../eis/types';
+import type { CCCurve, EisSpectrumSettings, FitOutcome, LinKkResult, SpectrumData } from '../eis/types';
 import { UNIFIED_PROJECT_SCHEMA, type UnifiedWorkbenchStateV2 } from '../eis/unifiedProject';
+import { isTauriRuntime } from '../platform/tauriRuntime';
 import {
   DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
   type ConductivityArrheniusPanelState,
 } from '../workspaces/crossModal/ConductivityArrheniusSection';
 import { DEFAULT_EIS_DERIVED_STATE, type EisDerivedState } from '../workspaces/eis/EisDerivedViews';
+import type { ToastNotice } from './AppOverlays';
+
+export interface DemoOverwriteSnapshot {
+  eisSpectra: SpectrumData[];
+  eisFitsByKey: Record<string, FitOutcome>;
+  eisSettingsByKey: Record<string, EisSpectrumSettings>;
+  eisDirtyByKey: Record<string, boolean>;
+  eisLinKkByKey: Record<string, LinKkResult>;
+  eisDerivedStateByKey: Record<string, EisDerivedState>;
+  conductivityState: ConductivityArrheniusPanelState;
+  ccCurves: CCCurve[];
+  ccCurrentMaInput: string;
+  ccActiveMassMgInput: string;
+}
+
+export function captureDemoOverwriteSnapshot(
+  cur: DemoOverwriteSnapshot,
+): DemoOverwriteSnapshot | null {
+  if (cur.eisSpectra.length === 0 && cur.ccCurves.length === 0) return null;
+  return { ...cur };
+}
+
+export async function executeOperandoDemoLoad(params: {
+  prevSnapshot: DemoOverwriteSnapshot | null;
+  applyState: (snap: DemoOverwriteSnapshot) => void;
+  setFitsAndDirty: (fits: Record<string, FitOutcome>, dirty: Record<string, boolean>) => void;
+  getLiveState: () => LiveDemoMergeState;
+  isStillValid: () => boolean;
+  invalidateDemoSeq: () => void;
+  onBeforeFit: () => void;
+  notify: (text: string, tone?: ToastNotice['tone'], options?: NotifyOptions) => void;
+}): Promise<void> {
+  const {
+    prevSnapshot,
+    applyState,
+    setFitsAndDirty,
+    getLiveState,
+    isStillValid,
+    invalidateDemoSeq,
+    onBeforeFit,
+    notify,
+  } = params;
+  const prepared = prepareOperandoDemoSession();
+  applyState({
+    eisSpectra: prepared.spectra,
+    eisFitsByKey: {},
+    eisSettingsByKey: prepared.demoSettings,
+    eisDirtyByKey: {},
+    eisLinKkByKey: {},
+    eisDerivedStateByKey: {},
+    conductivityState: DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
+    ccCurves: prepared.ccCurves,
+    ccCurrentMaInput: '',
+    ccActiveMassMgInput: '',
+  });
+  onBeforeFit();
+
+  const undoOpts: NotifyOptions | undefined = prevSnapshot
+    ? {
+        actionLabel: '撤销覆盖',
+        onAction: () => {
+          if (!isStillValid()) return;
+          invalidateDemoSeq();
+          applyState(prevSnapshot);
+          notify('已撤销演示覆盖，恢复原有 EIS 与 CC 数据', 'info');
+        },
+      }
+    : undefined;
+
+  if (isTauriRuntime()) {
+    try {
+      const merged = await runOperandoDemoTauriFit({ prepared, getLiveState, isStillValid });
+      if (!merged) return;
+      setFitsAndDirty(merged.nextFits, merged.nextDirty);
+      notify(
+        merged.acceptedCount > 0
+          ? `已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据并完成 ${merged.acceptedCount} 组拟合`
+          : '已加载原位演示数据集',
+        'ok',
+        undoOpts,
+      );
+      return;
+    } catch {
+      // Fall through to raw load
+    }
+  }
+  if (!isStillValid()) return;
+  notify('已加载 5 阶段原位双弧 EIS + 4 分段 CC 演示数据集', 'ok', undoOpts);
+}
 
 export interface OperandoDemoPrepared {
   spectra: SpectrumData[];

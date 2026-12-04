@@ -1,12 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  AlertTriangle,
-  CheckCircle2,
-  Info,
-  Upload,
-  X,
-} from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, Upload, X } from 'lucide-react';
 import { usePresence } from '../components/ui/motionPrimitives';
 
 export interface ToastNotice {
@@ -40,10 +33,12 @@ export function GlobalDropOverlay({ active }: { active: boolean }) {
       aria-hidden="true"
     >
       <div className="ecm-drop-overlay__card">
-        <Upload size={28} />
+        <i className="ecm-icon-box" aria-hidden="true">
+          <Upload size={18} strokeWidth={1.5} />
+        </i>
         <strong>松开导入实验数据或工程归档</strong>
         <span>
-          支持 EIS (.bin / .txt / .csv)、GITT / DCR (.ndax / .cex / .mpt / .csv / .txt / .tsv / .xlsx)、CC 分段及 .ecproject / .pulselab / .gittdcr 工程
+          支持 EIS (.bin / .txt / .csv)、GITT / DCR (.ndax / .cex / .mpt / .csv / .txt / .tsv / .xlsx)、长循环与倍率 / 多扫速 CV / 恒压极化 CA (t+) / 平面 PITT、CC 分段及 .ecproject / .pulselab / .gittdcr 工程
         </span>
       </div>
     </div>
@@ -77,22 +72,22 @@ export function AppToastBanner({
 
   return (
     <div
-      className={`ecm-toast is-${renderedToast.tone} ${
-        toastPresence.phase === 'exit' ? 'is-exit' : ''
-      }`}
+      className={`ecm-toast is-${renderedToast.tone} ${toastPresence.phase === 'exit' ? 'is-exit' : ''}`}
       role="status"
       onMouseEnter={() => setToastHovered(true)}
       onMouseLeave={() => setToastHovered(false)}
     >
-      {renderedToast.tone === 'ok' ? (
-        <CheckCircle2 size={15} />
-      ) : renderedToast.tone === 'warn' ? (
-        <AlertTriangle size={15} />
-      ) : renderedToast.tone === 'err' ? (
-        <AlertCircle size={15} />
-      ) : (
-        <Info size={15} />
-      )}
+      <i className="ecm-icon-box" aria-hidden="true">
+        {renderedToast.tone === 'ok' ? (
+          <CheckCircle2 size={18} strokeWidth={1.5} />
+        ) : renderedToast.tone === 'warn' ? (
+          <AlertTriangle size={18} strokeWidth={1.5} />
+        ) : renderedToast.tone === 'err' ? (
+          <AlertCircle size={18} strokeWidth={1.5} />
+        ) : (
+          <Info size={18} strokeWidth={1.5} />
+        )}
+      </i>
       <span>{renderedToast.text}</span>
       {renderedToast.actionLabel && renderedToast.onAction && (
         <button
@@ -113,7 +108,9 @@ export function AppToastBanner({
         onClick={() => onDismiss()}
         aria-label="关闭消息"
       >
-        <X size={14} />
+        <i className="ecm-icon-box" aria-hidden="true">
+          <X size={18} strokeWidth={1.5} />
+        </i>
       </button>
     </div>
   );

@@ -167,7 +167,7 @@ export default function App() {
     projectInputRef.current?.click();
   }, []);
 
-  // Global keyboard shortcuts (Ctrl+1..4 for modules, Ctrl+B for rail toggle, Ctrl+S to save project)
+  // Global keyboard shortcuts (Ctrl+1..5 for modules, Ctrl+B for rail toggle, Ctrl+S to save project)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -198,10 +198,10 @@ export default function App() {
         switchModule('cc');
       } else if (e.key === '4') {
         e.preventDefault();
-        switchModule('cross');
+        switchModule('kinetics');
       } else if (e.key === '5') {
         e.preventDefault();
-        switchModule('kinetics');
+        switchModule('cross');
       } else if (e.key.toLowerCase() === 'b') {
         e.preventDefault();
         toggleRailCollapsed();
