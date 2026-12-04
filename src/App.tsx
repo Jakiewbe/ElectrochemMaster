@@ -31,7 +31,7 @@ import {
 
 const LAST_MODULE_STORAGE_KEY = STORAGE_KEYS.lastModule;
 const RAIL_COLLAPSED_STORAGE_KEY = STORAGE_KEYS.railCollapsed;
-const VALID_MODULES: ReadonlySet<MainModule> = new Set(['eis', 'pulse', 'cc', 'cross']);
+const VALID_MODULES: ReadonlySet<MainModule> = new Set(['eis', 'pulse', 'cc', 'kinetics', 'cross']);
 
 function loadSavedLastModule(): MainModule {
   const raw = readStorageString(LAST_MODULE_STORAGE_KEY) as MainModule | null;
@@ -105,6 +105,7 @@ export default function App() {
   }, []);
 
   const session = useWorkbenchSession({
+    activeModule,
     ensureMounted,
     switchModule,
     notify,
@@ -198,6 +199,9 @@ export default function App() {
       } else if (e.key === '4') {
         e.preventDefault();
         switchModule('cross');
+      } else if (e.key === '5') {
+        e.preventDefault();
+        switchModule('kinetics');
       } else if (e.key.toLowerCase() === 'b') {
         e.preventDefault();
         toggleRailCollapsed();
@@ -304,6 +308,7 @@ export default function App() {
         eisCount={session.eisSpectra.length}
         pulseCount={session.pulseStats.total}
         ccCount={session.ccCurves.length}
+        kineticsCount={session.kineticsCount}
         readyModalCount={session.readyModalCount}
         isSavingProject={session.isSavingProject}
         hasAnyWorkbenchData={session.hasAnyWorkbenchData}

@@ -1,23 +1,10 @@
 import { useRef } from 'react';
 import {
-  Activity,
-  BatteryCharging,
-  FolderOpen,
-  GitCompareArrows,
-  Layers,
-  Monitor,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Save,
-  Sun,
-  Waves,
+  Activity, BatteryCharging, FlaskConical, FolderOpen, GitCompareArrows,
+  Layers, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Save, Sun, Waves,
 } from 'lucide-react';
 import type { MainModule } from '../app/workbenchTypes';
-import {
-  SlidingIndicator,
-  useSlidingIndicator,
-} from '../components/ui/motionPrimitives';
+import { SlidingIndicator, useSlidingIndicator } from '../components/ui/motionPrimitives';
 import type { PlotSurfaceMode, ThemeMode } from '../theme';
 
 export interface NavigationRailProps {
@@ -29,6 +16,7 @@ export interface NavigationRailProps {
   eisCount: number;
   pulseCount: number;
   ccCount: number;
+  kineticsCount?: number;
   readyModalCount: number;
   isSavingProject: boolean;
   hasAnyWorkbenchData: boolean;
@@ -48,29 +36,16 @@ export function NavigationRail({
   themeMode,
   plotSurface,
   plotSurfacePinned,
-  eisCount,
-  pulseCount,
-  ccCount,
-  readyModalCount,
-  isSavingProject,
-  hasAnyWorkbenchData,
-  onSwitchModule,
-  onToggleRailCollapsed,
-  onSelectThemeMode,
-  onCycleThemeMode,
-  onTogglePlotSurface,
-  onUnpinPlotSurface,
-  onOpenProject,
-  onSaveProject,
+  eisCount, pulseCount, ccCount, kineticsCount = 0, readyModalCount,
+  isSavingProject, hasAnyWorkbenchData, onSwitchModule, onToggleRailCollapsed,
+  onSelectThemeMode, onCycleThemeMode, onTogglePlotSurface, onUnpinPlotSurface,
+  onOpenProject, onSaveProject,
 }: NavigationRailProps) {
   const railNavRef = useRef<HTMLDivElement | null>(null);
   const themeSwitchRef = useRef<HTMLDivElement | null>(null);
 
   const railIndicator = useSlidingIndicator(railNavRef, activeModule, [
-    isRailCollapsed,
-    eisCount,
-    pulseCount,
-    ccCount,
+    isRailCollapsed, eisCount, pulseCount, ccCount, kineticsCount,
   ]);
   const themeIndicator = useSlidingIndicator(themeSwitchRef, themeMode, [isRailCollapsed]);
 
@@ -146,6 +121,20 @@ export function NavigationRail({
           <BatteryCharging size={17} />
           <span>恒流充放电拼接 CC</span>
           {ccCount > 0 && <b className="ecm-rail__badge">{ccCount}</b>}
+        </button>
+
+        <button
+          type="button"
+          data-tab-key="kinetics"
+          className={`ecm-rail__item ${activeModule === 'kinetics' ? 'is-active' : ''}`}
+          onClick={() => onSwitchModule('kinetics')}
+          aria-label="循环与伏安动力学"
+          aria-current={activeModule === 'kinetics' ? 'page' : undefined}
+          title="循环充放电 ICA/DVA · 多扫速 CV/Dunn (Ctrl+5)"
+        >
+          <FlaskConical size={17} />
+          <span>循环与伏安动力学</span>
+          {kineticsCount > 0 && <b className="ecm-rail__badge">{kineticsCount}</b>}
         </button>
 
         <span className="ecm-rail__section-title" style={{ marginTop: 10 }}>

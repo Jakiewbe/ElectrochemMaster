@@ -6,6 +6,7 @@ import type { useWorkbenchSession } from './useWorkbenchSession';
 const EisWorkbench = lazy(() => import('../workspaces/EisWorkbench'));
 const PulseWorkbench = lazy(() => import('../workspaces/PulseWorkbench'));
 const CcWorkbench = lazy(() => import('../workspaces/CcWorkbench'));
+const KineticsWorkbench = lazy(() => import('../workspaces/KineticsWorkbench'));
 const CrossModalWorkbench = lazy(() => import('../workspaces/CrossModalWorkbench'));
 
 export interface WorkbenchStageViewsProps {
@@ -96,6 +97,22 @@ export function WorkbenchStageViews({
               setCurrentMaInput={session.setCcCurrentMaInput}
               activeMassMgInput={session.ccActiveMassMgInput}
               setActiveMassMgInput={session.setCcActiveMassMgInput}
+              projectEpoch={session.projectEpoch}
+              onNotify={onNotify}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {mountedModules.has('kinetics') && (
+        <div
+          className={activeModule === 'kinetics' ? 'ecm-view-panel' : undefined}
+          style={{ display: activeModule === 'kinetics' ? 'contents' : 'none' }}
+        >
+          <Suspense fallback={<WorkspaceSkeleton />}>
+            <KineticsWorkbench
+              state={session.kineticsState}
+              setState={session.setKineticsState}
               projectEpoch={session.projectEpoch}
               onNotify={onNotify}
             />

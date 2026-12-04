@@ -18,6 +18,7 @@ import type {
 export const UNIFIED_PROJECT_SCHEMA = 'electrochemmaster_unified_v2';
 const WORKBENCH_ENTRY_NAME = 'workbench-state.json';
 const PULSE_ENTRY_NAME = 'pulse-archive.pulselab';
+const KINETICS_ENTRY_NAME = 'kinetics-state.json';
 
 export interface UnifiedWorkbenchStateV2 {
   kind: typeof UNIFIED_PROJECT_SCHEMA;
@@ -41,6 +42,7 @@ export interface UnifiedWorkbenchStateV2 {
 export interface UnpackedUnifiedProject {
   workbench: UnifiedWorkbenchStateV2;
   pulseArchiveBlob: Blob | null;
+  kineticsStateJson?: string | null;
   recoveryWarning?: string;
 }
 
@@ -219,14 +221,21 @@ async function recoverWorkbenchFromTruncatedZip(file: Blob): Promise<UnifiedWork
 export async function packUnifiedWorkbenchProject(
   workbench: UnifiedWorkbenchStateV2,
   pulseArchiveBlob: Blob | null,
+  kineticsStateJson?: string | null,
 ): Promise<Blob> {
   const writer = new ZipWriter(new BlobWriter('application/zip'), {
     useWebWorkers: false,
   });
   try {
+    // Keep `workbench-state.json` strictly at ZIP entry index 0 for truncated-ZIP rescue compatibility.
     await writer.add(WORKBENCH_ENTRY_NAME, new TextReader(JSON.stringify(workbench)), {
       level: 6,
     });
+    if (kineticsStateJson && kineticsStateJson.length > 0) {
+      await writer.add(KINETICS_ENTRY_NAME, new TextReader(kineticsStateJson), {
+        level: 6,
+      });
+    }
     if (pulseArchiveBlob !== null && pulseArchiveBlob.size > 0) {
       // Inner `.pulselab` is already DEFLATE-compressed; store without re-deflating.
       await writer.add(PULSE_ENTRY_NAME, new BlobReader(pulseArchiveBlob), {
@@ -292,7 +301,18 @@ export async function unpackUnifiedWorkbenchProject(file: Blob): Promise<Unpacke
       });
     }
 
-    return { workbench, pulseArchiveBlob };
+    const kineticsEntry = byName.get(KINETICS_ENTRY_NAME);
+    let kineticsStateJson: string | null = null;
+    if (kineticsEntry && !kineticsEntry.directory) {
+      if (kineticsEntry.uncompressedSize > 192 * 1024 * 1024) {
+        throw new Error('unified_project_kinetics_state_too_large');
+      }
+      kineticsStateJson = await kineticsEntry.getData(new TextWriter(), {
+        checkSignature: true,
+      });
+    }
+
+    return { workbench, pulseArchiveBlob, kineticsStateJson };
   } finally {
     await reader.close().catch(() => undefined);
   }

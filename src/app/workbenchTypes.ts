@@ -1,4 +1,4 @@
-export type MainModule = 'eis' | 'pulse' | 'cc' | 'cross';
+export type MainModule = 'eis' | 'pulse' | 'cc' | 'kinetics' | 'cross';
 
 export interface NotifyOptions {
   actionLabel?: string;

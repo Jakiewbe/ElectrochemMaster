@@ -1,52 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_VERSION } from '../app/buildInfo';
 import type { MainModule, NotifyOptions } from '../app/workbenchTypes';
-import {
-  loadCcFromFiles,
-  loadCcFromPaths,
-  parseEisBytes,
-  parseEisFilePath,
-} from '../eis/bridge';
-import {
-  defaultBatchConfig,
-  defaultSpectrumSettings,
-  mergeUniqueSpectra,
-  spectrumKey,
-} from '../eis/spectrumState';
-import type {
-  CCCurve,
-  EisBatchConfig,
-  EisSpectrumSettings,
-  FitOutcome,
-  LinKkResult,
-  SpectrumData,
-} from '../eis/types';
-import {
-  isUnifiedProjectFileName,
-  packUnifiedWorkbenchProject,
-  unpackUnifiedWorkbenchProject,
-} from '../eis/unifiedProject';
+import { loadCcFromFiles, loadCcFromPaths, parseEisBytes, parseEisFilePath } from '../eis/bridge';
+import { defaultBatchConfig, mergeUniqueSpectra, spectrumKey } from '../eis/spectrumState';
+import type { CCCurve, EisBatchConfig, EisSpectrumSettings, FitOutcome, LinKkResult, SpectrumData } from '../eis/types';
+import { isUnifiedProjectFileName, packUnifiedWorkbenchProject, unpackUnifiedWorkbenchProject } from '../eis/unifiedProject';
 import { classifyFileHeader, classifyNativePaths } from '../platform/fileClassification';
 import { readNativeFileBytes, saveBlobWithNativeDialog } from '../platform/nativeFiles';
 import { isTauriRuntime } from '../platform/tauriRuntime';
 import type { PulseCrossModalPayload } from '../workspaces/CrossModalWorkbench';
-import {
-  DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
-  type ConductivityArrheniusPanelState,
-} from '../workspaces/crossModal/ConductivityArrheniusSection';
+import { DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE, type ConductivityArrheniusPanelState } from '../workspaces/crossModal/ConductivityArrheniusSection';
 import type { EisDerivedState } from '../workspaces/eis/EisDerivedViews';
-import type {
-  PulseFileBatchHandoff,
-  PulseProjectBridge,
-  PulseProjectHandoff,
-} from '../workspaces/PulseWorkbench';
+import { createEmptyKineticsState, hasAnyKineticsData, type KineticsPersistedStateV1, type KineticsSubTab } from '../workspaces/kinetics/kineticsState';
+import type { PulseFileBatchHandoff, PulseProjectBridge, PulseProjectHandoff } from '../workspaces/PulseWorkbench';
 import type { ToastNotice } from './AppOverlays';
-import {
-  buildUnifiedProjectStateSnapshot,
-  decodeRestoredUnifiedSettings,
-  prepareOperandoDemoSession,
-  runOperandoDemoTauriFit,
-} from './sessionDemoHelper';
+import { buildUnifiedProjectStateSnapshot, decodeRestoredUnifiedSettings, prepareOperandoDemoSession, runOperandoDemoTauriFit } from './sessionDemoHelper';
+import { deserializeKineticsStateFromArchive, mergeImportedKineticsState, parseRoutedKineticsItems, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
 
 interface EcmSessionSnapshotV1 {
   kind: 'electrochemmaster_session_v1';
@@ -57,6 +26,7 @@ interface EcmSessionSnapshotV1 {
 }
 
 export interface UseWorkbenchSessionArgs {
+  activeModule?: MainModule;
   ensureMounted: (modules: MainModule[]) => void;
   switchModule: (next: MainModule) => void;
   notify: (text: string, tone?: ToastNotice['tone'], options?: NotifyOptions) => void;
@@ -64,11 +34,14 @@ export interface UseWorkbenchSessionArgs {
 }
 
 export function useWorkbenchSession({
+  activeModule = 'eis',
   ensureMounted,
   switchModule,
   notify,
   clearToast,
 }: UseWorkbenchSessionArgs) {
+  const activeModuleRef = useRef<MainModule>(activeModule);
+  activeModuleRef.current = activeModule;
   const [projectEpoch, setProjectEpoch] = useState(0);
   const projectEpochRef = useRef(0);
   const unifiedRestoreSeqRef = useRef(0);
@@ -111,6 +84,9 @@ export function useWorkbenchSession({
   const [conductivityState, setConductivityState] = useState<ConductivityArrheniusPanelState>(
     DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE,
   );
+  const [kineticsState, setKineticsState] = useState<KineticsPersistedStateV1>(createEmptyKineticsState);
+  const kineticsStateRef = useRef(kineticsState);
+  kineticsStateRef.current = kineticsState;
   const [pulseStats, setPulseStats] = useState({ total: 0, gitt: 0, dcr: 0 });
   const [pulsePayload, setPulsePayload] = useState<PulseCrossModalPayload>({
     gittSeries: [],
@@ -220,7 +196,7 @@ export function useWorkbenchSession({
       const opSeq = callerOpSeq ?? ++navOpSeqRef.current;
       latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, opSeq);
       const restoreSeq = ++unifiedRestoreSeqRef.current;
-      const { workbench, pulseArchiveBlob, recoveryWarning } =
+      const { workbench, pulseArchiveBlob, kineticsStateJson, recoveryWarning } =
         await unpackUnifiedWorkbenchProject(blob);
       if (restoreSeq !== unifiedRestoreSeqRef.current || opSeq < latestProjectSwitchSeqRef.current) {
         return;
@@ -228,6 +204,7 @@ export function useWorkbenchSession({
 
       const { restoredSettings, restoredDerived, restoredConductivity } =
         decodeRestoredUnifiedSettings(workbench);
+      const restoredKinetics = deserializeKineticsStateFromArchive(kineticsStateJson);
 
       const nextEpoch = advanceProjectEpoch();
       setEisAutoFitBatch(null);
@@ -244,6 +221,7 @@ export function useWorkbenchSession({
       setTempOverrides(workbench.tempOverrides);
       setEisDerivedStateByKey(restoredDerived);
       setConductivityState(restoredConductivity);
+      setKineticsState(restoredKinetics);
 
       // Always wipe prior project pulse state and pending handoff queues before queueing B
       pulseBridgeRef.current?.resetProject();
@@ -252,15 +230,12 @@ export function useWorkbenchSession({
       setPulsePayload({ gittSeries: [], dcrRows: [] });
 
       const toMount: MainModule[] = ['eis', 'cc', 'cross'];
+      if (hasAnyKineticsData(restoredKinetics)) toMount.push('kinetics');
       if (pulseArchiveBlob !== null) {
         toMount.push('pulse');
         const handoffId = handoffSeqRef.current++;
         setIncomingProjectHandoffs([
-          {
-            id: handoffId,
-            epoch: nextEpoch,
-            file: new File([pulseArchiveBlob], 'restored-pulse.pulselab'),
-          },
+          { id: handoffId, epoch: nextEpoch, file: new File([pulseArchiveBlob], 'restored-pulse.pulselab') },
         ]);
       } else {
         setIncomingProjectHandoffs([]);
@@ -274,7 +249,9 @@ export function useWorkbenchSession({
             ? 'pulse'
             : workbench.ccCurves.length > 0
               ? 'cc'
-              : 'eis';
+              : hasAnyKineticsData(restoredKinetics)
+                ? 'kinetics'
+                : 'eis';
       switchModule(target);
       if (recoveryWarning) {
         notify(
@@ -311,6 +288,7 @@ export function useWorkbenchSession({
     setEisLinKkByKey({});
     setEisDerivedStateByKey({});
     setConductivityState(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
+    setKineticsState(createEmptyKineticsState());
     setCcCurves(prepared.ccCurves);
     setCcCurrentMaInput('');
     setCcActiveMassMgInput('');
@@ -353,8 +331,9 @@ export function useWorkbenchSession({
   const handleSaveUnifiedProject = useCallback(async () => {
     if (isSavingProject) return;
     const hasPulse = pulseBridgeRef.current?.hasDatasets() ?? false;
-    if (eisSpectra.length === 0 && ccCurves.length === 0 && !hasPulse) {
-      notify('当前尚无 EIS、GITT/DCR 或 CC 实验数据可保存', 'warn');
+    const hasKinetics = hasAnyKineticsData(kineticsState);
+    if (eisSpectra.length === 0 && ccCurves.length === 0 && !hasPulse && !hasKinetics) {
+      notify('当前尚无 EIS、GITT/DCR、CC 或循环/CV 实验数据可保存', 'warn');
       return;
     }
     const saveEpoch = projectEpochRef.current;
@@ -385,6 +364,7 @@ export function useWorkbenchSession({
           conductivityState,
         }),
         pulseBlob,
+        serializeKineticsStateForArchive(kineticsState),
       );
       if (!canContinueSave()) return;
       const defaultName = `electrochem-project-${new Date().toISOString().slice(0, 10)}.ecproject`;
@@ -435,6 +415,7 @@ export function useWorkbenchSession({
     tempOverrides,
     eisDerivedStateByKey,
     conductivityState,
+    kineticsState,
     pulseStats.total,
     notify,
     clearToast,
@@ -455,6 +436,7 @@ export function useWorkbenchSession({
       setEisLinKkByKey({});
       setEisDerivedStateByKey({});
       setConductivityState(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
+      setKineticsState(createEmptyKineticsState());
       setCcCurves(parsedJson.ccCurves ?? []);
       setCcCurrentMaInput('');
       setCcActiveMassMgInput('');
@@ -491,6 +473,7 @@ export function useWorkbenchSession({
         const eisPaths: string[] = [];
         const ccPaths: string[] = [];
         const pulseFiles: File[] = [];
+        const kineticsItems: Array<{ name: string; bytes: Uint8Array; targetTab: KineticsSubTab }> = [];
         let projectFile: File | null = null;
         const unsupported: string[] = [];
 
@@ -525,14 +508,21 @@ export function useWorkbenchSession({
             eisPaths.push(item.path);
           } else if (item.domain === 'cc') {
             ccPaths.push(item.path);
-          } else if (item.domain === 'pulse') {
-            const raw = await readNativeFileBytes(item.path);
-            if (isStaleDataImport()) return;
-            pulseFiles.push(new File([raw as BlobPart], item.name));
           } else if (item.domain === 'project') {
             const raw = await readNativeFileBytes(item.path);
             if (isStaleDataImport()) return;
             projectFile = new File([raw as BlobPart], item.name);
+          } else if (item.domain === 'pulse' || item.domain === 'unknown') {
+            const raw = await readNativeFileBytes(item.path);
+            if (isStaleDataImport()) return;
+            const kinTab = shouldInterceptDropForKinetics(item.name, raw, activeModuleRef.current);
+            if (kinTab) {
+              kineticsItems.push({ name: item.name, bytes: raw, targetTab: kinTab });
+            } else if (item.domain === 'pulse') {
+              pulseFiles.push(new File([raw as BlobPart], item.name));
+            } else {
+              unsupported.push(item.name);
+            }
           } else {
             unsupported.push(item.name);
           }
@@ -542,6 +532,26 @@ export function useWorkbenchSession({
 
         const summaryParts: string[] = [];
         let targetModule: MainModule | null = null;
+
+        if (kineticsItems.length > 0) {
+          const parsedKin = await parseRoutedKineticsItems(
+            kineticsItems,
+            kineticsStateRef.current.activeSubTab,
+          );
+          if (isStaleDataImport()) return;
+          unsupported.push(...parsedKin.errors);
+          if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
+            ensureMounted(['kinetics']);
+            setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
+            if (parsedKin.cyclingDatasets.length > 0) {
+              summaryParts.push(`循环/倍率数据 ${parsedKin.cyclingDatasets.length} 组`);
+            }
+            if (parsedKin.cvCurves.length > 0) {
+              summaryParts.push(`CV 伏安曲线 ${parsedKin.cvCurves.length} 条`);
+            }
+            targetModule = 'kinetics';
+          }
+        }
 
         if (eisPaths.length > 0) {
           const parsed: SpectrumData[] = [];
@@ -593,6 +603,7 @@ export function useWorkbenchSession({
     [
       applyLegacyJsonSession,
       commitParsedEisSpectra,
+      ensureMounted,
       finalizeRoutedImport,
       notify,
       restoreUnifiedProjectBlob,
@@ -616,6 +627,7 @@ export function useWorkbenchSession({
       const eisCandidates: Array<{ name: string; bytes: Uint8Array }> = [];
       const ccCandidates: Array<{ name: string; bytes: Uint8Array }> = [];
       const pulseCandidates: File[] = [];
+      const kineticsCandidates: Array<{ name: string; bytes: Uint8Array; targetTab: KineticsSubTab }> = [];
       let projectCandidate: File | null = null;
       const unsupported: string[] = [];
 
@@ -656,12 +668,17 @@ export function useWorkbenchSession({
           eisCandidates.push({ name: f.name, bytes: buf });
         } else if (domain === 'cc') {
           ccCandidates.push({ name: f.name, bytes: buf });
-        } else if (domain === 'pulse') {
-          pulseCandidates.push(f);
         } else if (domain === 'project') {
           projectCandidate = f;
         } else {
-          unsupported.push(f.name);
+          const kinTab = shouldInterceptDropForKinetics(f.name, buf, activeModuleRef.current);
+          if (kinTab) {
+            kineticsCandidates.push({ name: f.name, bytes: buf, targetTab: kinTab });
+          } else if (domain === 'pulse') {
+            pulseCandidates.push(f);
+          } else {
+            unsupported.push(f.name);
+          }
         }
       }
 
@@ -669,6 +686,26 @@ export function useWorkbenchSession({
 
       const summaryParts: string[] = [];
       let targetModule: MainModule | null = null;
+
+      if (kineticsCandidates.length > 0) {
+        const parsedKin = await parseRoutedKineticsItems(
+          kineticsCandidates,
+          kineticsStateRef.current.activeSubTab,
+        );
+        if (isStaleDataImport()) return;
+        unsupported.push(...parsedKin.errors);
+        if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
+          ensureMounted(['kinetics']);
+          setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
+          if (parsedKin.cyclingDatasets.length > 0) {
+            summaryParts.push(`循环/倍率数据 ${parsedKin.cyclingDatasets.length} 组`);
+          }
+          if (parsedKin.cvCurves.length > 0) {
+            summaryParts.push(`CV 伏安曲线 ${parsedKin.cvCurves.length} 条`);
+          }
+          targetModule = 'kinetics';
+        }
+      }
 
       if (eisCandidates.length > 0) {
         const parsed: SpectrumData[] = [];
@@ -715,6 +752,7 @@ export function useWorkbenchSession({
     [
       applyLegacyJsonSession,
       commitParsedEisSpectra,
+      ensureMounted,
       finalizeRoutedImport,
       notify,
       restoreUnifiedProjectBlob,
@@ -724,61 +762,39 @@ export function useWorkbenchSession({
   const hasAnyWorkbenchData =
     eisSpectra.length > 0 ||
     ccCurves.length > 0 ||
+    hasAnyKineticsData(kineticsState) ||
     pulseStats.total > 0 ||
     (pulseBridgeRef.current?.hasDatasets() ?? false);
 
+  const kineticsCount = kineticsState.cyclingDatasets.length + kineticsState.cvCurves.length;
+
   const readyModalCount =
     (eisSpectra.length > 0 ? 1 : 0) +
-    (pulseStats.total > 0 || pulsePayload.gittSeries.length > 0 || pulsePayload.dcrRows.length > 0
-      ? 1
-      : 0) +
+    (pulseStats.total > 0 || pulsePayload.gittSeries.length > 0 || pulsePayload.dcrRows.length > 0 ? 1 : 0) +
     (ccCurves.length > 0 ? 1 : 0);
 
   return {
     projectEpoch,
-    eisSpectra,
-    setEisSpectra,
-    eisFitsByKey,
-    setEisFitsByKey,
-    eisSettingsByKey,
-    setEisSettingsByKey,
-    eisDirtyByKey,
-    setEisDirtyByKey,
-    eisBatchConfig,
-    setEisBatchConfig,
-    eisLinKkByKey,
-    setEisLinKkByKey,
-    eisAutoFitBatch,
-    setEisAutoFitBatch,
-    ccCurves,
-    setCcCurves,
-    ccCurrentMaInput,
-    setCcCurrentMaInput,
-    ccActiveMassMgInput,
-    setCcActiveMassMgInput,
-    voltageOverrides,
-    setVoltageOverrides,
-    tempOverrides,
-    setTempOverrides,
-    eisDerivedStateByKey,
-    setEisDerivedStateByKey,
-    conductivityState,
-    setConductivityState,
-    pulseStats,
-    setPulseStats,
-    pulsePayload,
-    setPulsePayload,
-    incomingPulseBatches,
-    setIncomingPulseBatches,
-    incomingProjectHandoffs,
-    setIncomingProjectHandoffs,
-    pulseBridgeRef,
-    isSavingProject,
-    hasAnyWorkbenchData,
-    readyModalCount,
-    handleLoadDemo,
-    handleSaveUnifiedProject,
-    routeNativePaths,
-    routeDroppedFiles,
+    eisSpectra, setEisSpectra,
+    eisFitsByKey, setEisFitsByKey,
+    eisSettingsByKey, setEisSettingsByKey,
+    eisDirtyByKey, setEisDirtyByKey,
+    eisBatchConfig, setEisBatchConfig,
+    eisLinKkByKey, setEisLinKkByKey,
+    eisAutoFitBatch, setEisAutoFitBatch,
+    ccCurves, setCcCurves,
+    ccCurrentMaInput, setCcCurrentMaInput,
+    ccActiveMassMgInput, setCcActiveMassMgInput,
+    voltageOverrides, setVoltageOverrides,
+    tempOverrides, setTempOverrides,
+    eisDerivedStateByKey, setEisDerivedStateByKey,
+    conductivityState, setConductivityState,
+    kineticsState, setKineticsState, kineticsCount,
+    pulseStats, setPulseStats,
+    pulsePayload, setPulsePayload,
+    incomingPulseBatches, setIncomingPulseBatches,
+    incomingProjectHandoffs, setIncomingProjectHandoffs,
+    pulseBridgeRef, isSavingProject, hasAnyWorkbenchData, readyModalCount,
+    handleLoadDemo, handleSaveUnifiedProject, routeNativePaths, routeDroppedFiles,
   };
 }
