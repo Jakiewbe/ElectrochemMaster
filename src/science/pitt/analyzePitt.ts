@@ -173,8 +173,17 @@ function auditStepBackground(
       tailSlopeAPerS = reg.slope;
       const tailWinSpan = Math.max(1e-9, tauS[n - 1] - tauS[tailStartIdx]);
       const driftAcrossTail = Math.abs(reg.slope) * tailWinSpan;
-      const nearZeroSlope = driftAcrossTail <= Math.max(0.15 * rawEndAbsA, 0.002 * rawPeakAbsA);
-      tailIsSteady = nearZeroSlope && rawEndAbsA <= 0.02 * rawPeakAbsA;
+      const nearZeroSlope = driftAcrossTail <= Math.max(0.025 * rawEndAbsA, 0.001 * rawPeakAbsA);
+      // Estimate short-time Cottrell scale M_ref = median(|I|*sqrt(tau)) so a semi-infinite t^-0.5 tail is never mistaken for steady background
+      const mSamples: number[] = [];
+      for (let k = initSkip; k < Math.min(n, initSkip + 8); k += 1) {
+        if (tauS[k] > 0) mSamples.push(Math.abs(rawCurrentA[k]) * Math.sqrt(tauS[k]));
+      }
+      const mShortRef = mSamples.length > 0 ? median(mSamples) : 0;
+      const tauEnd = tauS[n - 1] > 0 ? tauS[n - 1] : 0;
+      const collapsedBelowCottrell =
+        !(mShortRef > 0 && tauEnd > 0) || rawEndAbsA * Math.sqrt(tauEnd) <= 0.15 * mShortRef;
+      tailIsSteady = nearZeroSlope && rawEndAbsA <= 0.02 * rawPeakAbsA && collapsedBelowCottrell;
     }
   }
 
@@ -506,73 +515,28 @@ export function analyzePittStep(
 
   if (tauP.length < 5) {
     addUniqueFlag(flags, 'insufficient_step_points');
-    const qcMessages = flags.map((f) => QC_MESSAGE_BY_FLAG[f]);
-    const diagnostics: PittStepTransientDiagnostics = {
-      tauS: validTau,
-      invSqrtTau,
-      faradaicCurrentA,
-      absFaradaicCurrentA,
-      iSqrtTau,
-      lnAbsFaradaicCurrent,
-      inShortWindow,
-      inLongWindow,
-    };
     return {
-      stepNumber: step.stepNumber,
-      polarity,
-      startPotentialV: step.startPotentialV,
-      targetPotentialV: step.targetPotentialV,
-      equilibriumPotentialV: step.equilibriumPotentialV,
-      deltaPotentialV: step.deltaPotentialV,
-      midPotentialV: step.midPotentialV,
-      stepDurationS: step.stepDurationS,
-      rawIntegratedChargeC,
-      faradaicChargeC: rawIntegratedChargeC,
-      effectiveDeltaQUsedC: null,
-      chargeSourceUsed: config.shortTimeChargeMode,
-      backgroundAudit,
+      stepNumber: step.stepNumber, polarity, startPotentialV: step.startPotentialV,
+      targetPotentialV: step.targetPotentialV, equilibriumPotentialV: step.equilibriumPotentialV,
+      deltaPotentialV: step.deltaPotentialV, midPotentialV: step.midPotentialV, stepDurationS: step.stepDurationS,
+      rawIntegratedChargeC, faradaicChargeC: rawIntegratedChargeC, effectiveDeltaQUsedC: null,
+      chargeSourceUsed: config.shortTimeChargeMode, backgroundAudit,
       shortTime: {
-        qcStatus: 'rejected',
-        pointCount: tauP.length,
-        tauMinS: null,
-        tauMaxS: null,
-        cottrellSlopeM: null,
-        plateauMeanAsSqrt: null,
-        plateauRelRms: null,
-        olsSlopeAsSqrt: null,
-        olsInterceptA: null,
-        olsRSquared: null,
-        thetaMaxShort: null,
-        skippedEarlyPoints: 0,
-        earlyArtifactKind: 'none',
-        dShortM2PerS: null,
-        dShortCm2PerS: null,
+        qcStatus: 'rejected', pointCount: tauP.length, tauMinS: null, tauMaxS: null, cottrellSlopeM: null,
+        plateauMeanAsSqrt: null, plateauRelRms: null, olsSlopeAsSqrt: null, olsInterceptA: null, olsRSquared: null,
+        thetaMaxShort: null, skippedEarlyPoints: 0, earlyArtifactKind: 'none', dShortM2PerS: null, dShortCm2PerS: null,
       },
       longTime: {
-        qcStatus: 'rejected',
-        pointCount: tauP.length,
-        tauMinS: null,
-        tauMaxS: null,
-        slopeMPerS: null,
-        interceptB0: null,
-        rSquared: null,
-        effectiveLogLogAlpha: null,
-        cottrellRollOffRatio: null,
-        thetaMinLong: null,
-        thetaMaxLong: null,
-        trimmedTailNoisePoints: 0,
-        dLongM2PerS: null,
-        dLongCm2PerS: null,
+        qcStatus: 'rejected', pointCount: tauP.length, tauMinS: null, tauMaxS: null, slopeMPerS: null,
+        interceptB0: null, rSquared: null, effectiveLogLogAlpha: null, cottrellRollOffRatio: null,
+        thetaMinLong: null, thetaMaxLong: null, trimmedTailNoisePoints: 0, dLongM2PerS: null, dLongCm2PerS: null,
       },
-      dShortM2PerS: null,
-      dShortCm2PerS: null,
-      dLongM2PerS: null,
-      dLongCm2PerS: null,
-      dLongOverDShortRatio: null,
-      qcStatus: 'rejected',
-      qcFlags: flags,
-      qcMessages,
-      diagnostics,
+      dShortM2PerS: null, dShortCm2PerS: null, dLongM2PerS: null, dLongCm2PerS: null, dLongOverDShortRatio: null,
+      qcStatus: 'rejected', qcFlags: flags, qcMessages: flags.map((f) => QC_MESSAGE_BY_FLAG[f]),
+      diagnostics: {
+        tauS: validTau, invSqrtTau, faradaicCurrentA, absFaradaicCurrentA,
+        iSqrtTau, lnAbsFaradaicCurrent, inShortWindow, inLongWindow,
+      },
     };
   }
 
@@ -732,6 +696,22 @@ export function analyzePittStep(
   let effectiveDeltaQUsedC: number | null = null;
 
   const cottrellM = shortMetrics?.chosenM ?? null;
+  // Sampling-rate-invariant Wen (1979) finite-slab depletion guard:
+  // Analytical ratio |I_end|*sqrt(tau_end) / M = 2*sqrt(pi*theta_end)*exp(-pi^2*theta_end/4);
+  // > 0.15 corresponds to theta_end < 1.34 where significant slab charge remains unrelaxed regardless of initial sampling interval.
+  if (
+    cottrellM !== null &&
+    cottrellM > 0 &&
+    validTau.length >= 3 &&
+    validTau[validTau.length - 1] > 0
+  ) {
+    const rhoCottrell =
+      (backgroundAudit.iEndAbsA * Math.sqrt(validTau[validTau.length - 1])) / cottrellM;
+    if (rhoCottrell > 0.15) {
+      backgroundAudit.incompleteRelaxation = true;
+      addUniqueFlag(flags, 'incomplete_step_relaxation');
+    }
+  }
   if (!shortSel || cottrellM === null || !(cottrellM > 0) || shortSel.endPos - shortSel.startPos + 1 < 3) {
     shortQc = 'rejected';
   } else if (thicknessM === null) {

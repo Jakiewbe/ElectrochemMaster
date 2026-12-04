@@ -259,22 +259,22 @@ export function ConductivityArrheniusSection({
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 12 }}>
-          <label className="ecm-field">
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(176px, 1fr))', gap: 12 }}>
+          <label className="ecm-field" style={{ minWidth: 0 }}>
             <span>拟合方程形式</span>
             <select className="ecm-select" value={state.form} onChange={(e) => updateState((s) => ({ ...s, form: e.target.value as ConductivityArrheniusForm }))}>
               <option value="ln_sigma">标准 ln(σ) vs 1000/T</option>
               <option value="ln_sigma_t">跳跃传导 ln(σ·T) vs 1000/T</option>
             </select>
           </label>
-          <label className="ecm-field">
+          <label className="ecm-field" style={{ minWidth: 0 }}>
             <span>体相电阻 R_b 来源</span>
             <select className="ecm-select" value={state.rbSource} onChange={(e) => updateState((s) => ({ ...s, rbSource: e.target.value as ConductivityRbSourceOption }))}>
               <option value="fit_Rs">拟合欧姆电阻 Rs</option><option value="fit_Rsei">拟合界面/晶界 Rsei</option>
               <option value="fit_Rct">拟合极化电阻 Rct</option><option value="hf_real_intercept">高频实轴截距</option>
             </select>
           </label>
-          <label className="ecm-field">
+          <label className="ecm-field" style={{ minWidth: 0 }}>
             <span>几何标定方式</span>
             <select className="ecm-select" value={state.geometryMode} onChange={(e) => updateState((s) => ({ ...s, geometryMode: e.target.value as 'pellet_area_thickness' | 'cell_constant' }))}>
               <option value="pellet_area_thickness">样片厚度 L + 面积 A</option>
@@ -282,25 +282,35 @@ export function ConductivityArrheniusSection({
             </select>
           </label>
           {state.geometryMode === 'pellet_area_thickness' ? (
-            <div className="ecm-two-col" style={{ gap: 8 }}>
-              <label className="ecm-field">
+            <>
+              <label className="ecm-field" style={{ minWidth: 0 }}>
                 <span>厚度 L ({state.thicknessUnit})</span>
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <input className="ecm-input" value={state.thicknessValue} onChange={(e) => updateState((s) => ({ ...s, thicknessValue: e.target.value }))} />
-                  <select className="ecm-select ecm-select--compact" value={state.thicknessUnit} onChange={(e) => updateState((s) => ({ ...s, thicknessUnit: e.target.value as LengthUnit }))}>
+                <div style={{ display: 'flex', gap: 8, minWidth: 0 }}>
+                  <input className="ecm-input" style={{ flex: 1, minWidth: 0 }} value={state.thicknessValue} onChange={(e) => updateState((s) => ({ ...s, thicknessValue: e.target.value }))} />
+                  <select className="ecm-select ecm-select--compact" style={{ flexShrink: 0 }} value={state.thicknessUnit} onChange={(e) => updateState((s) => ({ ...s, thicknessUnit: e.target.value as LengthUnit }))}>
                     <option value="um">μm</option><option value="mm">mm</option><option value="cm">cm</option>
                   </select>
                 </div>
               </label>
-              <label className="ecm-field"><span>面积 A (cm²)</span><input className="ecm-input" value={state.areaValue} onChange={(e) => updateState((s) => ({ ...s, areaValue: e.target.value }))} /></label>
-            </div>
+              <label className="ecm-field" style={{ minWidth: 0 }}>
+                <span>面积 A (cm²)</span>
+                <input className="ecm-input" style={{ minWidth: 0 }} value={state.areaValue} onChange={(e) => updateState((s) => ({ ...s, areaValue: e.target.value }))} />
+              </label>
+            </>
           ) : (
-            <label className="ecm-field"><span>K_cell (cm⁻¹)</span><input className="ecm-input" value={state.cellConstantCmInv} onChange={(e) => updateState((s) => ({ ...s, cellConstantCmInv: e.target.value }))} /></label>
+            <label className="ecm-field" style={{ minWidth: 0 }}>
+              <span>K_cell (cm⁻¹)</span>
+              <input className="ecm-input" style={{ minWidth: 0 }} value={state.cellConstantCmInv} onChange={(e) => updateState((s) => ({ ...s, cellConstantCmInv: e.target.value }))} />
+            </label>
           )}
-          <div className="ecm-two-col" style={{ gap: 8 }}>
-            <label className="ecm-field"><span>T_min (°C)</span><input className="ecm-input" placeholder="不限" value={state.minTempC} onChange={(e) => updateState((s) => ({ ...s, minTempC: e.target.value }))} /></label>
-            <label className="ecm-field"><span>T_max (°C)</span><input className="ecm-input" placeholder="不限" value={state.maxTempC} onChange={(e) => updateState((s) => ({ ...s, maxTempC: e.target.value }))} /></label>
-          </div>
+          <label className="ecm-field" style={{ minWidth: 0 }}>
+            <span>T_min (°C)</span>
+            <input className="ecm-input" style={{ minWidth: 0 }} placeholder="不限" value={state.minTempC} onChange={(e) => updateState((s) => ({ ...s, minTempC: e.target.value }))} />
+          </label>
+          <label className="ecm-field" style={{ minWidth: 0 }}>
+            <span>T_max (°C)</span>
+            <input className="ecm-input" style={{ minWidth: 0 }} placeholder="不限" value={state.maxTempC} onChange={(e) => updateState((s) => ({ ...s, maxTempC: e.target.value }))} />
+          </label>
         </div>
 
         <div className="ecm-row-gap" style={{ gap: 12, fontVariantNumeric: 'tabular-nums' }}>

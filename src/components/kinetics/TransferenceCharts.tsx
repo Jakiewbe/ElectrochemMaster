@@ -361,7 +361,7 @@ export function PolarizationTransientChart({
   return (
     <div className="ecm-chart-card" style={CHART_CARD_STYLE}>
       <div className="ecm-chart-card__head" style={CHART_HEAD_STYLE}>
-        <h3 style={CHART_TITLE_STYLE}>恒电位极化瞬态曲线 (I–t)</h3>
+        <h3 style={CHART_TITLE_STYLE}>恒电位极化瞬态曲线 (I-t)</h3>
         <div className="ecm-chart-card__legend" style={CHART_LEGEND_STYLE}>
           <span>
             I_0 = {fmtCur(result.i0EffA)} {unitLabel}

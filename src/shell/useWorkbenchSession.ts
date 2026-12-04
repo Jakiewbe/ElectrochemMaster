@@ -15,7 +15,7 @@ import { countKineticsItems, createEmptyKineticsState, hasAnyKineticsData, type 
 import type { PulseFileBatchHandoff, PulseProjectBridge, PulseProjectHandoff } from '../workspaces/PulseWorkbench';
 import type { ToastNotice } from './AppOverlays';
 import { buildUnifiedProjectStateSnapshot, decodeRestoredUnifiedSettings, prepareOperandoDemoSession, runOperandoDemoTauriFit } from './sessionDemoHelper';
-import { createKineticsImportGate, deserializeKineticsStateFromArchive, formatKineticsImportSummary, hasImportedKineticsItems, mayBatchTouchKinetics, mergeImportedKineticsState, parseRoutedKineticsItems, resolveDroppedFileImportName, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
+import { createKineticsImportGate, deserializeKineticsStateFromArchive, formatKineticsImportSummary, hasImportedKineticsItems, mayBatchTouchKinetics, mergeImportedKineticsState, resolveDroppedFileImportName, runGatedKineticsParseAndCommit, serializeKineticsStateForArchive, shouldInterceptDropForKinetics } from './sessionKineticsHelper';
 
 interface EcmSessionSnapshotV1 {
   kind: 'electrochemmaster_session_v1';
@@ -534,30 +534,30 @@ export function useWorkbenchSession({
           }
         }
 
+        kineticsGateRef.current.releaseOrder(kinOrder);
         if (isStaleDataImport()) return;
 
         const summaryParts: string[] = [];
         let targetModule: MainModule | null = null;
 
-        if (kineticsItems.length > 0) {
-          const kinSignal = kineticsGateRef.current.beginParse(kinOrder);
-          if (kinSignal) {
-            const parsedKin = await parseRoutedKineticsItems(
-              kineticsItems,
-              kineticsStateRef.current.activeSubTab,
-              kinSignal,
-            );
-            if (isStaleDataImport()) return;
-            if (kineticsGateRef.current.canCommit(kinOrder, kinSignal)) {
+        if (
+          await runGatedKineticsParseAndCommit({
+            gate: kineticsGateRef.current,
+            kinOrder,
+            items: kineticsItems,
+            getActiveSubTab: () => kineticsStateRef.current.activeSubTab,
+            isStaleDataImport,
+            onCommit: (parsedKin) => {
               unsupported.push(...parsedKin.errors);
               if (hasImportedKineticsItems(parsedKin)) {
                 ensureMounted(['kinetics']);
                 setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
                 summaryParts.push(...formatKineticsImportSummary(parsedKin));
-                targetModule = 'kinetics';
               }
-            }
-          }
+            },
+          })
+        ) {
+          targetModule = 'kinetics';
         }
 
         if (eisPaths.length > 0) {
@@ -605,6 +605,8 @@ export function useWorkbenchSession({
         if (!isStaleProjectSwitch() && !isStaleDataImport()) {
           notify(`文件导入失败: ${String(err)}`, 'err');
         }
+      } finally {
+        kineticsGateRef.current.releaseOrder(kinOrder);
       }
     },
     [
@@ -640,56 +642,60 @@ export function useWorkbenchSession({
       let projectCandidate: File | null = null;
       const unsupported: string[] = [];
 
-      for (const f of files) {
-        if (isUnifiedProjectFileName(f.name)) {
-          latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
-          try {
-            await restoreUnifiedProjectBlob(f, f.name, myOpSeq);
-            return;
-          } catch (err) {
-            if (!isStaleProjectSwitch()) {
-              notify(`恢复一体化工程失败: ${String(err)}`, 'err');
-            }
-            return;
-          }
-        }
-
-        const buf = new Uint8Array(await f.arrayBuffer());
-        if (isStaleProjectSwitch()) return;
-        if (f.name.toLowerCase().endsWith('.json')) {
-          try {
-            const parsedJson = JSON.parse(
-              new TextDecoder().decode(buf),
-            ) as Partial<EcmSessionSnapshotV1>;
-            if (parsedJson.kind === 'electrochemmaster_session_v1') {
-              applyLegacyJsonSession(parsedJson, myOpSeq);
+      try {
+        for (const f of files) {
+          if (isUnifiedProjectFileName(f.name)) {
+            latestProjectSwitchSeqRef.current = Math.max(latestProjectSwitchSeqRef.current, myOpSeq);
+            try {
+              await restoreUnifiedProjectBlob(f, f.name, myOpSeq);
+              return;
+            } catch (err) {
+              if (!isStaleProjectSwitch()) {
+                notify(`恢复一体化工程失败: ${String(err)}`, 'err');
+              }
               return;
             }
-          } catch {
-            // Not an ecmaster JSON snapshot, continue normal classification
           }
-        }
 
-        if (isStaleDataImport()) return;
+          const buf = new Uint8Array(await f.arrayBuffer());
+          if (isStaleProjectSwitch()) return;
+          if (f.name.toLowerCase().endsWith('.json')) {
+            try {
+              const parsedJson = JSON.parse(
+                new TextDecoder().decode(buf),
+              ) as Partial<EcmSessionSnapshotV1>;
+              if (parsedJson.kind === 'electrochemmaster_session_v1') {
+                applyLegacyJsonSession(parsedJson, myOpSeq);
+                return;
+              }
+            } catch {
+              // Not an ecmaster JSON snapshot, continue normal classification
+            }
+          }
 
-        const domain = classifyFileHeader(f.name, buf.subarray(0, 65536));
-        if (domain === 'eis') {
-          eisCandidates.push({ name: f.name, bytes: buf });
-        } else if (domain === 'cc') {
-          ccCandidates.push({ name: f.name, bytes: buf });
-        } else if (domain === 'project') {
-          projectCandidate = f;
-        } else {
-          const kinTab = shouldInterceptDropForKinetics(f.name, buf, activeModuleRef.current);
-          if (kinTab) {
-            kineticsGateRef.current.claimKinetics(kinOrder);
-            kineticsCandidates.push({ name: resolveDroppedFileImportName(f, bareSeen, buf, kineticsStateRef.current), bytes: buf, targetTab: kinTab });
-          } else if (domain === 'pulse') {
-            pulseCandidates.push(f);
+          if (isStaleDataImport()) return;
+
+          const domain = classifyFileHeader(f.name, buf.subarray(0, 65536));
+          if (domain === 'eis') {
+            eisCandidates.push({ name: f.name, bytes: buf });
+          } else if (domain === 'cc') {
+            ccCandidates.push({ name: f.name, bytes: buf });
+          } else if (domain === 'project') {
+            projectCandidate = f;
           } else {
-            unsupported.push(f.name);
+            const kinTab = shouldInterceptDropForKinetics(f.name, buf, activeModuleRef.current);
+            if (kinTab) {
+              kineticsGateRef.current.claimKinetics(kinOrder);
+              kineticsCandidates.push({ name: resolveDroppedFileImportName(f, bareSeen, buf, kineticsStateRef.current), bytes: buf, targetTab: kinTab });
+            } else if (domain === 'pulse') {
+              pulseCandidates.push(f);
+            } else {
+              unsupported.push(f.name);
+            }
           }
         }
+      } finally {
+        kineticsGateRef.current.releaseOrder(kinOrder);
       }
 
       if (isStaleDataImport()) return;
@@ -697,25 +703,24 @@ export function useWorkbenchSession({
       const summaryParts: string[] = [];
       let targetModule: MainModule | null = null;
 
-      if (kineticsCandidates.length > 0) {
-        const kinSignal = kineticsGateRef.current.beginParse(kinOrder);
-        if (kinSignal) {
-          const parsedKin = await parseRoutedKineticsItems(
-            kineticsCandidates,
-            kineticsStateRef.current.activeSubTab,
-            kinSignal,
-          );
-          if (isStaleDataImport()) return;
-          if (kineticsGateRef.current.canCommit(kinOrder, kinSignal)) {
+      if (
+        await runGatedKineticsParseAndCommit({
+          gate: kineticsGateRef.current,
+          kinOrder,
+          items: kineticsCandidates,
+          getActiveSubTab: () => kineticsStateRef.current.activeSubTab,
+          isStaleDataImport,
+          onCommit: (parsedKin) => {
             unsupported.push(...parsedKin.errors);
             if (hasImportedKineticsItems(parsedKin)) {
               ensureMounted(['kinetics']);
               setKineticsState((prev) => mergeImportedKineticsState(prev, parsedKin));
               summaryParts.push(...formatKineticsImportSummary(parsedKin));
-              targetModule = 'kinetics';
             }
-          }
-        }
+          },
+        })
+      ) {
+        targetModule = 'kinetics';
       }
 
       if (eisCandidates.length > 0) {

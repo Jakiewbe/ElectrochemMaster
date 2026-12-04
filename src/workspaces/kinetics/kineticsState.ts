@@ -324,18 +324,23 @@ export function resolveKineticsImportFileKey(
         .toLowerCase(),
     ),
   );
-  const candidates = existingItems.filter((item) => {
-    if (item.contentSignature !== sig) return false;
-    if (item.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== baseLower) return false;
+  const sigCurve0 = sha256Hex(`${sig}#curve-0`);
+  const candidateKeyMap = new Map<string, string>();
+  for (const item of existingItems) {
+    if (item.contentSignature !== sig && item.contentSignature !== sigCurve0) continue;
+    if (item.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== baseLower) continue;
     const rawKey = (item.sourcePath && item.sourcePath.trim() ? item.sourcePath : item.fileName)
       .trim()
       .replace(/\\/g, '/');
-    if (assignedKeys.has(rawKey.toLowerCase())) return false;
-    return !rawKey.includes('/') || rawKey.toLowerCase().startsWith('picker-');
-  });
-  if (candidates.length === 1) {
-    const reused = candidates[0].sourcePath?.trim() || candidates[0].fileName;
-    assignedKeys.add(reused.replace(/\\/g, '/').toLowerCase());
+    const normLower = rawKey.toLowerCase();
+    if (assignedKeys.has(normLower)) continue;
+    if (!rawKey.includes('/') || normLower.startsWith('picker-')) {
+      if (!candidateKeyMap.has(normLower)) candidateKeyMap.set(normLower, rawKey);
+    }
+  }
+  if (candidateKeyMap.size === 1) {
+    const [normLower, reused] = [...candidateKeyMap.entries()][0];
+    assignedKeys.add(normLower);
     return reused;
   }
   let candidate = `picker-${sig.slice(0, 8)}/${file.name}`;

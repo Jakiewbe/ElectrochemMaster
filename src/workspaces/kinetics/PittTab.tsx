@@ -104,12 +104,16 @@ function findMatchingPittSettings(
   const direct = settingsMap[nextDs.datasetId];
   if (direct && direct.contentSignature === nextDs.contentSignature) return direct;
   const bareLower = nextDs.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
-  const sameCount = allDatasets.filter(
-    (d) =>
-      d.contentSignature === nextDs.contentSignature &&
-      d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === bareLower,
-  ).length;
-  if (sameCount !== 1) return undefined;
+  const distinctPathedKeys = new Set<string>();
+  let sameCount = 0;
+  for (const d of allDatasets) {
+    if (d.contentSignature !== nextDs.contentSignature) continue;
+    if (d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== bareLower) continue;
+    sameCount += 1;
+    const sp = (d.sourcePath ?? '').trim().replace(/\\/g, '/');
+    if (sp.includes('/')) distinctPathedKeys.add(sp.toLowerCase());
+  }
+  if (sameCount !== 1 || distinctPathedKeys.size > 1) return undefined;
   const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareLegacyId = derivePittDatasetId(bareLower);
   for (const [oldKey, entry] of Object.entries(settingsMap)) {
@@ -312,11 +316,14 @@ export function PittTab({
     if (!canCommit()) return;
     if (imported.length > 0) {
       const replacedKeys = new Set(imported.map((ds) => normalizePittFileKey(ds)));
-      const pathedCountBySigBase = new Map<string, number>();
-      for (const ds of imported) {
-        if (ds.sourcePath && ds.sourcePath.replace(/\\/g, '/').includes('/')) {
+      const pathedKeysBySigBase = new Map<string, Set<string>>();
+      for (const ds of [...datasetsRef.current, ...imported]) {
+        const sp = (ds.sourcePath ?? '').trim().replace(/\\/g, '/');
+        if (sp.includes('/')) {
           const k = `${ds.contentSignature}\0${ds.fileName.toLowerCase()}`;
-          pathedCountBySigBase.set(k, (pathedCountBySigBase.get(k) ?? 0) + 1);
+          const s = pathedKeysBySigBase.get(k) ?? new Set<string>();
+          s.add(sp.toLowerCase());
+          pathedKeysBySigBase.set(k, s);
         }
       }
       const unpathedPrevCountBySigBase = new Map<string, number>();
@@ -331,7 +338,12 @@ export function PittTab({
         if (replacedKeys.has(normalizePittFileKey(d))) return false;
         const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
         const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
-        if (!hasDir && pathedCountBySigBase.get(k) === 1 && unpathedPrevCountBySigBase.get(k) === 1) {
+        if (
+          !hasDir &&
+          (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
+          unpathedPrevCountBySigBase.get(k) === 1 &&
+          imported.some((inc) => `${inc.contentSignature}\0${inc.fileName.toLowerCase()}` === k)
+        ) {
           return false;
         }
         return !imported.some((inc) => inc.datasetId === d.datasetId);

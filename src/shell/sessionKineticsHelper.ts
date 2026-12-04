@@ -121,29 +121,61 @@ function fileBasenameKey(pathOrName: string): string {
 export interface KineticsImportGate {
   reserveCallOrder(): number;
   claimKinetics(callOrder: number): void;
+  releaseOrder(callOrder: number): void;
   nextCallOrder(): number;
   invalidateAll(): void;
   beginParse(callOrder: number): AbortSignal | null;
   canCommit(callOrder: number, signal?: AbortSignal | null): boolean;
+  waitForCommitReady(callOrder: number, signal?: AbortSignal | null): Promise<boolean>;
 }
 
 export function createKineticsImportGate(): KineticsImportGate {
   let seq = 0;
   let latestIssuedOrder = 0;
   let activeAbort: AbortController | null = null;
+  const pendingOrders = new Set<number>();
+  const waiters = new Set<() => void>();
+
+  const notifyWaiters = () => {
+    for (const w of [...waiters]) w();
+  };
+
   const claimKinetics = (callOrder: number) => {
+    if (callOrder > 0) pendingOrders.delete(callOrder);
     if (callOrder > latestIssuedOrder) {
       latestIssuedOrder = callOrder;
       activeAbort?.abort();
       activeAbort = null;
     }
+    notifyWaiters();
   };
+
+  const releaseOrder = (callOrder: number) => {
+    if (callOrder > 0 && pendingOrders.delete(callOrder)) {
+      notifyWaiters();
+    }
+  };
+
+  const canCommit = (callOrder: number, signal?: AbortSignal | null): boolean => {
+    if (signal?.aborted) return false;
+    return callOrder >= latestIssuedOrder && !(activeAbort?.signal.aborted ?? false);
+  };
+
+  const hasNewerPending = (callOrder: number): boolean => {
+    for (const p of pendingOrders) {
+      if (p > callOrder) return true;
+    }
+    return false;
+  };
+
   return {
     reserveCallOrder() {
       seq += 1;
+      pendingOrders.add(seq);
       return seq;
     },
     claimKinetics,
+    releaseOrder,
     nextCallOrder() {
       seq += 1;
       claimKinetics(seq);
@@ -152,22 +184,57 @@ export function createKineticsImportGate(): KineticsImportGate {
     invalidateAll() {
       seq += 1;
       latestIssuedOrder = seq;
+      pendingOrders.clear();
       activeAbort?.abort();
       activeAbort = null;
+      notifyWaiters();
     },
     beginParse(callOrder: number): AbortSignal | null {
-      if (callOrder < latestIssuedOrder) return null;
+      if (callOrder < latestIssuedOrder) {
+        releaseOrder(callOrder);
+        return null;
+      }
       claimKinetics(callOrder);
       activeAbort?.abort();
       const controller = new AbortController();
       activeAbort = controller;
       return controller.signal;
     },
-    canCommit(callOrder: number, signal?: AbortSignal | null): boolean {
-      if (signal?.aborted) return false;
-      return callOrder >= latestIssuedOrder && !(activeAbort?.signal.aborted ?? false);
+    canCommit,
+    async waitForCommitReady(callOrder: number, signal?: AbortSignal | null): Promise<boolean> {
+      while (canCommit(callOrder, signal) && hasNewerPending(callOrder)) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            waiters.delete(done);
+            signal?.removeEventListener('abort', done);
+            resolve();
+          };
+          waiters.add(done);
+          signal?.addEventListener('abort', done, { once: true });
+        });
+      }
+      return canCommit(callOrder, signal);
     },
   };
+}
+
+export async function runGatedKineticsParseAndCommit(params: {
+  gate: KineticsImportGate;
+  kinOrder: number;
+  items: ReadonlyArray<{ name: string; bytes: Uint8Array; targetTab: KineticsSubTab }>;
+  getActiveSubTab: () => KineticsSubTab;
+  isStaleDataImport: () => boolean;
+  onCommit: (parsed: Awaited<ReturnType<typeof parseRoutedKineticsItems>>) => void;
+}): Promise<boolean> {
+  const { gate, kinOrder, items, getActiveSubTab, isStaleDataImport, onCommit } = params;
+  if (items.length === 0) return false;
+  const kinSignal = gate.beginParse(kinOrder);
+  if (!kinSignal) return false;
+  const parsedKin = await parseRoutedKineticsItems(items, getActiveSubTab(), kinSignal);
+  if (isStaleDataImport()) return false;
+  if (!(await gate.waitForCommitReady(kinOrder, kinSignal)) || isStaleDataImport()) return false;
+  onCommit(parsedKin);
+  return hasImportedKineticsItems(parsedKin);
 }
 
 export function mayBatchTouchKinetics(names: readonly string[]): boolean {
@@ -343,6 +410,15 @@ function isUnambiguousLegacyMatch<
     (p) => !p.sourcePath && p.contentSignature === newItem.contentSignature && fileBasenameKey(p.fileName) === baseKey,
   );
   if (prevMatches.length !== 1) return false;
+  const distinctPathedKeys = new Set<string>();
+  for (const item of [...allPrev, ...allIncoming]) {
+    if (item.contentSignature !== newItem.contentSignature || fileBasenameKey(item.fileName) !== baseKey) {
+      continue;
+    }
+    const sp = (item.sourcePath ?? '').trim().replace(/\\/g, '/');
+    if (sp.includes('/')) distinctPathedKeys.add(sp.toLowerCase());
+  }
+  if (distinctPathedKeys.size > 1) return false;
   const incomingMatches = allIncoming.filter(
     (inc) => inc.contentSignature === newItem.contentSignature && fileBasenameKey(inc.fileName) === baseKey,
   );

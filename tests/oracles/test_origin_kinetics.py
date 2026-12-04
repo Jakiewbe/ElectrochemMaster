@@ -425,6 +425,31 @@ class KineticsOriginBridgeTest(unittest.TestCase):
         self.assertEqual(null_int_pitt["eig_fit_t"], [])
         self.assertEqual(null_int_pitt["eig_fit_y"], [])
 
+        # #15c-outer-rejected: Top-level rejected status must override inner representative_step pass
+        outer_rej_pitt = _extract_pitt_rep_step(
+            {
+                "short_qc_status": "rejected",
+                "long_qc_status": "rejected",
+                "representative_step": {
+                    "short_qc_status": "pass",
+                    "long_qc_status": "pass",
+                    "tau_s": [1.0, 2.0, 3.0, 4.0],
+                    "current_ma": [1.0, 0.7, 0.5, 0.35],
+                    "i_sqrt_tau": [1.0, 0.99, 0.87, 0.70],
+                    "ln_abs_i": [0.0, -0.35, -0.69, -1.05],
+                    "cottrell_window_s": [1.0, 2.0],
+                    "cottrell_plateau": 1.0,
+                    "eigen_window_s": [3.0, 4.0],
+                    "eigen_slope": -0.35,
+                    "eigen_intercept": 0.4,
+                },
+            }
+        )
+        self.assertIsNotNone(outer_rej_pitt)
+        assert outer_rej_pitt is not None
+        self.assertEqual(outer_rej_pitt["cot_fit_t"], [])
+        self.assertEqual(outer_rej_pitt["eig_fit_t"], [])
+
         # #15b: Cleared/rejected PITT eigenmode must NOT re-fit Cottrell tail
         rej_pitt = _extract_pitt_rep_step(
             {

@@ -28,6 +28,8 @@ import {
   createKineticsImportGate,
   mergeImportedKineticsState,
   resolveDroppedFileImportName,
+  runGatedKineticsParseAndCommit,
+  shouldInterceptDropForKinetics,
 } from '../../shell/sessionKineticsHelper';
 import { collectMultiMethodDiffusivitySeries } from '../crossModal/MultiDiffusivitySection';
 import { mergeImportedCvCurves, migrateCvOverridesForReimport } from './CvTab';
@@ -277,6 +279,15 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     expect(merged.cvScanRateOverrides[bScan.curveId]).toBeUndefined();
     expect(merged.cvScanRateOverrides[cScan.curveId]).toBeUndefined();
 
+    // Sequential re-import of B/scan.csv alone when C/scan.csv is ALREADY in state must STILL keep legacy curve + override
+    const mergedSeqReimportB = mergeImportedKineticsState(merged, {
+      cyclingDatasets: [],
+      cvCurves: [bScan],
+    });
+    expect(mergedSeqReimportB.cvCurves).toHaveLength(3);
+    expect(mergedSeqReimportB.cvScanRateOverrides[legacyPathless.curveId]?.scanRateMvPerS).toBe('2.5');
+    expect(mergedSeqReimportB.cvScanRateOverrides[bScan.curveId]).toBeUndefined();
+
     const tabMergedCurves = mergeImportedCvCurves([legacyPathless], [bScan, cScan]);
     expect(tabMergedCurves).toHaveLength(3);
     const tabMigrated = migrateCvOverridesForReimport(
@@ -287,6 +298,33 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     expect(tabMigrated[legacyPathless.curveId]?.scanRateMvPerS).toBe('2.5');
     expect(tabMigrated[bScan.curveId]).toBeUndefined();
     expect(tabMigrated[cScan.curveId]).toBeUndefined();
+
+    const tabSeqCurves = mergeImportedCvCurves(tabMergedCurves, [bScan]);
+    expect(tabSeqCurves).toHaveLength(3);
+    const tabSeqMigrated = migrateCvOverridesForReimport(tabMergedCurves, tabMigrated, [bScan]);
+    expect(tabSeqMigrated[legacyPathless.curveId]?.scanRateMvPerS).toBe('2.5');
+    expect(tabSeqMigrated[bScan.curveId]).toBeUndefined();
+
+    // Multi-scan single file producing 3 curves: pathless re-import must reuse the single file key (stays 3 curves, not 6)
+    const multiRateBytes = enc.encode(
+      [
+        'Potential (V),Current (mA),Scan Rate (mV/s)',
+        '0.0,0.0,1', '0.3,0.8,1', '0.6,0.2,1', '0.3,-0.6,1', '0.0,-0.1,1',
+        '0.0,0.0,2', '0.3,1.2,2', '0.6,0.3,2', '0.3,-0.9,2', '0.0,-0.1,2',
+        '0.0,0.0,5', '0.3,2.0,5', '0.6,0.5,5', '0.3,-1.5,5', '0.0,-0.2,5',
+      ].join('\n'),
+    );
+    const firstMultiKey = resolveKineticsImportFileKey({ name: 'multi_cv.csv' }, multiRateBytes, [], new Set());
+    const firstMultiCurves = parseCvFileBytes(firstMultiKey, multiRateBytes);
+    expect(firstMultiCurves).toHaveLength(3);
+    const secondMultiKey = resolveKineticsImportFileKey(
+      { name: 'multi_cv.csv' },
+      multiRateBytes,
+      firstMultiCurves,
+      new Set(),
+    );
+    expect(secondMultiKey).toBe(firstMultiKey);
+    expect(mergeImportedCvCurves(firstMultiCurves, parseCvFileBytes(secondMultiKey, multiRateBytes))).toHaveLength(3);
 
     // 1-to-1 ([B/scan.csv] alone) retires legacy pathless curve and migrates override to B/scan.csv
     const merged1to1 = mergeImportedKineticsState(prevState, {
@@ -367,24 +405,83 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     expect(caMerged.settingsByDatasetId[caB.datasetId].config.manualR0Ohm).toBeNull();
     expect(caMerged.settingsByDatasetId[caC.datasetId].config.manualR0Ohm).toBeNull();
 
-    // Pure EIS drop reserving an order without claiming kinetics must NOT abort in-flight kinetics batch A
+    // Controllable async two-drop race:
+    // State starts with B/scan.csv (original sig) + '2.5' override.
+    // Drop A drops modified B/scan.csv (fast read), Drop B immediately drops original B/scan.csv (slow read).
+    // Drop A must wait for Drop B's classification, get superseded, and NEVER wipe the '2.5' override!
+    const raceGate = createKineticsImportGate();
+    let liveState: ReturnType<typeof createEmptyKineticsState> = {
+      ...createEmptyKineticsState(),
+      activeSubTab: 'cv',
+      cvCurves: [bScan],
+      cvScanRateOverrides: {
+        [bScan.curveId]: { contentSignature: bScan.contentSignature, scanRateMvPerS: '2.5' },
+      },
+    };
+    const modifiedBytes = enc.encode(
+      'Potential (V),Current (mA)\n0.0,-0.2\n0.2,0.9\n0.4,2.4\n0.6,0.5\n0.4,-0.3\n0.2,-1.1\n0.0,-0.2\n',
+    );
+    let resolveSlowReadB!: (buf: ArrayBuffer) => void;
+    const slowPromiseB = new Promise<ArrayBuffer>((res) => {
+      resolveSlowReadB = res;
+    });
+
+    const simulateDrop = async (fileObj: { name: string; path: string; arrayBuffer: () => Promise<ArrayBuffer> }) => {
+      const order = raceGate.reserveCallOrder();
+      try {
+        const buf = new Uint8Array(await fileObj.arrayBuffer());
+        const kinTab = shouldInterceptDropForKinetics(fileObj.name, buf, 'kinetics');
+        const items: Array<{ name: string; bytes: Uint8Array; targetTab: 'cv' | 'cycling' | 'transference' | 'pitt' }> = [];
+        if (kinTab) {
+          raceGate.claimKinetics(order);
+          items.push({ name: fileObj.path, bytes: buf, targetTab: kinTab });
+        }
+        raceGate.releaseOrder(order);
+        await runGatedKineticsParseAndCommit({
+          gate: raceGate,
+          kinOrder: order,
+          items,
+          getActiveSubTab: () => liveState.activeSubTab,
+          isStaleDataImport: () => false,
+          onCommit: (parsed) => {
+            liveState = mergeImportedKineticsState(liveState, parsed);
+          },
+        });
+      } finally {
+        raceGate.releaseOrder(order);
+      }
+    };
+
+    const dropAPromise = simulateDrop({
+      name: 'scan.csv',
+      path: 'B/scan.csv',
+      arrayBuffer: () => Promise.resolve(modifiedBytes.buffer.slice(modifiedBytes.byteOffset, modifiedBytes.byteOffset + modifiedBytes.byteLength)),
+    });
+    const dropBPromise = simulateDrop({
+      name: 'scan.csv',
+      path: 'B/scan.csv',
+      arrayBuffer: () => slowPromiseB,
+    });
+    // Let Drop A finish parsing while Drop B is still waiting on arrayBuffer()
+    await new Promise((r) => setTimeout(r, 15));
+    expect(liveState.cvCurves[0].contentSignature).toBe(bScan.contentSignature);
+    expect(liveState.cvScanRateOverrides[bScan.curveId]?.scanRateMvPerS).toBe('2.5');
+    // Now complete Drop B's slow read
+    resolveSlowReadB(cvBytes.buffer.slice(cvBytes.byteOffset, cvBytes.byteOffset + cvBytes.byteLength));
+    await Promise.all([dropAPromise, dropBPromise]);
+    expect(liveState.cvCurves[0].contentSignature).toBe(bScan.contentSignature);
+    expect(liveState.cvScanRateOverrides[bScan.curveId]?.scanRateMvPerS).toBe('2.5');
+
+    // Pure EIS drop reserving & releasing without claiming kinetics does NOT block active kinetics batch
     const gate = createKineticsImportGate();
     const orderA = gate.reserveCallOrder();
     gate.claimKinetics(orderA);
     const sigA = gate.beginParse(orderA);
     expect(sigA).not.toBeNull();
     const orderPureEis = gate.reserveCallOrder();
-    expect(orderPureEis).toBeGreaterThan(orderA);
+    gate.releaseOrder(orderPureEis);
     expect(sigA!.aborted).toBe(false);
-    expect(gate.canCommit(orderA, sigA)).toBe(true);
-
-    // Newer drop that DOES claim kinetics aborts A immediately
-    const orderNewKin = gate.reserveCallOrder();
-    gate.claimKinetics(orderNewKin);
-    expect(sigA!.aborted).toBe(true);
-    expect(gate.canCommit(orderA, sigA)).toBe(false);
-    const sigB = gate.beginParse(orderNewKin);
-    expect(gate.canCommit(orderNewKin, sigB)).toBe(true);
+    expect(await gate.waitForCommitReady(orderA, sigA)).toBe(true);
   });
 
   it('#7: enforces DESIGN.md radii, 14px typography, 4px spacing, and zero radial-gradient in kinetics & cross-modal top bar CSS', () => {
@@ -410,25 +507,46 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
       expect(() => parsePittDataset('bad_unit.csv', pittCsv)).toThrow();
     }
 
-    // #8b: Invalid inline unit Current/pA must NOT be bypassed by a 2nd unit row s,V,mA
+    // #8b: Invalid inline unit Current/pA (>= 6 data points!) must NOT be bypassed by a 2nd unit row s,V,mA
     expect(() =>
       parseCaTransientBytes(
-        enc.encode('Time/s,Potential/V,Current/pA\ns,V,mA\n0,0.01,1\n1,0.01,0.8\n2,0.01,0.7\n3,0.01,0.7\n'),
+        enc.encode(
+          'Time/s,Potential/V,Current/pA\ns,V,mA\n0,0.01,1\n1,0.01,0.9\n2,0.01,0.8\n3,0.01,0.75\n4,0.01,0.7\n5,0.01,0.7\n',
+        ),
         { fileName: 'sneaky_unit_row.csv' },
       ),
-    ).toThrow();
+    ).toThrow(/表头/);
     expect(() =>
       parseCaTransientBytes(
-        enc.encode('Initial Current = 0.1 pA\nTime (s),Current (uA)\n0,100\n1,80\n2,70\n3,70\n'),
+        enc.encode('Initial Current = 0.1 pA\nTime (s),Current (uA)\n0,100\n1,80\n2,70\n3,70\n4,70\n5,70\n'),
         { fileName: 'bad_i0_pa.csv' },
       ),
     ).toThrow(/初始电流单位/);
     expect(() =>
       parseCaTransientBytes(
-        enc.encode('Initial Current = 0.1 mA/g\nTime (s),Current (uA)\n0,100\n1,80\n2,70\n3,70\n'),
+        enc.encode('Initial Current = 0.15 mA/g # normalized\nTime (s),Current (uA)\n0,100\n1,80\n2,70\n3,70\n4,70\n5,70\n'),
         { fileName: 'bad_i0_specific.csv' },
       ),
     ).toThrow(/比电流|电流密度/);
+    // Valid Initial Current with trailing # comment must preserve identical headerInitialCurrentA
+    const caWithCommentI0 = parseCaTransientBytes(
+      enc.encode('Delta V = 10 mV\nInitial Current = 0.15 mA # calibrated\nTime (s),Current (uA)\n0,100\n10,80\n20,60\n30,50\n40,50\n50,50\n'),
+      { fileName: 'comment_i0.csv' },
+    );
+    expect(caWithCommentI0.headerInitialCurrentA).toBeCloseTo(1.5e-4, 9);
+
+    // #9c: ΔV = 10 µV must parse as 0.01 mV (NOT 10 mV!) and reject non-positive drive
+    const microVoltCa = parseCaTransientBytes(
+      enc.encode('ΔV = 10 µV\nTime (s),Current (uA)\n0,100\n10,80\n20,60\n30,50\n40,50\n50,50\n'),
+      { fileName: 'ten_uv.csv' },
+    );
+    expect(microVoltCa.detectedDeltaVMv).toBeCloseTo(0.01, 6);
+    const microVoltEval = analyzeTransferenceTransient(microVoltCa, {
+      manualR0Ohm: 10,
+      manualRssOhm: 40,
+    });
+    expect(microVoltEval.qcStatus).toBe('rejected');
+    expect(microVoltEval.tPlusBv).toBeNull();
 
     // #8c: Valid two-row header Time/s,Potential/V,Current + s,V,uA in PITT parses cleanly
     const twoRowPitt = parsePittDataset(
@@ -649,6 +767,19 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     expect(spikedTruncRes.backgroundAudit.incompleteRelaxation).toBe(true);
     expect(spikedTruncRes.shortTime.qcStatus).toBe('rejected');
     expect(spikedTruncRes.shortTime.dShortCm2PerS).toBeNull();
+
+    // #12c: Unspiked 180 s truncated slab transient (where I_end/I_peak = 4.85% < 5% purely from t^-0.5 decay)
+    // must STILL be rejected via dimensionless Cottrell tail ratio |I_end|*sqrt(tau_end)/M > 0.06!
+    const unspiked180 = makeSlabStep(180, 0);
+    const unspiked180Res = analyzePittStep(unspiked180, {
+      ...DEFAULT_PITT_ANALYSIS_CONFIG,
+      thicknessValue: 40,
+      thicknessUnit: 'um',
+      shortTimeChargeMode: 'integrated_charge',
+    });
+    expect(unspiked180Res.backgroundAudit.incompleteRelaxation).toBe(true);
+    expect(unspiked180Res.shortTime.qcStatus).toBe('rejected');
+    expect(unspiked180Res.shortTime.dShortCm2PerS).toBeNull();
   });
 
   it('#15, #16 & Suggestion: verifies end-to-end TypeScript builder -> Python origin_bridge extractor parity', (ctx) => {

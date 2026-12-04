@@ -1386,8 +1386,9 @@ body,
 
 .ecm-bode-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
 }
 
 /* Split Boundary Slider Strip */
@@ -2880,6 +2881,14 @@ body,
   border-radius: 12px;
   gap: 12px;
   box-shadow: none;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ecm-kinetics-workbench .ecm-bode-grid > *,
+.ecm-kinetics-workbench .ecm-svg-wrap {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ecm-kinetics-workbench .ecm-chart-card--compact {
@@ -2969,10 +2978,23 @@ body,
 }
 
 .ecm-kinetics-workbench .ecm-hover-readout {
-  height: 36px;
+  min-height: 36px;
+  height: auto;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-x: visible;
+  row-gap: 4px;
+  min-width: 0;
+  max-width: 100%;
   padding: 4px 12px;
   border-radius: 8px;
   font-size: 14px;
+}
+
+@media (max-width: 1380px) {
+  .ecm-kinetics-workbench .ecm-eis-studio .ecm-bode-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .ecm-cross-studio .ecm-spectrum-bar {
@@ -3007,6 +3029,13 @@ body,
 
 .ecm-cross-studio .ecm-meta-chip {
   padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.ecm-cross-studio .ecm-chip-btn {
+  gap: 4px;
+  padding: 4px 12px;
   border-radius: 8px;
   font-size: 14px;
 }

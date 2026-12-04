@@ -31,7 +31,9 @@ export function CrossModalCoordinateTable({
         <div className="ecm-row-gap">
           {hasManualOverrides && (
             <button type="button" className="ecm-chip-btn" onClick={onClearManualOverrides}>
-              <RotateCcw size={12} />
+              <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                <RotateCcw size={18} strokeWidth={1.5} />
+              </span>
               清空手动覆盖
             </button>
           )}

@@ -207,6 +207,14 @@ function findMatchingSettingsEntry(
       d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === bareLower,
   );
   if (prevUnpathedMatches.length > 1) return undefined;
+  const distinctPathedKeys = new Set<string>();
+  for (const item of [...allDatasets, ...batchPeers]) {
+    if (item.contentSignature !== nextDs.contentSignature) continue;
+    if (item.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== bareLower) continue;
+    const sp = (item.sourcePath ?? '').trim().replace(/\\/g, '/');
+    if (sp.includes('/')) distinctPathedKeys.add(sp.toLowerCase());
+  }
+  if (distinctPathedKeys.size > 1) return undefined;
   const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareLegacyHashedId = deriveCyclingDatasetId(bareLower);
   for (const [oldKey, entry] of Object.entries(settingsMap)) {
@@ -405,11 +413,14 @@ export function CyclingTab({
     if (imported.length > 0) {
       const batchDatasets = imported.map((item) => item.dataset);
       const replacedKeys = new Set(batchDatasets.map((ds) => cyclingDatasetKey(ds)));
-      const pathedCountBySigBase = new Map<string, number>();
-      for (const ds of batchDatasets) {
-        if (ds.sourcePath && ds.sourcePath.replace(/\\/g, '/').includes('/')) {
+      const pathedKeysBySigBase = new Map<string, Set<string>>();
+      for (const ds of [...datasetsRef.current, ...batchDatasets]) {
+        const sp = (ds.sourcePath ?? '').trim().replace(/\\/g, '/');
+        if (sp.includes('/')) {
           const k = `${ds.contentSignature}\0${ds.fileName.toLowerCase()}`;
-          pathedCountBySigBase.set(k, (pathedCountBySigBase.get(k) ?? 0) + 1);
+          const s = pathedKeysBySigBase.get(k) ?? new Set<string>();
+          s.add(sp.toLowerCase());
+          pathedKeysBySigBase.set(k, s);
         }
       }
       const unpathedPrevCountBySigBase = new Map<string, number>();
@@ -424,7 +435,12 @@ export function CyclingTab({
         if (replacedKeys.has(cyclingDatasetKey(d))) return false;
         const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
         const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
-        if (!hasDir && pathedCountBySigBase.get(k) === 1 && unpathedPrevCountBySigBase.get(k) === 1) {
+        if (
+          !hasDir &&
+          (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
+          unpathedPrevCountBySigBase.get(k) === 1 &&
+          batchDatasets.some((inc) => `${inc.contentSignature}\0${inc.fileName.toLowerCase()}` === k)
+        ) {
           return false;
         }
         return !batchDatasets.some((ds) => ds.datasetId === d.datasetId);

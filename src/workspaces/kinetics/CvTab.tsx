@@ -109,6 +109,30 @@ function isLegacySameCurveMatch(oldCurve: CvParsedCurve, newCurve: CvParsedCurve
   return oldCurve.curveId !== expectedOldId || Boolean(newCurve.sourcePath?.replace(/\\/g, '/').includes('/'));
 }
 
+function isGloballyUnambiguousLegacyCurveMatch(
+  legacyOld: CvParsedCurve,
+  newCurve: CvParsedCurve,
+  prevCurves: readonly CvParsedCurve[],
+  importedCurves: readonly CvParsedCurve[],
+): boolean {
+  if (!isLegacySameCurveMatch(legacyOld, newCurve)) return false;
+  const prevMatches = prevCurves.filter((oldC) => isLegacySameCurveMatch(oldC, newCurve));
+  if (prevMatches.length !== 1) return false;
+  const ord = parseCurveOrdinal(newCurve.curveId);
+  const baseLower = extractCvBaseName(newCurve.fileName).toLowerCase();
+  const distinctPathedKeys = new Set<string>();
+  for (const item of [...prevCurves, ...importedCurves]) {
+    if (item.contentSignature !== newCurve.contentSignature) continue;
+    if (parseCurveOrdinal(item.curveId) !== ord) continue;
+    if (extractCvBaseName(item.fileName).toLowerCase() !== baseLower) continue;
+    const sp = (item.sourcePath ?? '').trim().replace(/\\/g, '/');
+    if (sp.includes('/')) distinctPathedKeys.add(sp.toLowerCase());
+  }
+  if (distinctPathedKeys.size > 1) return false;
+  const incomingMatches = importedCurves.filter((inc) => isLegacySameCurveMatch(legacyOld, inc));
+  return incomingMatches.length === 1;
+}
+
 export function migrateCvOverridesForReimport(
   prevCurves: readonly CvParsedCurve[],
   prevOverrides: CvScanRateOverrideMap,
@@ -118,11 +142,10 @@ export function migrateCvOverridesForReimport(
   let changed = false;
   const next: CvScanRateOverrideMap = { ...prevOverrides };
   for (const newCurve of importedCurves) {
-    const prevMatches = prevCurves.filter((oldC) => isLegacySameCurveMatch(oldC, newCurve));
-    if (prevMatches.length !== 1) continue;
-    const legacyOld = prevMatches[0];
-    const incomingMatches = importedCurves.filter((inc) => isLegacySameCurveMatch(legacyOld, inc));
-    if (incomingMatches.length !== 1) continue;
+    const legacyOld = prevCurves.find((oldC) =>
+      isGloballyUnambiguousLegacyCurveMatch(oldC, newCurve, prevCurves, importedCurves),
+    );
+    if (!legacyOld) continue;
     const legacyOv = prevOverrides[legacyOld.curveId];
     if (legacyOv && legacyOv.contentSignature === legacyOld.contentSignature) {
       if (!(newCurve.curveId in next)) {
@@ -146,12 +169,9 @@ export function mergeImportedCvCurves(
   const replacedFileKeys = new Set(importedCurves.map((c) => normalizeCvFileKey(c)));
   const retained = prevCurves.filter((c) => {
     if (replacedFileKeys.has(normalizeCvFileKey(c))) return false;
-    return !importedCurves.some((nc) => {
-      if (!isLegacySameCurveMatch(c, nc)) return false;
-      const prevMatches = prevCurves.filter((oldC) => isLegacySameCurveMatch(oldC, nc));
-      const incMatches = importedCurves.filter((inc) => isLegacySameCurveMatch(c, inc));
-      return prevMatches.length === 1 && incMatches.length === 1;
-    });
+    return !importedCurves.some((nc) =>
+      isGloballyUnambiguousLegacyCurveMatch(c, nc, prevCurves, importedCurves),
+    );
   });
   const byId = new Map(retained.map((c) => [c.curveId, c]));
   for (const nextC of importedCurves) {

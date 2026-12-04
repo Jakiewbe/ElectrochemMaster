@@ -406,7 +406,7 @@ export function CrossModalWorkbench({
           </div>
         ) : analysisView === 'potential' && eisSpectra.length === 0 && !previewSingleModal ? (
           <div className="ecm-cross-await-card" role="region" aria-label="等待原位 EIS 谱图">
-            <GitCompareArrows size={28} />
+            <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--ecm-accent)' }}><GitCompareArrows size={18} strokeWidth={1.5} /></span>
             <div>
               <h3>导入原位 EIS 谱图后生成共电位联合演化图</h3>
               <p>
@@ -415,14 +415,14 @@ export function CrossModalWorkbench({
                   `GITT ${pulsePayload.gittSeries.length} 组（GITT 页勾选 ${syncedGittSeries.length} 组）`}
                 {pulsePayload.gittSeries.length > 0 &&
                   (pulsePayload.dcrRows.length > 0 || ccCurves.length > 0) &&
-                  ' · '}
+                  ' | '}
                 {pulsePayload.dcrRows.length > 0 && `DCR ${pulsePayload.dcrRows.length} 点`}
-                {pulsePayload.dcrRows.length > 0 && ccCurves.length > 0 && ' · '}
+                {pulsePayload.dcrRows.length > 0 && ccCurves.length > 0 && ' | '}
                 {ccCurves.length > 0 && `CC ${ccCurves.length} 条`}
                 。导入不同电位下的原位 EIS 谱图并完成拟合后，即可在同一电极电位轴上联绘界面阻抗与扩散演化。
               </p>
             </div>
-            <div className="ecm-row-gap" style={{ flexWrap: 'wrap' }}>
+            <div className="ecm-row-gap" style={{ flexWrap: 'wrap', gap: 8 }}>
               <button
                 type="button"
                 className="ecm-btn ecm-btn--primary"
@@ -431,7 +431,7 @@ export function CrossModalWorkbench({
                 前往 EIS 模块
               </button>
               <button type="button" className="ecm-btn" onClick={onLoadDemo}>
-                <Sparkles size={14} />
+                <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Sparkles size={18} strokeWidth={1.5} /></span>
                 加载原位演示序列
               </button>
               <button

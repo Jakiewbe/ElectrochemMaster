@@ -4,23 +4,23 @@
 
 ## 1. System Overview & Target Layer DAG
 
-ElectrochemMaster is a Tauri v2 + Rust + React 19 + TypeScript + Python desktop scientific workbench integrating four electrochemical workflows: **EIS / DRT**, **Pulse Kinetics (GITT / DCR / HPPC)**, **CHI Constant-Current (CC)**, and **Cross-Modal Kinetics**.
+ElectrochemMaster is a Tauri v2 + Rust + React 19 + TypeScript + Python desktop scientific workbench integrating five electrochemical workflows: **EIS / DRT / TLM**, **Pulse Kinetics (GITT / DCR / HPPC)**, **Cycling, Multi-Scan CV & Transient Kinetics (`KineticsWorkbench`: Cycling + ICA/DVA, CV + Dunn, Bruce-Vincent $t_+$, Planar PITT)**, **CHI Constant-Current (CC)**, and **Cross-Modal Kinetics** (`E(V)`, $\sigma(T)$ Arrhenius, and co-potential `D(E)`).
 
 ```mermaid
 flowchart TD
     Main["src/main.tsx + src/App.tsx\n(Thin Root Entry & Router)"]
-    SHELL["src/shell/\n(useWorkbenchSession, NavigationRail, AppOverlays)"]
-    WS["src/workspaces/\n(Eis + eis/*, Pulse + pulse/*, CrossModal + crossModal/*, Cc)"]
-    COMP["src/components/\n(Reusable Plots, components/eis/*, formatters)"]
+    SHELL["src/shell/\n(useWorkbenchSession, sessionKineticsHelper, NavigationRail, AppOverlays)"]
+    WS["src/workspaces/\n(Eis + eis/*, Pulse + pulse/*, Kinetics + kinetics/*, CrossModal + crossModal/*, Cc)"]
+    COMP["src/components/\n(Reusable Plots, components/eis/*, components/kinetics/*, formatters)"]
     APP["src/app/ + src/workers/\n(Orchestration, Exports, Workers, Recipes)"]
     PROD["src/product/\n(GITT/DCR Domain Projections & Profiles)"]
     EIS["src/eis/\n(EIS/CC Domain State, Unified Archive, Bridge, Fallback Parsers)"]
     PLAT["src/platform/\n(Tauri Runtime, Native IO, Storage, File Classifier, Origin IPC, XLSX)"]
-    ADAPT["src/adapters/\n(Neware, LAND, BioLogic, Tabular Parsers, Shared Contracts)"]
-    SCI["src/science/\n(Pure Physics, Exact Time, Contracts, Hash, GITT/DCR Solvers)"]
+    ADAPT["src/adapters/\n(Neware, LAND, BioLogic, Tabular, Cycling, CV, Potentiostatic CA/PITT)"]
+    SCI["src/science/\n(Pure Physics, Time, Hash, GITT/DCR, EIS Derived, Cycling, CV, Transference, PITT)"]
     TAURI["src-tauri/src/commands/\n(mod, resources, io, classify, eis, drt, cc, origin)"]
-    CORE["crates/eismaster-core/src/\n(fitting/{mod,optimizer,models,batch,export,tests}, Lin-KK, DRT, CC)"]
-    PY["origin_bridge/\n(export_eis_origin, export_pulse_origin -> pulse_{data,gitt,dcr})"]
+    CORE["crates/eismaster-core/src/\n(fitting/{mod,optimizer,models,custom_ast,batch,export}, Lin-KK, DRT/L-DRT, CC)"]
+    PY["origin_bridge/\n(export_{eis,pulse,kinetics}_origin -> pulse_*, kinetics_{cycling,cv,transient,cross_modal})"]
 
     Main --> SHELL & WS & COMP & APP & EIS & PLAT
     SHELL --> WS & COMP & APP & EIS & PLAT
@@ -39,9 +39,10 @@ flowchart TD
 
 | State Domain | Owner | Persistence |
 |---|---|---|
-| EIS spectra, fits, per-spectrum settings, dirty flags, Lin-KK, batch config | `src/shell/useWorkbenchSession.ts` + `src/eis/spectrumState.ts` | `.ecproject` (`workbench-state.json`) |
+| EIS spectra, fits, per-spectrum settings, dirty flags, Lin-KK, batch config, derived Warburg/CPE/complex-C state | `src/shell/useWorkbenchSession.ts` + `src/eis/spectrumState.ts` + `src/workspaces/eis/EisDerivedViews.tsx` | `.ecproject` (`workbench-state.json`) |
 | CHI CC merged curves & mass/current parameters | `src/shell/useWorkbenchSession.ts` + `CcWorkbench` | `.ecproject` (`workbench-state.json`) |
-| Cross-modal potential & temperature overrides | `src/shell/useWorkbenchSession.ts` + `CrossModalWorkbench` | `.ecproject` (`workbench-state.json`) |
+| Cross-modal potential/temperature overrides & variable-$T$ conductivity Arrhenius state | `src/shell/useWorkbenchSession.ts` + `CrossModalWorkbench` | `.ecproject` (`workbench-state.json`) |
+| Cycling + ICA/DVA, Multi-Scan CV + Dunn, Bruce-Vincent $t_+$, and Planar PITT datasets & configs | `src/shell/useWorkbenchSession.ts` + `KineticsWorkbench` (`src/workspaces/kinetics/*`) | `.ecproject` (`kinetics-state.json`, optional entry after `workbench-state.json` at ZIP offset `0`) |
 | Pulse datasets, canonical rows, workbench recipe, GITT/DCR analysis cache | `PulseWorkbench` + `src/app/useBatchAnalysis.ts` + `src/app/analysisCache.ts` | `.pulselab` & embedded `pulse-archive.pulselab` inside `.ecproject` |
 | UI preferences (`themeMode`, `plotSurface`, `plotSurfacePinned`, `lastModule`, `railCollapsed`, queue collapses, Origin style presets, pulse recipe habits) | `src/platform/storage.ts` (`ecm.*` keys) | `window.localStorage` |
 | Atomic file write staging sessions | `src-tauri/src/commands/io.rs` (`OnceLock<Mutex<HashMap>>`) | Same-directory `.ecmtmp` atomic rename |

@@ -775,6 +775,20 @@ function parseChiCaText(
   });
 }
 
+function parseStrictBiasUnitScaleToMv(rawUnit: string): number | null {
+  const token = rawUnit
+    .trim()
+    .replace(/^[\s/(:=_\[,-]+/, '')
+    .replace(/[\s)\],-]+$/, '')
+    .trim()
+    .toLowerCase();
+  if (!token) return null;
+  if (/^(?:v|volt|volts|伏|伏特)$/.test(token)) return 1000;
+  if (/^(?:mv|millivolt|millivolts|毫伏)$/.test(token)) return 1;
+  if (/^(?:uv|\u00b5v|\u03bcv|microvolt|microvolts|微伏)$/.test(token)) return 1e-3;
+  return null;
+}
+
 function parseMetaBiasAndInitialCurrent(metaLines: readonly string[]) {
   let deltaVMv: number | null = null;
   let headerI0A: number | null = null;
@@ -782,21 +796,48 @@ function parseMetaBiasAndInitialCurrent(metaLines: readonly string[]) {
   let hasExplicitCaMarker = false;
 
   for (let i = 0; i < metaLines.length; i += 1) {
-    const line = metaLines[i].trim();
+    const rawTrimmed = metaLines[i].trim();
+    if (
+      !rawTrimmed ||
+      rawTrimmed.startsWith('#') ||
+      rawTrimmed.startsWith('//') ||
+      rawTrimmed.startsWith(';')
+    ) {
+      continue;
+    }
+    const line = rawTrimmed.replace(/\s*(?:#|\/\/|;).*$/, '').trim();
     if (!line) continue;
     if (/(?:chronoamperometry|potentiostatic|bruce[-\s]*vincent|transference|恒电位极化|迁移数)/i.test(line)) {
       hasExplicitCaMarker = true;
     }
     if (deltaVMv === null) {
-      const mBias = /(?:delta\s*_?v|Δv|polarization\s*(?:voltage|bias)|step\s*e|applied\s*bias|极化偏压|偏压)\s*(?:\(\s*(mv|v)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(mv|v)?/i.exec(line);
+      const mBias = /^(?:delta\s*_?v|Δv|polarization\s*(?:voltage|bias)|step\s*e|applied\s*bias|极化偏压|偏压)\s*(?:\(\s*([^)]*?)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(.*)$/i.exec(line);
       if (mBias) {
-        const unit = (mBias[3] || mBias[1] || 'mV').toLowerCase();
+        const parenUnit = (mBias[1] ?? '').trim();
+        const trailUnit = (mBias[3] ?? '').trim();
         const v = parseLocalizedNumber(mBias[2]);
-        if (Number.isFinite(v) && Math.abs(v) > 0) deltaVMv = unit === 'v' ? v * 1000 : v;
+        const chosenBiasUnit = trailUnit || parenUnit;
+        if (chosenBiasUnit) {
+          const biasScaleMv = parseStrictBiasUnitScaleToMv(chosenBiasUnit);
+          if (biasScaleMv === null) {
+            throw new Error(
+              `表头极化偏压单位不受支持 (${chosenBiasUnit})；仅支持 V / mV / uV / µV`,
+            );
+          }
+          if (parenUnit && trailUnit) {
+            const pScale = parseStrictBiasUnitScaleToMv(parenUnit);
+            if (pScale === null || pScale !== biasScaleMv) {
+              throw new Error(`表头极化偏压单位冲突 (${parenUnit} vs ${trailUnit})`);
+            }
+          }
+          if (Number.isFinite(v) && Math.abs(v) > 0) {
+            deltaVMv = v * biasScaleMv;
+          }
+        }
       }
     }
     if (headerI0A === null) {
-      const mI0 = /^(?:initial\s*current|i_?0|初始电流)\s*(?:\(\s*([^)]*?)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*([^\r\n;#]*)$/i.exec(line);
+      const mI0 = /^(?:initial\s*current|i_?0|初始电流)\s*(?:\(\s*([^)]*?)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(.*)$/i.exec(line);
       if (mI0) {
         const parenUnit = (mI0[1] ?? '').trim();
         const trailUnit = (mI0[3] ?? '').trim();

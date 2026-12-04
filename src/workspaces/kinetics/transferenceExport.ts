@@ -62,6 +62,14 @@ export function findMatchingTransferenceSettings(
       p.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === baseLower,
   );
   if (sameInBatch.length !== 1) return undefined;
+  const distinctPathedKeys = new Set<string>();
+  for (const item of [...allDatasets, ...batchPeers]) {
+    if (item.contentSignature !== target.contentSignature) continue;
+    if (item.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== baseLower) continue;
+    const sp = (item.sourcePath ?? '').trim().replace(/\\/g, '/');
+    if (sp.includes('/')) distinctPathedKeys.add(sp.toLowerCase());
+  }
+  if (distinctPathedKeys.size > 1) return undefined;
   const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareId = deriveCaDatasetId(target.fileName);
   if (!activeIds.has(bareId)) {
@@ -90,11 +98,14 @@ export function mergeImportedCaDatasets(
 } {
   const incomingKeys = new Set(incoming.map((d) => normalizeCaFileKey(d)));
   const incomingIds = new Set(incoming.map((d) => d.datasetId));
-  const pathedCountBySigBase = new Map<string, number>();
-  for (const d of incoming) {
-    if (d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/')) {
+  const pathedKeysBySigBase = new Map<string, Set<string>>();
+  for (const d of [...prevDatasets, ...incoming]) {
+    const sp = (d.sourcePath ?? '').trim().replace(/\\/g, '/');
+    if (sp.includes('/')) {
       const k = `${d.contentSignature}\0${d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}`;
-      pathedCountBySigBase.set(k, (pathedCountBySigBase.get(k) ?? 0) + 1);
+      const s = pathedKeysBySigBase.get(k) ?? new Set<string>();
+      s.add(sp.toLowerCase());
+      pathedKeysBySigBase.set(k, s);
     }
   }
   const unpathedPrevCountBySigBase = new Map<string, number>();
@@ -109,7 +120,15 @@ export function mergeImportedCaDatasets(
     if (incomingKeys.has(normalizeCaFileKey(d)) || incomingIds.has(d.datasetId)) return false;
     const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
     const k = `${d.contentSignature}\0${d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}`;
-    return !(!hasDir && pathedCountBySigBase.get(k) === 1 && unpathedPrevCountBySigBase.get(k) === 1);
+    return !(
+      !hasDir &&
+      (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
+      unpathedPrevCountBySigBase.get(k) === 1 &&
+      incoming.some(
+        (inc) =>
+          `${inc.contentSignature}\0${inc.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}` === k,
+      )
+    );
   });
   const nextDatasets = [...kept];
   for (let i = 0; i < incoming.length; i += 1) {
