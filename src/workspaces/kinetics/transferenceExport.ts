@@ -70,6 +70,13 @@ export function findMatchingTransferenceSettings(
     if (sp.includes('/')) distinctPathedKeys.add(sp.toLowerCase());
   }
   if (distinctPathedKeys.size > 1) return undefined;
+  const ambiguousLegacy = allDatasets.some(
+    (d) =>
+      (d as CaTransientDataset & { ambiguousLegacy?: boolean }).ambiguousLegacy &&
+      d.contentSignature === target.contentSignature &&
+      d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === baseLower,
+  );
+  if (ambiguousLegacy) return undefined;
   const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareId = deriveCaDatasetId(target.fileName);
   if (!activeIds.has(bareId)) {
@@ -116,20 +123,32 @@ export function mergeImportedCaDatasets(
       unpathedPrevCountBySigBase.set(k, (unpathedPrevCountBySigBase.get(k) ?? 0) + 1);
     }
   }
-  const kept = prevDatasets.filter((d) => {
-    if (incomingKeys.has(normalizeCaFileKey(d)) || incomingIds.has(d.datasetId)) return false;
-    const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
-    const k = `${d.contentSignature}\0${d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}`;
-    return !(
-      !hasDir &&
-      (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
-      unpathedPrevCountBySigBase.get(k) === 1 &&
-      incoming.some(
-        (inc) =>
-          `${inc.contentSignature}\0${inc.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}` === k,
-      )
-    );
-  });
+  const kept = prevDatasets
+    .filter((d) => {
+      if (incomingKeys.has(normalizeCaFileKey(d)) || incomingIds.has(d.datasetId)) return false;
+      const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+      const isAmb = Boolean((d as CaTransientDataset & { ambiguousLegacy?: boolean }).ambiguousLegacy);
+      const bKey = d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
+      const k = `${d.contentSignature}\0${bKey}`;
+      return !(
+        !hasDir &&
+        !isAmb &&
+        (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
+        unpathedPrevCountBySigBase.get(k) === 1 &&
+        incoming.some(
+          (inc) =>
+            `${inc.contentSignature}\0${inc.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase()}` === k,
+        )
+      );
+    })
+    .map((d) => {
+      const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+      const bKey = d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
+      const k = `${d.contentSignature}\0${bKey}`;
+      return !hasDir && (pathedKeysBySigBase.get(k)?.size ?? 0) > 1
+        ? ({ ...d, ambiguousLegacy: true } as CaTransientDataset)
+        : d;
+    });
   const nextDatasets = [...kept];
   for (let i = 0; i < incoming.length; i += 1) {
     nextDatasets.push(incoming[i]);

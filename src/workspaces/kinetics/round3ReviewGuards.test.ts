@@ -25,11 +25,11 @@ import {
 } from '../../science/pitt';
 import { analyzeTransferenceTransient } from '../../science/transference';
 import {
+  classifyAndStageDroppedFiles,
   createKineticsImportGate,
   mergeImportedKineticsState,
   resolveDroppedFileImportName,
   runGatedKineticsParseAndCommit,
-  shouldInterceptDropForKinetics,
 } from '../../shell/sessionKineticsHelper';
 import { collectMultiMethodDiffusivitySeries } from '../crossModal/MultiDiffusivitySection';
 import { mergeImportedCvCurves, migrateCvOverridesForReimport } from './CvTab';
@@ -284,9 +284,22 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
       cyclingDatasets: [],
       cvCurves: [bScan],
     });
-    expect(mergedSeqReimportB.cvCurves).toHaveLength(3);
-    expect(mergedSeqReimportB.cvScanRateOverrides[legacyPathless.curveId]?.scanRateMvPerS).toBe('2.5');
-    expect(mergedSeqReimportB.cvScanRateOverrides[bScan.curveId]).toBeUndefined();
+    // Even after C/scan.csv is updated with modified bytes, re-importing B/scan.csv must STILL keep legacy curve + override
+    const [cScanUpdated] = parseCvFileBytes(
+      'C/scan.csv',
+      enc.encode('Potential (V),Current (mA)\n0.0,-0.2\n0.2,0.8\n0.4,1.9\n0.6,0.4\n0.4,-0.3\n0.2,-0.9\n0.0,-0.2\n'),
+    );
+    const mergedAfterCUpdate = mergeImportedKineticsState(merged, {
+      cyclingDatasets: [],
+      cvCurves: [cScanUpdated],
+    });
+    const mergedAfterCUpdateThenB = mergeImportedKineticsState(mergedAfterCUpdate, {
+      cyclingDatasets: [],
+      cvCurves: [bScan],
+    });
+    expect(mergedAfterCUpdateThenB.cvCurves).toHaveLength(3);
+    expect(mergedAfterCUpdateThenB.cvScanRateOverrides[legacyPathless.curveId]?.scanRateMvPerS).toBe('2.5');
+    expect(mergedAfterCUpdateThenB.cvScanRateOverrides[bScan.curveId]).toBeUndefined();
 
     const tabMergedCurves = mergeImportedCvCurves([legacyPathless], [bScan, cScan]);
     expect(tabMergedCurves).toHaveLength(3);
@@ -426,51 +439,113 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
       resolveSlowReadB = res;
     });
 
-    const simulateDrop = async (fileObj: { name: string; path: string; arrayBuffer: () => Promise<ArrayBuffer> }) => {
+    const simulateDrop = async (
+      dropFiles: ReadonlyArray<File & { path?: string; webkitRelativePath?: string }>,
+      activeMod: 'eis' | 'kinetics' = 'eis',
+    ) => {
       const order = raceGate.reserveCallOrder();
+      let staged!: Awaited<ReturnType<typeof classifyAndStageDroppedFiles>>;
       try {
-        const buf = new Uint8Array(await fileObj.arrayBuffer());
-        const kinTab = shouldInterceptDropForKinetics(fileObj.name, buf, 'kinetics');
-        const items: Array<{ name: string; bytes: Uint8Array; targetTab: 'cv' | 'cycling' | 'transference' | 'pitt' }> = [];
-        if (kinTab) {
-          raceGate.claimKinetics(order);
-          items.push({ name: fileObj.path, bytes: buf, targetTab: kinTab });
-        }
-        raceGate.releaseOrder(order);
-        await runGatedKineticsParseAndCommit({
+        staged = await classifyAndStageDroppedFiles({
+          files: dropFiles,
           gate: raceGate,
           kinOrder: order,
-          items,
-          getActiveSubTab: () => liveState.activeSubTab,
+          getActiveModule: () => activeMod,
+          getKineticsState: () => liveState,
           isStaleDataImport: () => false,
-          onCommit: (parsed) => {
-            liveState = mergeImportedKineticsState(liveState, parsed);
-          },
         });
       } finally {
         raceGate.releaseOrder(order);
       }
+      await runGatedKineticsParseAndCommit({
+        gate: raceGate,
+        kinOrder: order,
+        items: staged.kineticsCandidates,
+        getActiveSubTab: () => liveState.activeSubTab,
+        isStaleDataImport: () => false,
+        onCommit: (parsed) => {
+          liveState = mergeImportedKineticsState(liveState, parsed);
+        },
+      });
+      return staged;
     };
 
-    const dropAPromise = simulateDrop({
-      name: 'scan.csv',
-      path: 'B/scan.csv',
-      arrayBuffer: () => Promise.resolve(modifiedBytes.buffer.slice(modifiedBytes.byteOffset, modifiedBytes.byteOffset + modifiedBytes.byteLength)),
+    // Real global drop entrypoint routes explicit "Cyclic Voltammetry" CSV (with or without Scan Rate / slash vs paren headers)
+    // to CV (NOT EIS) even when activeModule === 'eis', AND isolates mid-batch NotReadableError without dropping sibling valid files!
+    const explicitCvCsvA = enc.encode(
+      'Cyclic Voltammetry\nPotential/V,Current (A)\n0.0,0.0\n0.2,0.001\n0.5,0.003\n0.2,-0.001\n0.0,-0.002\n',
+    );
+    const explicitCvCsvC = enc.encode(
+      '# Technique: Cyclic Voltammetry\nScan Rate (mV/s) = 10\nPotential (V),Current (mA)\n0.0,0.0\n0.2,2.0\n0.5,5.0\n0.2,-2.0\n0.0,-3.0\n',
+    );
+    const makeMockFile = (name: string, path: string, loader: () => Promise<ArrayBuffer>) =>
+      ({ name, path, arrayBuffer: loader }) as unknown as File & { path: string };
+
+    const mixedStaged = await simulateDrop(
+      [
+        makeMockFile('cv_a.csv', 'exp/cv_a.csv', () =>
+          Promise.resolve(explicitCvCsvA.buffer.slice(explicitCvCsvA.byteOffset, explicitCvCsvA.byteOffset + explicitCvCsvA.byteLength)),
+        ),
+        makeMockFile('broken.csv', 'exp/broken.csv', () => Promise.reject(new Error('NotReadableError: disk lock'))),
+        makeMockFile('cv_c.csv', 'exp/cv_c.csv', () =>
+          Promise.resolve(explicitCvCsvC.buffer.slice(explicitCvCsvC.byteOffset, explicitCvCsvC.byteOffset + explicitCvCsvC.byteLength)),
+        ),
+      ],
+      'eis',
+    );
+    expect(mixedStaged.eisCandidates).toHaveLength(0);
+    expect(mixedStaged.kineticsCandidates).toHaveLength(2);
+    expect(mixedStaged.unsupported).toHaveLength(1);
+    expect(liveState.cvCurves.some((c) => c.sourcePath === 'exp/cv_a.csv')).toBe(true);
+    expect(liveState.cvCurves.some((c) => c.sourcePath === 'exp/cv_c.csv')).toBe(true);
+
+    // 3-batch A -> pure EIS B -> Kinetics C zero-gap synchronous commit race:
+    // Drop A (modified B/scan.csv) waits for pure EIS B; the instant B releases, Drop C (original B/scan.csv)
+    // reserves its order in the very same microtask turn before A resumes -> A must NOT slip through and wipe '2.5'!
+    let resolveEisB!: (buf: ArrayBuffer) => void;
+    const eisPromiseB = new Promise<ArrayBuffer>((res) => {
+      resolveEisB = res;
     });
-    const dropBPromise = simulateDrop({
-      name: 'scan.csv',
-      path: 'B/scan.csv',
-      arrayBuffer: () => slowPromiseB,
-    });
-    // Let Drop A finish parsing while Drop B is still waiting on arrayBuffer()
+    const pureEisBytes = enc.encode('freq/Hz\tRe(Z)/Ohm\t-Im(Z)/Ohm\n1000\t10\t1\n100\t15\t5\n10\t25\t2\n');
+    const modCvWithHeader = enc.encode(
+      'Cyclic Voltammetry\nPotential/V, Current/A\n0.0, -0.0002\n0.2, 0.0009\n0.4, 0.0024\n0.6, 0.0005\n0.4, -0.0003\n0.2, -0.0011\n0.0, -0.0002\n',
+    );
+    const origCvWithHeader = enc.encode(
+      'Cyclic Voltammetry\nPotential/V, Current/A\n0.0, -0.0001\n0.2, 0.0005\n0.4, 0.0012\n0.6, 0.0003\n0.4, -0.0002\n0.2, -0.0008\n0.0, -0.0001\n',
+    );
+    const [origHeaderScan] = parseCvFileBytes('B/scan_hdr.csv', origCvWithHeader);
+    liveState = {
+      ...createEmptyKineticsState(),
+      activeSubTab: 'cv',
+      cvCurves: [origHeaderScan],
+      cvScanRateOverrides: {
+        [origHeaderScan.curveId]: { contentSignature: origHeaderScan.contentSignature, scanRateMvPerS: '2.5' },
+      },
+    };
+
+    const dropAPromise = simulateDrop([
+      makeMockFile('scan_hdr.csv', 'B/scan_hdr.csv', () =>
+        Promise.resolve(modCvWithHeader.buffer.slice(modCvWithHeader.byteOffset, modCvWithHeader.byteOffset + modCvWithHeader.byteLength)),
+      ),
+    ]);
+    const dropEisBPromise = simulateDrop([
+      makeMockFile('peis.txt', 'B/peis.txt', () => eisPromiseB),
+    ]);
     await new Promise((r) => setTimeout(r, 15));
-    expect(liveState.cvCurves[0].contentSignature).toBe(bScan.contentSignature);
-    expect(liveState.cvScanRateOverrides[bScan.curveId]?.scanRateMvPerS).toBe('2.5');
-    // Now complete Drop B's slow read
-    resolveSlowReadB(cvBytes.buffer.slice(cvBytes.byteOffset, cvBytes.byteOffset + cvBytes.byteLength));
-    await Promise.all([dropAPromise, dropBPromise]);
-    expect(liveState.cvCurves[0].contentSignature).toBe(bScan.contentSignature);
-    expect(liveState.cvScanRateOverrides[bScan.curveId]?.scanRateMvPerS).toBe('2.5');
+    // Release pure EIS B and immediately start slow Kinetics C before A's resume microtask can commit
+    let dropCPromise!: Promise<unknown>;
+    resolveEisB(pureEisBytes.buffer.slice(pureEisBytes.byteOffset, pureEisBytes.byteOffset + pureEisBytes.byteLength));
+    void eisPromiseB.then(() => {
+      dropCPromise = simulateDrop([
+        makeMockFile('scan_hdr.csv', 'B/scan_hdr.csv', () => slowPromiseB),
+      ]);
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(liveState.cvScanRateOverrides[origHeaderScan.curveId]?.scanRateMvPerS).toBe('2.5');
+    resolveSlowReadB(origCvWithHeader.buffer.slice(origCvWithHeader.byteOffset, origCvWithHeader.byteOffset + origCvWithHeader.byteLength));
+    await Promise.all([dropAPromise, dropEisBPromise, dropCPromise]);
+    expect(liveState.cvCurves[0].contentSignature).toBe(origHeaderScan.contentSignature);
+    expect(liveState.cvScanRateOverrides[origHeaderScan.curveId]?.scanRateMvPerS).toBe('2.5');
 
     // Pure EIS drop reserving & releasing without claiming kinetics does NOT block active kinetics batch
     const gate = createKineticsImportGate();
@@ -547,6 +622,23 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     });
     expect(microVoltEval.qcStatus).toBe('rejected');
     expect(microVoltEval.tPlusBv).toBeNull();
+
+    // #9d: Constant Potential/V = 0.015 V with unitless ΔV = 10 or ΔV = 0 mV must NOT invent confirmed 15 mV bias
+    for (const hdrBias of ['ΔV = 10', 'ΔV = 0 mV']) {
+      const constPotCa = parseCaTransientBytes(
+        enc.encode(
+          `${hdrBias}\nTime (s),Potential/V,Current (uA)\n0,0.015,100\n10,0.015,80\n20,0.015,65\n30,0.015,55\n40,0.015,55\n50,0.015,55\n`,
+        ),
+        { fileName: 'const_pot.csv' },
+      );
+      expect(constPotCa.detectedDeltaVMv).toBeNull();
+      const st = createDefaultCaStateSettings(constPotCa, { manualR0Ohm: 10, manualRssOhm: 40 });
+      expect(st.config.deltaVMv).toBeNull();
+      expect(st.config.deltaVConfirmed).toBe(false);
+      const ev = analyzeTransferenceTransient(constPotCa, st.config);
+      expect(ev.qcStatus).toBe('rejected');
+      expect(ev.tPlusBv).toBeNull();
+    }
 
     // #8c: Valid two-row header Time/s,Potential/V,Current + s,V,uA in PITT parses cleanly
     const twoRowPitt = parsePittDataset(
@@ -780,6 +872,21 @@ describe('Round 3.2 Codex Review Regression Guards (#1 through #16)', () => {
     expect(unspiked180Res.backgroundAudit.incompleteRelaxation).toBe(true);
     expect(unspiked180Res.shortTime.qcStatus).toBe('rejected');
     expect(unspiked180Res.shortTime.dShortCm2PerS).toBeNull();
+
+    // #12d: Relaxed 9200 s analytical transient + steady 5 uA background in auto_tail_steady mode
+    // must subtract the 5 uA leakage and recover accurate D_short and D_long (~4.0e-9 cm2/s, pass)
+    const relaxedWith5uA = makeSlabStep(9200, 5e-6);
+    const relaxedAutoBgRes = analyzePittStep(relaxedWith5uA, {
+      ...DEFAULT_PITT_ANALYSIS_CONFIG,
+      thicknessValue: 40,
+      thicknessUnit: 'um',
+      backgroundMode: 'auto_tail_steady',
+      shortTimeChargeMode: 'integrated_charge',
+    });
+    expect(relaxedAutoBgRes.backgroundAudit.subtractionApplied).toBe(true);
+    expect(relaxedAutoBgRes.qcStatus).toBe('pass');
+    expect(Math.abs((relaxedAutoBgRes.dShortCm2PerS! - 4.0e-9) / 4.0e-9)).toBeLessThan(0.06);
+    expect(Math.abs((relaxedAutoBgRes.dLongCm2PerS! - 4.0e-9) / 4.0e-9)).toBeLessThan(0.05);
   });
 
   it('#15, #16 & Suggestion: verifies end-to-end TypeScript builder -> Python origin_bridge extractor parity', (ctx) => {

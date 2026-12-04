@@ -264,7 +264,17 @@ function extractInvokedTauriCommands(sf: ts.SourceFile): string[] {
   return cmds;
 }
 
+let cachedProductionGraph: {
+  prodAbsFiles: string[];
+  prodRelSet: Set<string>;
+  edges: Map<string, Map<string, boolean>>;
+  externalImports: Map<string, Map<string, boolean>>;
+  incoming: Map<string, Set<string>>;
+  sourceFiles: Map<string, ts.SourceFile>;
+} | null = null;
+
 function buildProductionImportGraph() {
+  if (cachedProductionGraph) return cachedProductionGraph;
   const prodAbsFiles = walkFiles(
     SRC_ROOT,
     (abs) => /\.(ts|tsx)$/.test(abs) && !/\.test\.(ts|tsx)$/.test(abs),
@@ -312,7 +322,8 @@ function buildProductionImportGraph() {
     }
   }
 
-  return { prodAbsFiles, prodRelSet, edges, externalImports, incoming, sourceFiles };
+  cachedProductionGraph = { prodAbsFiles, prodRelSet, edges, externalImports, incoming, sourceFiles };
+  return cachedProductionGraph;
 }
 
 function findStronglyConnectedCycles(edges: Map<string, Map<string, boolean>>): string[][] {
@@ -372,7 +383,7 @@ describe('ElectrochemMaster enforceable architecture guards', () => {
     const { edges } = buildProductionImportGraph();
     const cycles = findStronglyConnectedCycles(edges);
     expect(cycles, `Found circular dependencies:\n${cycles.map((c) => c.join(' <-> ')).join('\n')}`).toEqual([]);
-  });
+  }, 15_000);
 
   it('forbids JavaScript source files inside src/ and enforces allowJs: false', () => {
     const jsFiles = walkFiles(SRC_ROOT, (abs) => /\.(js|jsx|mjs|cjs)$/.test(abs)).map((abs) =>

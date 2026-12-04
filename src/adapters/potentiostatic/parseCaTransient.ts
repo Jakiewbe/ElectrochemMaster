@@ -345,26 +345,6 @@ function estimatePositiveMedianDt(timeS: readonly number[]): number | null {
   return dts.length > 0 ? median(dts) : null;
 }
 
-function inferBiasFromConstantPotentialMv(potentialV: readonly number[] | null): number | null {
-  if (!potentialV || potentialV.length < 3) return null;
-  const step = Math.max(1, Math.floor(potentialV.length / 2000));
-  const sub: number[] = [];
-  for (let i = 0; i < potentialV.length; i += step) {
-    if (Number.isFinite(potentialV[i])) sub.push(potentialV[i]);
-  }
-  if (sub.length < 3) return null;
-  const medV = median(sub);
-  let maxDev = 0;
-  for (let i = 0; i < sub.length; i += 1) {
-    const d = Math.abs(sub[i] - medV);
-    if (d > maxDev) maxDev = d;
-  }
-  if (Math.abs(medV) >= 5e-4 && Math.abs(medV) <= 0.2 && maxDev <= 0.003) {
-    return Number((medV * 1000).toFixed(6));
-  }
-  return null;
-}
-
 function finalizeCaDataset(params: {
   fileName: string;
   sourcePath: string;
@@ -438,10 +418,12 @@ function finalizeCaDataset(params: {
     }
   }
 
+  // A constant single-level Potential/V column alone cannot determine relative step ΔV = E_step - E_OCV;
+  // only accept bias explicitly measured from header metadata or pre-step -> step transition.
   const resolvedDeltaVMv =
     params.detectedDeltaVMv !== null && Number.isFinite(params.detectedDeltaVMv) && Math.abs(params.detectedDeltaVMv) > 0
       ? params.detectedDeltaVMv
-      : inferBiasFromConstantPotentialMv(normalizedPotential);
+      : null;
 
   return {
     datasetId: deriveCaDatasetId({ fileName: params.fileName, sourcePath: params.sourcePath }),

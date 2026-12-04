@@ -51,17 +51,7 @@ const NUM_14_STYLE = { fontSize: 14, fontVariantNumeric: 'tabular-nums' } as con
 
 function IconBox({ children }: { children: ReactNode }) {
   return (
-    <span
-      aria-hidden="true"
-      style={{
-        width: 24,
-        height: 24,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 0,
-      }}
-    >
+    <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
       {children}
     </span>
   );
@@ -178,12 +168,8 @@ const CONVENTION_LABELS: Record<CyclingDataset['capacityConvention'], string> = 
   integrated_current_time: 'I–t 梯形积分容量',
 };
 
-function cyclingDatasetKey(ds: CyclingDataset): string {
-  return (ds.sourcePath && ds.sourcePath.trim() ? ds.sourcePath : ds.fileName)
-    .trim()
-    .replace(/\\/g, '/')
-    .toLowerCase();
-}
+const cyclingDatasetKey = (ds: CyclingDataset): string =>
+  (ds.sourcePath && ds.sourcePath.trim() ? ds.sourcePath : ds.fileName).trim().replace(/\\/g, '/').toLowerCase();
 
 function findMatchingSettingsEntry(
   allDatasets: readonly CyclingDataset[],
@@ -194,35 +180,26 @@ function findMatchingSettingsEntry(
   const direct = settingsMap[nextDs.datasetId];
   if (direct && direct.contentSignature === nextDs.contentSignature) return direct;
   const bareLower = nextDs.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
-  const sameInBatch = batchPeers.filter(
-    (p) =>
-      p.contentSignature === nextDs.contentSignature &&
-      p.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === bareLower,
-  );
-  if (sameInBatch.length !== 1) return undefined;
-  const prevUnpathedMatches = allDatasets.filter(
-    (d) =>
-      (!d.sourcePath || !d.sourcePath.replace(/\\/g, '/').includes('/')) &&
-      d.contentSignature === nextDs.contentSignature &&
-      d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === bareLower,
-  );
-  if (prevUnpathedMatches.length > 1) return undefined;
+  const matchesSigBase = (p: CyclingDataset) =>
+    p.contentSignature === nextDs.contentSignature && p.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() === bareLower;
+  if (batchPeers.filter(matchesSigBase).length !== 1) return undefined;
+  const isUnpathed = (d: CyclingDataset) => !d.sourcePath || !d.sourcePath.replace(/\\/g, '/').includes('/');
+  if (allDatasets.filter((d) => isUnpathed(d) && matchesSigBase(d)).length > 1) return undefined;
   const distinctPathedKeys = new Set<string>();
   for (const item of [...allDatasets, ...batchPeers]) {
-    if (item.contentSignature !== nextDs.contentSignature) continue;
-    if (item.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== bareLower) continue;
+    if (!matchesSigBase(item)) continue;
     const sp = (item.sourcePath ?? '').trim().replace(/\\/g, '/');
     if (sp.includes('/')) distinctPathedKeys.add(sp.toLowerCase());
   }
   if (distinctPathedKeys.size > 1) return undefined;
+  if (allDatasets.some((d) => (d as CyclingDataset & { ambiguousLegacy?: boolean }).ambiguousLegacy && matchesSigBase(d))) {
+    return undefined;
+  }
   const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareLegacyHashedId = deriveCyclingDatasetId(bareLower);
   for (const [oldKey, entry] of Object.entries(settingsMap)) {
-    if (activeIds.has(oldKey)) continue;
-    if (!entry || entry.contentSignature !== nextDs.contentSignature) continue;
-    if (oldKey === bareLower || oldKey === bareLegacyHashedId) {
-      return { ...entry, datasetId: nextDs.datasetId };
-    }
+    if (activeIds.has(oldKey) || !entry || entry.contentSignature !== nextDs.contentSignature) continue;
+    if (oldKey === bareLower || oldKey === bareLegacyHashedId) return { ...entry, datasetId: nextDs.datasetId };
   }
   return undefined;
 }
@@ -431,20 +408,30 @@ export function CyclingTab({
           unpathedPrevCountBySigBase.set(k, (unpathedPrevCountBySigBase.get(k) ?? 0) + 1);
         }
       }
-      const keptPrev = datasetsRef.current.filter((d) => {
-        if (replacedKeys.has(cyclingDatasetKey(d))) return false;
-        const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
-        const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
-        if (
-          !hasDir &&
-          (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
-          unpathedPrevCountBySigBase.get(k) === 1 &&
-          batchDatasets.some((inc) => `${inc.contentSignature}\0${inc.fileName.toLowerCase()}` === k)
-        ) {
-          return false;
-        }
-        return !batchDatasets.some((ds) => ds.datasetId === d.datasetId);
-      });
+      const keptPrev = datasetsRef.current
+        .filter((d) => {
+          if (replacedKeys.has(cyclingDatasetKey(d))) return false;
+          const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+          const isAmb = Boolean((d as CyclingDataset & { ambiguousLegacy?: boolean }).ambiguousLegacy);
+          const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
+          if (
+            !hasDir &&
+            !isAmb &&
+            (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
+            unpathedPrevCountBySigBase.get(k) === 1 &&
+            batchDatasets.some((inc) => `${inc.contentSignature}\0${inc.fileName.toLowerCase()}` === k)
+          ) {
+            return false;
+          }
+          return !batchDatasets.some((ds) => ds.datasetId === d.datasetId);
+        })
+        .map((d) => {
+          const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+          const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
+          return !hasDir && (pathedKeysBySigBase.get(k)?.size ?? 0) > 1
+            ? ({ ...d, ambiguousLegacy: true } as CyclingDataset)
+            : d;
+        });
       const nextDatasets = [...keptPrev, ...batchDatasets];
       datasetsRef.current = nextDatasets;
       setDatasets(nextDatasets);

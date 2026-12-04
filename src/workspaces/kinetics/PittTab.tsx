@@ -106,14 +106,16 @@ function findMatchingPittSettings(
   const bareLower = nextDs.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase();
   const distinctPathedKeys = new Set<string>();
   let sameCount = 0;
+  let hasAmbiguousLegacy = false;
   for (const d of allDatasets) {
     if (d.contentSignature !== nextDs.contentSignature) continue;
     if (d.fileName.trim().replace(/^.*[\\/]/, '').toLowerCase() !== bareLower) continue;
     sameCount += 1;
+    if ((d as PittDataset & { ambiguousLegacy?: boolean }).ambiguousLegacy) hasAmbiguousLegacy = true;
     const sp = (d.sourcePath ?? '').trim().replace(/\\/g, '/');
     if (sp.includes('/')) distinctPathedKeys.add(sp.toLowerCase());
   }
-  if (sameCount !== 1 || distinctPathedKeys.size > 1) return undefined;
+  if (sameCount !== 1 || distinctPathedKeys.size > 1 || hasAmbiguousLegacy) return undefined;
   const activeIds = new Set(allDatasets.map((d) => d.datasetId));
   const bareLegacyId = derivePittDatasetId(bareLower);
   for (const [oldKey, entry] of Object.entries(settingsMap)) {
@@ -334,20 +336,30 @@ export function PittTab({
           unpathedPrevCountBySigBase.set(k, (unpathedPrevCountBySigBase.get(k) ?? 0) + 1);
         }
       }
-      const keptPrev = datasetsRef.current.filter((d) => {
-        if (replacedKeys.has(normalizePittFileKey(d))) return false;
-        const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
-        const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
-        if (
-          !hasDir &&
-          (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
-          unpathedPrevCountBySigBase.get(k) === 1 &&
-          imported.some((inc) => `${inc.contentSignature}\0${inc.fileName.toLowerCase()}` === k)
-        ) {
-          return false;
-        }
-        return !imported.some((inc) => inc.datasetId === d.datasetId);
-      });
+      const keptPrev = datasetsRef.current
+        .filter((d) => {
+          if (replacedKeys.has(normalizePittFileKey(d))) return false;
+          const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+          const isAmb = Boolean((d as PittDataset & { ambiguousLegacy?: boolean }).ambiguousLegacy);
+          const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
+          if (
+            !hasDir &&
+            !isAmb &&
+            (pathedKeysBySigBase.get(k)?.size ?? 0) === 1 &&
+            unpathedPrevCountBySigBase.get(k) === 1 &&
+            imported.some((inc) => `${inc.contentSignature}\0${inc.fileName.toLowerCase()}` === k)
+          ) {
+            return false;
+          }
+          return !imported.some((inc) => inc.datasetId === d.datasetId);
+        })
+        .map((d) => {
+          const hasDir = Boolean(d.sourcePath && d.sourcePath.replace(/\\/g, '/').includes('/'));
+          const k = `${d.contentSignature}\0${d.fileName.toLowerCase()}`;
+          return !hasDir && (pathedKeysBySigBase.get(k)?.size ?? 0) > 1
+            ? ({ ...d, ambiguousLegacy: true } as PittDataset)
+            : d;
+        });
       const nextDatasets = [...keptPrev, ...imported];
       datasetsRef.current = nextDatasets;
       setDatasets(nextDatasets);

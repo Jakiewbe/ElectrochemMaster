@@ -173,17 +173,10 @@ function auditStepBackground(
       tailSlopeAPerS = reg.slope;
       const tailWinSpan = Math.max(1e-9, tauS[n - 1] - tauS[tailStartIdx]);
       const driftAcrossTail = Math.abs(reg.slope) * tailWinSpan;
-      const nearZeroSlope = driftAcrossTail <= Math.max(0.025 * rawEndAbsA, 0.001 * rawPeakAbsA);
-      // Estimate short-time Cottrell scale M_ref = median(|I|*sqrt(tau)) so a semi-infinite t^-0.5 tail is never mistaken for steady background
-      const mSamples: number[] = [];
-      for (let k = initSkip; k < Math.min(n, initSkip + 8); k += 1) {
-        if (tauS[k] > 0) mSamples.push(Math.abs(rawCurrentA[k]) * Math.sqrt(tauS[k]));
-      }
-      const mShortRef = mSamples.length > 0 ? median(mSamples) : 0;
-      const tauEnd = tauS[n - 1] > 0 ? tauS[n - 1] : 0;
-      const collapsedBelowCottrell =
-        !(mShortRef > 0 && tauEnd > 0) || rawEndAbsA * Math.sqrt(tauEnd) <= 0.15 * mShortRef;
-      tailIsSteady = nearZeroSlope && rawEndAbsA <= 0.02 * rawPeakAbsA && collapsedBelowCottrell;
+      // On any zero-background Faradaic transient, relative drift over the last 12% of tau is >= (0.88^-0.5 - 1) = 6.60%;
+      // <= 5.0% accepts flat steady leakage currents (e.g. 5 uA) while never subtracting unrelaxed Faradaic tails.
+      const nearZeroSlope = rawEndAbsA > 0 && driftAcrossTail <= 0.05 * rawEndAbsA;
+      tailIsSteady = nearZeroSlope && rawEndAbsA <= 0.02 * rawPeakAbsA;
     }
   }
 

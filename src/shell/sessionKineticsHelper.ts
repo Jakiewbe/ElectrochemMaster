@@ -1,5 +1,5 @@
 import type { MainModule } from '../app/workbenchTypes';
-import { decodeHeaderPreview } from '../platform/fileClassification';
+import { classifyFileHeader, decodeHeaderPreview } from '../platform/fileClassification';
 import type { CvParsedCurve } from '../science/cv';
 import type { CyclingDataset } from '../science/cycling';
 import type { PittDataset } from '../science/pitt';
@@ -98,6 +98,26 @@ export function hasExplicitPittHeaderSignature(fileName: string, headerBytes: Ui
   );
 }
 
+export function hasGenuineEisTextHeader(fileName: string, headerBytes: Uint8Array): boolean {
+  if (!/\.(?:txt|csv|tsv)$/i.test(fileName)) return true;
+  const rawHead = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 65536))).toLowerCase();
+  const cleanHead = stripCommentNoteLines(rawHead);
+  return (
+    cleanHead.includes('freq/hz') ||
+    cleanHead.includes('frequency') ||
+    cleanHead.includes('|z|') ||
+    cleanHead.includes("z'") ||
+    cleanHead.includes('z"') ||
+    cleanHead.includes('re(z)') ||
+    cleanHead.includes('im(z)') ||
+    cleanHead.includes('z_real') ||
+    cleanHead.includes('zreal') ||
+    cleanHead.includes('a.c. impedance') ||
+    cleanHead.includes('nyquist') ||
+    cleanHead.includes('potentio electrochemical impedance') ||
+    cleanHead.includes('galvano electrochemical impedance')
+  );
+}
 export function hasExplicitCaHeaderSignature(fileName: string, headerBytes: Uint8Array): boolean {
   if (!/\.(mpt|txt|csv|tsv)$/i.test(fileName.toLowerCase())) return false;
   if (hasCyclerOrPulseStepSignature(fileName, headerBytes)) return false;
@@ -126,6 +146,8 @@ export interface KineticsImportGate {
   invalidateAll(): void;
   beginParse(callOrder: number): AbortSignal | null;
   canCommit(callOrder: number, signal?: AbortSignal | null): boolean;
+  canCommitImmediately(callOrder: number, signal?: AbortSignal | null): boolean;
+  waitNextGateChange(signal?: AbortSignal | null): Promise<void>;
   waitForCommitReady(callOrder: number, signal?: AbortSignal | null): Promise<boolean>;
 }
 
@@ -168,6 +190,24 @@ export function createKineticsImportGate(): KineticsImportGate {
     return false;
   };
 
+  const canCommitImmediately = (callOrder: number, signal?: AbortSignal | null): boolean =>
+    canCommit(callOrder, signal) && !hasNewerPending(callOrder);
+
+  const waitNextGateChange = (signal?: AbortSignal | null): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (signal?.aborted) {
+        resolve();
+        return;
+      }
+      const done = () => {
+        waiters.delete(done);
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      waiters.add(done);
+      signal?.addEventListener('abort', done, { once: true });
+    });
+
   return {
     reserveCallOrder() {
       seq += 1;
@@ -201,19 +241,14 @@ export function createKineticsImportGate(): KineticsImportGate {
       return controller.signal;
     },
     canCommit,
+    canCommitImmediately,
+    waitNextGateChange,
     async waitForCommitReady(callOrder: number, signal?: AbortSignal | null): Promise<boolean> {
-      while (canCommit(callOrder, signal) && hasNewerPending(callOrder)) {
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            waiters.delete(done);
-            signal?.removeEventListener('abort', done);
-            resolve();
-          };
-          waiters.add(done);
-          signal?.addEventListener('abort', done, { once: true });
-        });
+      while (!canCommitImmediately(callOrder, signal)) {
+        if (!canCommit(callOrder, signal)) return false;
+        await waitNextGateChange(signal);
       }
-      return canCommit(callOrder, signal);
+      return canCommitImmediately(callOrder, signal);
     },
   };
 }
@@ -231,10 +266,87 @@ export async function runGatedKineticsParseAndCommit(params: {
   const kinSignal = gate.beginParse(kinOrder);
   if (!kinSignal) return false;
   const parsedKin = await parseRoutedKineticsItems(items, getActiveSubTab(), kinSignal);
+  while (!gate.canCommitImmediately(kinOrder, kinSignal)) {
+    if (!gate.canCommit(kinOrder, kinSignal) || isStaleDataImport()) return false;
+    await gate.waitNextGateChange(kinSignal);
+  }
   if (isStaleDataImport()) return false;
-  if (!(await gate.waitForCommitReady(kinOrder, kinSignal)) || isStaleDataImport()) return false;
   onCommit(parsedKin);
   return hasImportedKineticsItems(parsedKin);
+}
+
+export async function classifyAndStageDroppedFiles(params: {
+  files: ReadonlyArray<File & { path?: string; webkitRelativePath?: string }>;
+  gate: KineticsImportGate;
+  kinOrder: number;
+  getActiveModule: () => MainModule;
+  getKineticsState: () => KineticsPersistedStateV1;
+  isStaleDataImport: () => boolean;
+}): Promise<{
+  eisCandidates: Array<{ name: string; bytes: Uint8Array }>;
+  ccCandidates: Array<{ name: string; bytes: Uint8Array }>;
+  pulseCandidates: File[];
+  kineticsCandidates: Array<{ name: string; bytes: Uint8Array; targetTab: KineticsSubTab }>;
+  projectCandidate: File | null;
+  unsupported: string[];
+}> {
+  const { files, gate, kinOrder, getActiveModule, getKineticsState, isStaleDataImport } = params;
+  const eisCandidates: Array<{ name: string; bytes: Uint8Array }> = [];
+  const ccCandidates: Array<{ name: string; bytes: Uint8Array }> = [];
+  const pulseCandidates: File[] = [];
+  const kineticsCandidates: Array<{ name: string; bytes: Uint8Array; targetTab: KineticsSubTab }> = [];
+  let projectCandidate: File | null = null;
+  const unsupported: string[] = [];
+  const bareSeen = new Map<string, number>();
+
+  for (const f of files) {
+    if (isStaleDataImport()) break;
+    let buf: Uint8Array;
+    try {
+      buf = new Uint8Array(await f.arrayBuffer());
+    } catch (err) {
+      if (isStaleDataImport()) break;
+      unsupported.push(`${f.name} (${err instanceof Error ? err.message : String(err)})`);
+      continue;
+    }
+    if (isStaleDataImport()) break;
+
+    const domain = classifyFileHeader(f.name, buf.subarray(0, 65536));
+    if (domain === 'eis') {
+      if (!hasGenuineEisTextHeader(f.name, buf)) {
+        const kinTab = shouldInterceptDropForKinetics(f.name, buf, getActiveModule());
+        if (kinTab) {
+          gate.claimKinetics(kinOrder);
+          kineticsCandidates.push({
+            name: resolveDroppedFileImportName(f, bareSeen, buf, getKineticsState()),
+            bytes: buf,
+            targetTab: kinTab,
+          });
+          continue;
+        }
+      }
+      eisCandidates.push({ name: f.name, bytes: buf });
+    } else if (domain === 'cc') {
+      ccCandidates.push({ name: f.name, bytes: buf });
+    } else if (domain === 'project') {
+      projectCandidate = f;
+    } else {
+      const kinTab = shouldInterceptDropForKinetics(f.name, buf, getActiveModule());
+      if (kinTab) {
+        gate.claimKinetics(kinOrder);
+        kineticsCandidates.push({
+          name: resolveDroppedFileImportName(f, bareSeen, buf, getKineticsState()),
+          bytes: buf,
+          targetTab: kinTab,
+        });
+      } else if (domain === 'pulse') {
+        pulseCandidates.push(f);
+      } else {
+        unsupported.push(f.name);
+      }
+    }
+  }
+  return { eisCandidates, ccCandidates, pulseCandidates, kineticsCandidates, projectCandidate, unsupported };
 }
 
 export function mayBatchTouchKinetics(names: readonly string[]): boolean {
@@ -387,7 +499,7 @@ function isLegacySingleNameMatch(
 }
 
 function isUnambiguousLegacyMatch<
-  A extends { fileName: string; sourcePath?: string; contentSignature: string },
+  A extends { fileName: string; sourcePath?: string; contentSignature: string; ambiguousLegacy?: boolean },
   B extends { fileName: string; sourcePath?: string; contentSignature: string },
 >(
   oldItem: A,
@@ -395,6 +507,7 @@ function isUnambiguousLegacyMatch<
   allPrev: readonly A[],
   allIncoming: readonly B[],
 ): boolean {
+  if (oldItem.ambiguousLegacy) return false;
   if (!isLegacySingleNameMatch(
     oldItem.sourcePath,
     oldItem.fileName,
@@ -425,6 +538,23 @@ function isUnambiguousLegacyMatch<
   return incomingMatches.length === 1;
 }
 
+function hasAmbiguousPathedPeers<
+  A extends { fileName: string; sourcePath?: string; contentSignature: string },
+  B extends { fileName: string; sourcePath?: string; contentSignature: string },
+>(target: A, allPrev: readonly A[], allIncoming: readonly B[]): boolean {
+  if (target.sourcePath) return false;
+  const baseKey = fileBasenameKey(target.fileName);
+  const pathedKeys = new Set<string>();
+  for (const item of [...allPrev, ...allIncoming]) {
+    if (item.contentSignature !== target.contentSignature || fileBasenameKey(item.fileName) !== baseKey) {
+      continue;
+    }
+    const sp = (item.sourcePath ?? '').trim().replace(/\\/g, '/');
+    if (sp.includes('/')) pathedKeys.add(sp.toLowerCase());
+  }
+  return pathedKeys.size > 1;
+}
+
 function mergeKeyedDatasets<
   T extends { datasetId: string; fileName: string; sourcePath?: string; contentSignature: string },
   S extends { datasetId: string; contentSignature: string },
@@ -443,15 +573,21 @@ function mergeKeyedDatasets<
     };
   }
   const replacedKeys = new Set(incoming.map(datasetIdentityKey));
-  const nextList = prevList.filter((ds) => {
-    if (replacedKeys.has(datasetIdentityKey(ds))) return false;
-    // Retire an un-pathed legacy dataset ONLY on unambiguous 1-to-1 replacement
-    return !incoming.some(
-      (inc) =>
-        Boolean(inc.sourcePath && inc.sourcePath.replace(/\\/g, '/').includes('/')) &&
-        isUnambiguousLegacyMatch(ds, inc, prevList, incoming),
+  const nextList = prevList
+    .filter((ds) => {
+      if (replacedKeys.has(datasetIdentityKey(ds))) return false;
+      // Retire an un-pathed legacy dataset ONLY on unambiguous 1-to-1 replacement
+      return !incoming.some(
+        (inc) =>
+          Boolean(inc.sourcePath && inc.sourcePath.replace(/\\/g, '/').includes('/')) &&
+          isUnambiguousLegacyMatch(ds, inc, prevList, incoming),
+      );
+    })
+    .map((ds) =>
+      hasAmbiguousPathedPeers(ds, prevList, incoming)
+        ? ({ ...ds, ambiguousLegacy: true } as T)
+        : ds,
     );
-  });
 
   const nextSettings: Record<string, S> = { ...prevSettings };
   let nextSelected = prevSelectedId;
@@ -547,14 +683,20 @@ export function mergeImportedKineticsState(
   );
 
   const replacedCvKeys = new Set(imported.cvCurves.map(datasetIdentityKey));
-  const nextCv = prev.cvCurves.filter((c) => {
-    if (replacedCvKeys.has(datasetIdentityKey(c))) return false;
-    return !imported.cvCurves.some(
-      (inc) =>
-        Boolean(inc.sourcePath && inc.sourcePath.replace(/\\/g, '/').includes('/')) &&
-        isUnambiguousLegacyMatch(c, inc, prev.cvCurves, imported.cvCurves),
+  const nextCv = prev.cvCurves
+    .filter((c) => {
+      if (replacedCvKeys.has(datasetIdentityKey(c))) return false;
+      return !imported.cvCurves.some(
+        (inc) =>
+          Boolean(inc.sourcePath && inc.sourcePath.replace(/\\/g, '/').includes('/')) &&
+          isUnambiguousLegacyMatch(c, inc, prev.cvCurves, imported.cvCurves),
+      );
+    })
+    .map((c) =>
+      hasAmbiguousPathedPeers(c, prev.cvCurves, imported.cvCurves)
+        ? ({ ...c, ambiguousLegacy: true } as CvParsedCurve)
+        : c,
     );
-  });
 
   const migratedRawOverrides = { ...prev.cvScanRateOverrides };
   for (const curve of imported.cvCurves) {

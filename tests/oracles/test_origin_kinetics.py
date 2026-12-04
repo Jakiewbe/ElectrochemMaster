@@ -450,6 +450,34 @@ class KineticsOriginBridgeTest(unittest.TestCase):
         self.assertEqual(outer_rej_pitt["cot_fit_t"], [])
         self.assertEqual(outer_rej_pitt["eig_fit_t"], [])
 
+        # #15d-same-level-overall-rejected: qc_status="rejected" alongside short/long="pass" on same level must still suppress fit lines
+        for wrap_inner in (False, True):
+            base_fields = {
+                "qc_status": "rejected",
+                "short_qc_status": "pass",
+                "long_qc_status": "pass",
+                "tau_s": [1.0, 2.0, 3.0, 4.0],
+                "current_ma": [1.0, 0.7, 0.5, 0.35],
+                "i_sqrt_tau": [1.0, 0.99, 0.87, 0.70],
+                "ln_abs_i": [0.0, -0.35, -0.69, -1.05],
+                "cottrell_window_s": [1.0, 2.0],
+                "cottrell_plateau": 1.0,
+                "eigen_window_s": [3.0, 4.0],
+                "eigen_slope": -0.35,
+                "eigen_intercept": 0.4,
+            }
+            same_lvl = {"representative_step": base_fields} if wrap_inner else {
+                "qc_status": "rejected",
+                "short_qc_status": "pass",
+                "long_qc_status": "pass",
+                "representative_step": {k: v for k, v in base_fields.items() if k != "qc_status"},
+            }
+            extracted = _extract_pitt_rep_step(same_lvl)
+            self.assertIsNotNone(extracted)
+            assert extracted is not None
+            self.assertEqual(extracted["cot_fit_t"], [])
+            self.assertEqual(extracted["eig_fit_t"], [])
+
         # #15b: Cleared/rejected PITT eigenmode must NOT re-fit Cottrell tail
         rej_pitt = _extract_pitt_rep_step(
             {

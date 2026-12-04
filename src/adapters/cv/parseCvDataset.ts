@@ -684,7 +684,14 @@ const isChiCvText = (lines: readonly string[]): boolean => {
     .slice(0, 35)
     .filter((line) => !/^\s*(?:note|remark|comment|备注|说明)\s*[:=]/i.test(line))
     .join('\n');
-  return /(?:Cyclic Voltammetry|Linear Sweep Voltammetry)/i.test(head) || (/Scan Rate\s*\(\s*(?:(?:m|u|µ|μ)?V\/s)\s*\)\s*=/i.test(head) && /Potential\/m?V/i.test(head));
+  const hasChiTableHeader = lines
+    .slice(0, 80)
+    .some((l) => /^"?Potential\s*\/\s*m?V\b/i.test(l.trim()) && /\bCurrent\b/i.test(l.trim()));
+  return (
+    hasChiTableHeader &&
+    (/(?:Cyclic Voltammetry|Linear Sweep Voltammetry)/i.test(head) ||
+      /Scan Rate\s*(?:\(\s*(?:(?:m|u|µ|μ)?V\/s)\s*\))?\s*=/i.test(head))
+  );
 };
 
 function parseChiCvText(fileName: string, sourcePath: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
@@ -724,8 +731,7 @@ function parseChiCvText(fileName: string, sourcePath: string, fileHash: string, 
     if (densityCols.length > 0) throwCurrentDensityRejected(densityCols, fileName);
     throw new Error(`CHI 文本未找到绝对电流列 (Current/A|mA|uA): ${fileName}`);
   }
-  const ih = headers[iCol];
-  const iScale = ih.includes('/ma') ? 1e-3 : ih.includes('/ua') || ih.includes('/µa') || ih.includes('/μa') ? 1e-6 : ih.includes('/na') ? 1e-9 : 1;
+  const iScale = classifyCurrentScale(rawHeaders[iCol]) ?? 1;
   const tCol = headers.findIndex((h) => h.startsWith('time'));
   const tScale = tCol >= 0 && headers[tCol].includes('/ms') ? 1e-3 : 1;
 

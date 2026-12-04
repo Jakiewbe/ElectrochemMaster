@@ -94,7 +94,11 @@ function parseCurveOrdinal(curveId: string): number {
   return m ? Number(m[1]) : 0;
 }
 
-function isLegacySameCurveMatch(oldCurve: CvParsedCurve, newCurve: CvParsedCurve): boolean {
+function isLegacySameCurveMatch(
+  oldCurve: CvParsedCurve & { ambiguousLegacy?: boolean },
+  newCurve: CvParsedCurve,
+): boolean {
+  if (oldCurve.ambiguousLegacy) return false;
   if (oldCurve.curveId === newCurve.curveId) return false;
   if (oldCurve.sourcePath) return false;
   if (oldCurve.contentSignature !== newCurve.contentSignature) return false;
@@ -167,12 +171,27 @@ export function mergeImportedCvCurves(
 ): CvParsedCurve[] {
   if (importedCurves.length === 0) return [...prevCurves];
   const replacedFileKeys = new Set(importedCurves.map((c) => normalizeCvFileKey(c)));
-  const retained = prevCurves.filter((c) => {
-    if (replacedFileKeys.has(normalizeCvFileKey(c))) return false;
-    return !importedCurves.some((nc) =>
-      isGloballyUnambiguousLegacyCurveMatch(c, nc, prevCurves, importedCurves),
-    );
-  });
+  const retained = prevCurves
+    .filter((c) => {
+      if (replacedFileKeys.has(normalizeCvFileKey(c))) return false;
+      return !importedCurves.some((nc) =>
+        isGloballyUnambiguousLegacyCurveMatch(c, nc, prevCurves, importedCurves),
+      );
+    })
+    .map((c) => {
+      if (c.sourcePath) return c;
+      const ord = parseCurveOrdinal(c.curveId);
+      const baseLower = extractCvBaseName(c.fileName).toLowerCase();
+      const pathedSameSig = new Set<string>();
+      for (const item of [...prevCurves, ...importedCurves]) {
+        if (item.contentSignature !== c.contentSignature) continue;
+        if (parseCurveOrdinal(item.curveId) !== ord) continue;
+        if (extractCvBaseName(item.fileName).toLowerCase() !== baseLower) continue;
+        const sp = (item.sourcePath ?? '').trim().replace(/\\/g, '/');
+        if (sp.includes('/')) pathedSameSig.add(sp.toLowerCase());
+      }
+      return pathedSameSig.size > 1 ? ({ ...c, ambiguousLegacy: true } as CvParsedCurve) : c;
+    });
   const byId = new Map(retained.map((c) => [c.curveId, c]));
   for (const nextC of importedCurves) {
     byId.set(nextC.curveId, nextC);

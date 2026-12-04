@@ -590,19 +590,19 @@ def _extract_pitt_rep_step(pitt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     def _rep_explicit_none(*keys: str) -> bool:
         return any((k in src and src[k] is None) for src in rep_sources for k in keys)
 
-    def _branch_is_rejected(specific_keys: Tuple[str, ...]) -> bool:
+    def _branch_is_rejected(specific_keys: Tuple[str, ...], sibling_keys: Tuple[str, ...]) -> bool:
         for src in rep_sources:
-            spec_val = _pick(src, *specific_keys)
-            if spec_val is not None:
-                if str(spec_val).strip().lower() == "rejected":
-                    return True
-            else:
-                gen_val = _pick(src, "qc_status", "qcStatus")
-                if gen_val is not None and str(gen_val).strip().lower() == "rejected":
+            spec_str = str(_pick(src, *specific_keys) or "").strip().lower()
+            if spec_str == "rejected":
+                return True
+            gen_str = str(_pick(src, "qc_status", "qcStatus") or "").strip().lower()
+            if gen_str == "rejected":
+                sib_str = str(_pick(src, *sibling_keys) or "").strip().lower()
+                if not (spec_str == "pass" and sib_str == "rejected"):
                     return True
         return False
 
-    short_rejected = _branch_is_rejected(("short_qc_status", "shortQcStatus"))
+    short_rejected = _branch_is_rejected(("short_qc_status", "shortQcStatus"), ("long_qc_status", "longQcStatus"))
     explicit_no_cot = short_rejected or _rep_explicit_none(
         "cottrell_window_s",
         "cottrellWindowS",
@@ -635,7 +635,7 @@ def _extract_pitt_rep_step(pitt: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         cot_fit_y = [plateau_val, plateau_val]
 
     # Eigenmode long-time linear fit
-    long_rejected = _branch_is_rejected(("long_qc_status", "longQcStatus"))
+    long_rejected = _branch_is_rejected(("long_qc_status", "longQcStatus"), ("short_qc_status", "shortQcStatus"))
     explicit_no_eig = long_rejected or _rep_explicit_none(
         "eigen_window_s",
         "eigenWindowS",
@@ -905,4 +905,3 @@ def _build_pitt_section(
         built += 1
 
     return built
-
