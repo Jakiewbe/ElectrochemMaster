@@ -183,26 +183,28 @@ pub(super) fn compute_parameter_uncertainty<M: CircuitEval + ?Sized>(
     let mut valid_corr = unident.iter().any(|&u| u) && n_par >= 2;
 
     if m_id > 0 {
-        let mut sub_jtj = vec![vec![0.0f64; m_id]; m_id];
-        let mut max_diag = 0.0f64;
+        // Scale-invariant covariance inversion: normalize identifiable Gram submatrix by its
+        // diagonal square-roots (`g_hat[a][b] = g[a][b] / (scale[a] * scale[b])`, `g_hat[a][a] == 1`)
+        // so parameters spanning 15+ orders of magnitude (e.g. `R ~ 1e3 Ohm` alongside `C ~ 1e-6 F`
+        // where `J_C^T J_C ~ 1e19`) never cross-contaminate one another's ridge regularization.
+        let scales: Vec<f64> = (0..m_id)
+            .map(|a| jtj[ident_idx[a]][ident_idx[a]].abs().max(1e-30).sqrt())
+            .collect();
+        let mut corr_gram = vec![vec![0.0f64; m_id]; m_id];
         for a in 0..m_id {
             for b in 0..m_id {
-                sub_jtj[a][b] = jtj[ident_idx[a]][ident_idx[b]];
+                corr_gram[a][b] = jtj[ident_idx[a]][ident_idx[b]] / (scales[a] * scales[b]);
             }
-            max_diag = max_diag.max(sub_jtj[a][a].abs());
-        }
-        let ridge = (max_diag * 1e-12).max(1e-18);
-        for a in 0..m_id {
-            sub_jtj[a][a] += (sub_jtj[a][a].abs() * 1e-10).max(ridge);
+            corr_gram[a][a] += 1e-12;
         }
 
         let mut inv = vec![vec![0.0f64; m_id]; m_id];
         for col in 0..m_id {
             let mut rhs = vec![0.0f64; m_id];
             rhs[col] = 1.0;
-            let sol = solve_linear_system(&sub_jtj, &rhs);
+            let sol = solve_linear_system(&corr_gram, &rhs);
             for row in 0..m_id {
-                inv[row][col] = sol[row];
+                inv[row][col] = sol[row] / (scales[row] * scales[col]);
             }
         }
 

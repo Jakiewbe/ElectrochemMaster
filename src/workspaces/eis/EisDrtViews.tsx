@@ -22,6 +22,7 @@ export interface EisDrtCanvasProps {
   drtMode: DrtEngineMode;
   nativeDrtEntries: NativeDrtEntry[];
   nativeDrtResults: NativeDrtResult[];
+  currentDrtOptionTag?: string;
   matlabResult: MatlabDrtResult | null;
   matlabLambda: string;
   selected: SpectrumData;
@@ -52,6 +53,7 @@ export function EisDrtCanvas({
   drtMode,
   nativeDrtEntries,
   nativeDrtResults,
+  currentDrtOptionTag,
   matlabResult,
   matlabLambda,
   selected,
@@ -62,6 +64,10 @@ export function EisDrtCanvas({
   currentExcludedSet,
   onToggleEqualAspect,
 }: EisDrtCanvasProps) {
+  const hasStaleNativeDrt =
+    drtMode === 'native' &&
+    currentDrtOptionTag !== undefined &&
+    nativeDrtEntries.some((e) => e.optionTag !== currentDrtOptionTag);
   const matlabCurvesAsNative: NativeDrtResult[] =
     drtMode === 'matlab' && matlabResult?.curves?.length
       ? matlabResult.curves.map((c) => ({
@@ -82,6 +88,14 @@ export function EisDrtCanvas({
 
   return (
     <div key="drt" className="ecm-view-panel">
+      {hasStaleNativeDrt && (
+        <div className="ecm-section-box ecm-banner--stale" style={{ marginBottom: 12 }}>
+          <strong className="ecm-status-text--warn">DRT 反演参数已修改 · 待重新计算</strong>
+          <p className="ecm-diag-note" style={{ margin: '4px 0 0' }}>
+            右侧正则化、网格密度或电感模式已变更，下方曲线仍为旧配置结果，请点击「计算内置 DRT」更新。
+          </p>
+        </div>
+      )}
       {activeDrtCurves.length > 0 ? (
         <>
           <NativeDrtChart

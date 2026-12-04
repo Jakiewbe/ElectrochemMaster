@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import {
   ComplexCapacitanceChart,
@@ -6,6 +6,7 @@ import {
   type CapacitanceUnitMode,
 } from '../../components/eis/ComplexCapacitanceChart';
 import { SlidingIndicator, useSlidingIndicator } from '../../components/ui/motionPrimitives';
+import { spectrumContentSignature, spectrumKey } from '../../eis/spectrumState';
 import type { FitOutcome, SpectrumData } from '../../eis/types';
 import { saveBlobWithNativeDialog } from '../../platform/nativeFiles';
 import type { XlsxCellValue, XlsxSheet } from '../../platform/xlsx';
@@ -26,6 +27,7 @@ export type WorkbookSheetInput = XlsxSheet;
 
 export interface EisDerivedState {
   subView: EisDerivedSubView;
+  contentSig?: string;
   warburgFMinHz: string; warburgFMaxHz: string; warburgMode: WarburgDiffusivityMode;
   electronCount: string; temperatureC: string;
   concentrationValue: string; concentrationUnit: ConcentrationUnit;
@@ -63,8 +65,25 @@ export function createDefaultEisDerivedState(
 ): EisDerivedState {
   return {
     ...DEFAULT_EIS_DERIVED_STATE,
+    contentSig: spectrum ? spectrumContentSignature(spectrum) : undefined,
     warburgFMaxHz: pickLowFreqQuarterMaxHz(spectrum),
   };
+}
+
+export function resolveSpectrumDerivedState(
+  derivedStateByKey: Readonly<Record<string, EisDerivedState>>,
+  spectrum: SpectrumData | null,
+  fit: FitOutcome | null,
+): EisDerivedState {
+  if (!spectrum) return createDefaultEisDerivedState(null, fit);
+  const key = spectrumKey(spectrum);
+  const saved = derivedStateByKey[key];
+  if (!saved) return createDefaultEisDerivedState(spectrum, fit);
+  const liveSig = spectrumContentSignature(spectrum);
+  if (saved.contentSig && saved.contentSig !== liveSig) {
+    return createDefaultEisDerivedState(spectrum, fit);
+  }
+  return saved;
 }
 
 function parseFiniteNum(raw: string): number | null {
@@ -490,6 +509,13 @@ export function EisDerivedInspector({
 }: EisDerivedInspectorProps) {
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [exporting, setExporting] = useState(false);
   const ev = useMemo(
     () => (spectrum ? evaluateEisDerivedBundle({ spectrum, fit, isFitDirty, excludedIndices, state }) : null),
@@ -502,6 +528,7 @@ export function EisDerivedInspector({
   const handleExport = async () => {
     if (!spectrum || !ev) return;
     const startedEpoch = projectEpochRef.current;
+    const canContinue = () => mountedRef.current && projectEpochRef.current === startedEpoch;
     const sheets = buildEisDerivedWorkbookSheets({ spectrum, fit, isFitDirty, excludedIndices, state, evaluation: ev });
     if (onExportWorkbook) {
       onExportWorkbook(sheets);
@@ -510,9 +537,9 @@ export function EisDerivedInspector({
     try {
       setExporting(true);
       const { createXlsxWorkbook } = await import('../../platform/xlsx');
-      if (projectEpochRef.current !== startedEpoch) return;
+      if (!canContinue()) return;
       const blob = await createXlsxWorkbook(sheets);
-      if (projectEpochRef.current !== startedEpoch) return;
+      if (!canContinue()) return;
       const base = shortEisName(spectrum.metadata.file_path).replace(/\.[^.]+$/, '');
       const saved = await saveBlobWithNativeDialog(
         `${base}_eis_derived.xlsx`,
@@ -520,16 +547,16 @@ export function EisDerivedInspector({
         'Excel Workbook',
         undefined,
         undefined,
-        () => projectEpochRef.current === startedEpoch,
+        canContinue,
       );
-      if (projectEpochRef.current !== startedEpoch) return;
+      if (!canContinue()) return;
       if (saved) onNotify?.(`已导出派生量工作簿: ${saved}`, 'ok');
     } catch (err) {
-      if (projectEpochRef.current === startedEpoch) {
+      if (canContinue()) {
         onNotify?.(`导出派生量工作簿失败: ${String(err)}`, 'err');
       }
     } finally {
-      setExporting(false);
+      if (mountedRef.current) setExporting(false);
     }
   };
 

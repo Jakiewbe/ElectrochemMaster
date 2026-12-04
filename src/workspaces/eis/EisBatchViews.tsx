@@ -25,6 +25,8 @@ export interface EisBatchCanvasProps {
   spectra: SpectrumData[];
   liveBatchItems: LiveBatchRowItem[];
   nativeDrtByIdentity: Record<string, NativeDrtResult>;
+  nativeDrtTagByIdentity?: Record<string, string>;
+  currentDrtOptionTag?: string;
   voltageOverrides: Record<string, string>;
   trendXAxisMode: TrendXAxisMode;
   trendParams: string[];
@@ -36,10 +38,26 @@ export interface EisBatchCanvasProps {
   onInspectSingle: (idx: number) => void;
 }
 
+export function resolveBatchDrtDisplayState(
+  nativeDrtByIdentity: Record<string, NativeDrtResult>,
+  nativeDrtTagByIdentity: Record<string, string> | undefined,
+  identity: string,
+  currentDrtOptionTag?: string,
+): { row: NativeDrtResult | null; isStale: boolean } {
+  const raw = nativeDrtByIdentity[identity] ?? null;
+  if (!raw) return { row: null, isStale: false };
+  if (currentDrtOptionTag !== undefined && nativeDrtTagByIdentity?.[identity] !== currentDrtOptionTag) {
+    return { row: null, isStale: true };
+  }
+  return { row: raw, isStale: false };
+}
+
 export function EisBatchCanvas({
   spectra,
   liveBatchItems,
   nativeDrtByIdentity,
+  nativeDrtTagByIdentity,
+  currentDrtOptionTag,
   voltageOverrides,
   trendXAxisMode,
   trendParams,
@@ -139,9 +157,15 @@ export function EisBatchCanvas({
                         ? 'ecm-status-text--err'
                         : undefined;
                 const condTag = formatSpectrumConditionTag(it.coords, it.potential);
-                const drtRow = nativeDrtByIdentity[spectrumDrtIdentity(it.spectrum)];
-                const p1 = drtRow?.peaks?.[0];
-                const p2 = drtRow?.peaks?.[1];
+                const drtId = spectrumDrtIdentity(it.spectrum);
+                const drtDisp = resolveBatchDrtDisplayState(
+                  { [drtId]: nativeDrtByIdentity[spectrumDrtIdentity(it.spectrum)] } as Record<string, NativeDrtResult>,
+                  nativeDrtTagByIdentity,
+                  drtId,
+                  currentDrtOptionTag,
+                );
+                const p1 = drtDisp.row?.peaks?.[0];
+                const p2 = drtDisp.row?.peaks?.[1];
                 return (
                   <tr
                     key={it.key}
@@ -183,7 +207,7 @@ export function EisBatchCanvas({
                     <td className="is-num">{fmtEisVal(it.fit?.parameters.Rct, 4)}</td>
                     <td className="is-num">{fmtEisVal(it.fit?.parameters.Wo_R, 4)}</td>
                     <td className="is-num">{fmtEisVal(it.fit?.statistics.chi2_reduced, 3)}</td>
-                    <td className="is-num">{p1 ? fmtEisVal(p1.tau_s, 3) : '—'}</td>
+                    <td className="is-num">{p1 ? fmtEisVal(p1.tau_s, 3) : drtDisp.isStale ? <span className="ecm-status-text--warn" title="DRT 反演参数已修改，请重新运行 DRT">待重算</span> : '—'}</td>
                     <td className="is-num">{p1 ? fmtEisVal(p1.area_r_ohm, 3) : '—'}</td>
                     <td className="is-num">{p2 ? fmtEisVal(p2.tau_s, 3) : '—'}</td>
                     <td className="is-num">{p2 ? fmtEisVal(p2.area_r_ohm, 3) : '—'}</td>
@@ -456,42 +480,27 @@ export function EisBatchInspector({
           {selected && (
             <div className="ecm-stack">
               <NyquistChart
-                spectrum={selected}
-                fit={currentFit}
-                splitIndices={activeSplits}
-                canAdjustSplits={false}
-                equalAspect={equalAspect}
-                onToggleEqualAspect={onToggleEqualAspect}
-                fitsByKey={fitsByKey}
-                excludedIndices={currentExcludedSet}
-                compact
+                spectrum={selected} fit={currentFit} splitIndices={activeSplits}
+                canAdjustSplits={false} equalAspect={equalAspect} onToggleEqualAspect={onToggleEqualAspect}
+                fitsByKey={fitsByKey} excludedIndices={currentExcludedSet} compact
               />
               <div className="ecm-section-box">
                 <div className="ecm-section-head">
                   <strong title={selected.metadata.file_path} style={{ fontSize: 12 }}>
-                    #{selectedIdx !== null ? selectedIdx + 1 : 1}{' '}
-                    {shortEisName(selected.metadata.file_path)}
+                    #{selectedIdx !== null ? selectedIdx + 1 : 1} {shortEisName(selected.metadata.file_path)}
                   </strong>
-                  <button
-                    type="button"
-                    className="ecm-chip-btn is-active"
-                    onClick={onSwitchToSingle}
-                  >
+                  <button type="button" className="ecm-chip-btn is-active" onClick={onSwitchToSingle}>
                     进入单谱精调
                   </button>
                 </div>
                 {currentFit ? (
                   <div className="ecm-stat-inline">
                     <span>Rs={fmtEisVal(currentFit.parameters.Rs, 3)}Ω</span>
-                    {currentFit.parameters.Rsei !== undefined && (
-                      <span>Rsei={fmtEisVal(currentFit.parameters.Rsei, 3)}Ω</span>
-                    )}
+                    {currentFit.parameters.Rsei !== undefined && <span>Rsei={fmtEisVal(currentFit.parameters.Rsei, 3)}Ω</span>}
                     <span>Rct={fmtEisVal(currentFit.parameters.Rct, 3)}Ω</span>
                   </div>
                 ) : (
-                  <p className="ecm-diag-note">
-                    该谱尚未拟合，可点击上方「批量拟合队列」或进入单谱拟合。
-                  </p>
+                  <p className="ecm-diag-note">该谱尚未拟合，可点击上方「批量拟合队列」或进入单谱拟合。</p>
                 )}
               </div>
             </div>

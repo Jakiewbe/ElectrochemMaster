@@ -414,6 +414,45 @@ fn custom_circuit_primitives_inductance_retention_syntax_errors_and_c_brug_guard
     ambig_map.insert("C1".to_string(), 1.0e-5);
     assert!(comp_ambig.effective_capacitance_metrics(&ambig_map).is_empty());
 
+    // Associative parenthesization equivalence: `(R0+L1)+parallel(R1,R2,Q1)` and `R0+L1+((R1||R2)||Q1)`
+    // must extract identical effective capacitance & Brug metrics to `R0+L1+parallel(R1,R2,Q1)`!
+    let mut assoc_map = HashMap::new();
+    assoc_map.insert("R0".to_string(), 10.0);
+    assoc_map.insert("L1".to_string(), 1.5e-6);
+    assoc_map.insert("R1".to_string(), 100.0);
+    assoc_map.insert("R2".to_string(), 100.0);
+    assoc_map.insert("Q1_T".to_string(), 1.0e-4);
+    assoc_map.insert("Q1_P".to_string(), 0.80);
+    let m_base = CompiledCircuit::parse("custom:R0+L1+parallel(R1,R2,Q1)").unwrap().effective_capacitance_metrics(&assoc_map);
+    let m_grp_s = CompiledCircuit::parse("custom:(R0+L1)+parallel(R1,R2,Q1)").unwrap().effective_capacitance_metrics(&assoc_map);
+    let m_grp_p = CompiledCircuit::parse("custom:R0+L1+((R1||R2)||Q1)").unwrap().effective_capacitance_metrics(&assoc_map);
+    assert_eq!(m_base.len(), 4);
+    for key in ["c_eff_f", "c_brug_f", "tau_eff_s", "fc_hz"] {
+        assert!((m_base[key] - m_grp_s[key]).abs() < 1e-18, "mismatch on {key} for (R0+L1)");
+        assert!((m_base[key] - m_grp_p[key]).abs() < 1e-18, "mismatch on {key} for ((R1||R2)||Q1)");
+    }
+
+    // Scale-invariant 95% CI on `custom:R0+C1` (omega = 500..=1500 step 50, zr = 1000 + 10*sin(i), C1 = 1 uF):
+    // Orthogonal columns spanning 19 orders of magnitude in J^T J must NOT crush R0's CI (~2.19 Ohm)!
+    let mut ci_freqs = Vec::new();
+    let mut ci_zr = Vec::new();
+    let mut ci_zi = Vec::new();
+    for (i, w_int) in (500..=1500).step_by(50).enumerate() {
+        let w = w_int as f64;
+        ci_freqs.push(w / (2.0 * PI));
+        ci_zr.push(1000.0 + 10.0 * (i as f64).sin());
+        ci_zi.push(-1.0 / (w * 1.0e-6));
+    }
+    let ci_spec = make_spectrum("scale_ci.txt", ci_freqs, ci_zr, ci_zi);
+    let ci_fit = fit_spectrum(&ci_spec, "custom:R0+C1");
+    assert!(ci_fit.status == "ok" || ci_fit.status == "warn", "msg={}", ci_fit.message);
+    let (r0_lo, r0_hi) = ci_fit.confidence_intervals["R0"];
+    let r0_half = 0.5 * (r0_hi - r0_lo);
+    assert!(
+        (r0_half - 2.19).abs() < 0.15,
+        "R0 95% CI half-width={r0_half:.4} Ohm (expected ~2.19 Ohm, never crushed to ~0.002 Ohm)"
+    );
+
     // 5. Illegal syntax, unmatched brackets, unknown elements, duplicate IDs, >16 elements, and DOF shortage
     for bad_expr in [
         "custom:   ",
@@ -507,6 +546,22 @@ fn l_drt_recovers_series_inductance_and_double_relaxation_peaks() {
 
     assert_eq!(res.inductance_mode, 2);
     assert_eq!(res.lambda_source, "manual");
+
+    // Explicit manual mode with non-positive or missing lambda must return Err instead of silently using 1e-3!
+    for bad_lam in [None, Some(0.0), Some(-1e-3), Some(f64::NAN)] {
+        let bad_res = compute_native_drt_configured(
+            &spec,
+            &NativeDrtOptions {
+                lambda_reg: bad_lam,
+                lambda_mode: Some("manual".to_string()),
+                points_per_decade: 20,
+                high_precision: false,
+                fwhm_coeff: 0.5,
+                inductance_mode: 1,
+            },
+        );
+        assert!(bad_res.is_err(), "expected Err for manual lambda={bad_lam:?}");
+    }
     assert!(
         (res.l_henry - l_true).abs() / l_true < 0.03,
         "recovered L={:.4e} H, expected {:.4e} H",

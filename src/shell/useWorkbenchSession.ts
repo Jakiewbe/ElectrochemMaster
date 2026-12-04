@@ -150,6 +150,7 @@ export function useWorkbenchSession({
       setEisFitsByKey(dropStaleKeys);
       setEisDirtyByKey(dropStaleKeys);
       setEisLinKkByKey(dropStaleKeys);
+      setEisDerivedStateByKey(dropStaleKeys);
     }
     if (isTauriRuntime()) {
       setEisAutoFitBatch({

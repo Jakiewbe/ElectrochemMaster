@@ -2,43 +2,18 @@
 import { FilePlus2, FolderOpen, LoaderCircle, Sparkles, Waves } from 'lucide-react';
 import type { NotifyOptions } from '../app/workbenchTypes';
 import type { TrendXAxisMode } from '../components/eis/BatchEisTrendChart';
+import { SlidingIndicator, useSlidingIndicator } from '../components/ui/motionPrimitives';
 import {
-  SlidingIndicator,
-  useSlidingIndicator,
-} from '../components/ui/motionPrimitives';
-import {
-  computeNativeDrt,
-  fitBatchWithSpecs,
-  fitSpectrum,
-  inspectSpectrum,
-  parseEisBytes,
-  pickAndParseEisFiles,
-  pickAndParseEisFolder,
-  runLinKk,
+  computeNativeDrt, fitBatchWithSpecs, fitSpectrum, inspectSpectrum,
+  parseEisBytes, pickAndParseEisFiles, pickAndParseEisFolder, runLinKk,
 } from '../eis/bridge';
 import {
-  buildBatchSpecs,
-  canonicalSpectrumPathKey,
-  computeActiveFitPointMask,
-  countActiveFitPoints,
-  defaultBatchConfig,
-  defaultSpectrumSettings,
-  deriveLiveBatchItems,
-  expectedSplitCountForModel,
-  getSpectrumFitBadgeState,
-  getSpectrumSettings,
-  hasCanonicalSpectrumConflict,
-  inferDefaultTrendXAxisMode,
-  mergeSafeFitResults,
-  mergeUniqueSpectra,
-  normalizeIndices,
-  normalizeManualSplits,
-  resolveSpectrumPotential,
-  serializeSpectrumSettings,
-  sortSpectraList,
-  spectrumContentSignature,
-  spectrumKey,
-  type QueueSortMode,
+  buildBatchSpecs, canonicalSpectrumPathKey, computeActiveFitPointMask, countActiveFitPoints,
+  defaultBatchConfig, defaultSpectrumSettings, deriveLiveBatchItems, expectedSplitCountForModel,
+  getSpectrumFitBadgeState, getSpectrumSettings, hasCanonicalSpectrumConflict,
+  inferDefaultTrendXAxisMode, mergeSafeFitResults, mergeUniqueSpectra, normalizeIndices,
+  normalizeManualSplits, resolveSpectrumPotential, serializeSpectrumSettings,
+  sortSpectraList, spectrumContentSignature, spectrumKey, type QueueSortMode,
 } from '../eis/spectrumState';
 import type {
   EisBatchConfig,
@@ -67,7 +42,7 @@ import { EisBatchCanvas, EisBatchInspector } from './eis/EisBatchViews';
 import {
   EisDerivedCanvas,
   EisDerivedInspector,
-  createDefaultEisDerivedState,
+  resolveSpectrumDerivedState,
   type EisDerivedState,
 } from './eis/EisDerivedViews';
 import { EisDrtCanvas, EisDrtInspector } from './eis/EisDrtViews';
@@ -225,6 +200,11 @@ export function EisWorkbench({
   const [nativeDrtByIdentity, setNativeDrtByIdentity] = useState<Record<string, NativeDrtResult>>(
     {},
   );
+  const [nativeDrtTagByIdentity, setNativeDrtTagByIdentity] = useState<Record<string, string>>({});
+  const currentDrtOptionTag = useMemo(
+    () => buildDrtOptionTag(drtPpd, drtLambdaMode, drtManualLambda, drtInductanceMode),
+    [drtPpd, drtLambdaMode, drtManualLambda, drtInductanceMode],
+  );
   const nativeDrtResults = useMemo(
     () => nativeDrtEntries.map((entry) => entry.result),
     [nativeDrtEntries],
@@ -255,6 +235,7 @@ export function EisWorkbench({
   const nativeDrtByIdentityRef = useRef(nativeDrtByIdentity);
   nativeDrtByIdentityRef.current = nativeDrtByIdentity;
   const nativeDrtTagByIdentityRef = useRef<Record<string, string>>({});
+  nativeDrtTagByIdentityRef.current = nativeDrtTagByIdentity;
   const drtCacheMetaRef = useRef<string>('');
   const drtRunSeqRef = useRef(0);
   const lastConsumedAutoFitTokenRef = useRef<number>(0);
@@ -265,6 +246,7 @@ export function EisWorkbench({
       const liveIdentities = new Set(spectraRef.current.map(spectrumDrtIdentity));
       const entries: NativeDrtEntry[] = [];
       const patch: Record<string, NativeDrtResult> = {};
+      const tagPatch: Record<string, string> = {};
       targets.forEach((sp, i) => {
         const result = results[i];
         if (!result) return;
@@ -272,11 +254,13 @@ export function EisWorkbench({
         if (!liveIdentities.has(identity)) return;
         entries.push({ identity, key: spectrumKey(sp), result, optionTag });
         patch[identity] = result;
+        tagPatch[identity] = optionTag;
         nativeDrtTagByIdentityRef.current[identity] = optionTag;
       });
       setNativeDrtEntries(entries);
       if (Object.keys(patch).length > 0) {
         setNativeDrtByIdentity((prev) => ({ ...prev, ...patch }));
+        setNativeDrtTagByIdentity((prev) => ({ ...prev, ...tagPatch }));
       }
       return { entries, allTargetsStillLive: entries.length === targets.length };
     },
@@ -314,6 +298,7 @@ export function EisWorkbench({
     drtRunSeqRef.current += 1;
     setNativeDrtEntries([]);
     setNativeDrtByIdentity({});
+    setNativeDrtTagByIdentity({});
     setBatchErrorsByKey({});
     setInternalDerivedByKey({});
     setCopiedSummary(false);
@@ -554,11 +539,12 @@ export function EisWorkbench({
         setDirtyByKey(dropAdded);
         setLinKkByKey(dropAdded);
         setBatchErrorsByKey(dropAdded);
+        setDerivedStateByKey(dropAdded);
         setSelectedKeyState(spectrumKey(addedSpectra[0]));
       }
       return { addedSpectra, skippedCount: res.skippedCount };
     },
-    [setSpectra, setFitsByKey, setDirtyByKey, setLinKkByKey],
+    [setSpectra, setFitsByKey, setDirtyByKey, setLinKkByKey, setDerivedStateByKey],
   );
 
   // Handlers: Import (duplicate-safe & epoch-guarded)
@@ -672,7 +658,9 @@ export function EisWorkbench({
     const snapDirty = dirtyByKey[k];
     const snapLinKk = linKkByKey[k];
     const snapErr = batchErrorsByKey[k];
+    const snapDerived = derivedStateByKey[k];
     const snapDrtById = nativeDrtByIdentity[removedIdentity];
+    const snapDrtTag = nativeDrtTagByIdentity[removedIdentity];
     const snapDrtEntryIdx = nativeDrtEntries.findIndex((e) => e.identity === removedIdentity);
     const snapDrtEntry = snapDrtEntryIdx >= 0 ? nativeDrtEntries[snapDrtEntryIdx] : undefined;
     const snapDrtCacheMeta = drtCacheMetaRef.current;
@@ -690,6 +678,7 @@ export function EisWorkbench({
     setDirtyByKey(dropKey);
     setLinKkByKey(dropKey);
     setBatchErrorsByKey(dropKey);
+    setDerivedStateByKey(dropKey);
     setOverlayKeys((prev) => prev.filter((x) => x !== k));
     setNativeDrtByIdentity((prev) => {
       if (!(removedIdentity in prev)) return prev;
@@ -697,6 +686,13 @@ export function EisWorkbench({
       delete next[removedIdentity];
       return next;
     });
+    setNativeDrtTagByIdentity((prev) => {
+      if (!(removedIdentity in prev)) return prev;
+      const next = { ...prev };
+      delete next[removedIdentity];
+      return next;
+    });
+    delete nativeDrtTagByIdentityRef.current[removedIdentity];
     setNativeDrtEntries((prev) => prev.filter((e) => e.identity !== removedIdentity));
     drtCacheMetaRef.current = '';
     setSelectedKeyState(neighbor ? spectrumKey(neighbor) : null);
@@ -720,9 +716,14 @@ export function EisWorkbench({
         if (snapDirty !== undefined) setDirtyByKey((prev) => ({ ...prev, [k]: snapDirty }));
         if (snapLinKk) setLinKkByKey((prev) => ({ ...prev, [k]: snapLinKk }));
         if (snapErr) setBatchErrorsByKey((prev) => ({ ...prev, [k]: snapErr }));
+        if (snapDerived) setDerivedStateByKey((prev) => ({ ...prev, [k]: snapDerived }));
         if (wasInOverlay) setOverlayKeys((prev) => (prev.includes(k) ? prev : [...prev, k]));
         if (snapDrtById) {
           setNativeDrtByIdentity((prev) => ({ ...prev, [removedIdentity]: snapDrtById }));
+          if (snapDrtTag) {
+            nativeDrtTagByIdentityRef.current[removedIdentity] = snapDrtTag;
+            setNativeDrtTagByIdentity((prev) => ({ ...prev, [removedIdentity]: snapDrtTag }));
+          }
         }
         if (snapDrtEntry) {
           setNativeDrtEntries((prev) => {
@@ -751,9 +752,11 @@ export function EisWorkbench({
       dirtyByKey: { ...dirtyByKey },
       linKkByKey: { ...linKkByKey },
       batchErrorsByKey: { ...batchErrorsByKey },
+      derivedStateByKey: { ...derivedStateByKey },
       overlayKeys: [...overlayKeys],
       nativeDrtEntries: [...nativeDrtEntries],
       nativeDrtByIdentity: { ...nativeDrtByIdentity },
+      nativeDrtTagByIdentity: { ...nativeDrtTagByIdentity },
       drtCacheMeta: drtCacheMetaRef.current,
       selectedKeyState,
     };
@@ -763,9 +766,12 @@ export function EisWorkbench({
     setDirtyByKey({});
     setLinKkByKey({});
     setBatchErrorsByKey({});
+    setDerivedStateByKey({});
     setOverlayKeys([]);
     setNativeDrtEntries([]);
     setNativeDrtByIdentity({});
+    setNativeDrtTagByIdentity({});
+    nativeDrtTagByIdentityRef.current = {};
     drtCacheMetaRef.current = '';
     setSelectedKeyState(null);
     onNotify(`已清空全部 ${snap.spectra.length} 张 EIS 谱图队列`, 'info', {
@@ -791,22 +797,30 @@ export function EisWorkbench({
         setDirtyByKey((prev) => ({ ...pickSafeMap(snap.dirtyByKey), ...prev }));
         setLinKkByKey((prev) => ({ ...pickSafeMap(snap.linKkByKey), ...prev }));
         setBatchErrorsByKey((prev) => ({ ...pickSafeMap(snap.batchErrorsByKey), ...prev }));
+        setDerivedStateByKey((prev) => ({ ...pickSafeMap(snap.derivedStateByKey), ...prev }));
         setOverlayKeys((prev) => [
           ...new Set([...prev, ...snap.overlayKeys.filter((k) => isCanonFree(k))]),
         ]);
         const safeDrtEntries = snap.nativeDrtEntries.filter((e) => isCanonFree(e.key));
         const safeDrtByIdentity: Record<string, NativeDrtResult> = {};
+        const safeDrtTagByIdentity: Record<string, string> = {};
         for (const e of snap.nativeDrtEntries) {
           if (isCanonFree(e.key) && snap.nativeDrtByIdentity[e.identity]) {
             safeDrtByIdentity[e.identity] = snap.nativeDrtByIdentity[e.identity];
+            if (snap.nativeDrtTagByIdentity[e.identity]) safeDrtTagByIdentity[e.identity] = snap.nativeDrtTagByIdentity[e.identity];
           }
         }
         for (const [identity, val] of Object.entries(snap.nativeDrtByIdentity)) {
           const sepIdx = identity.lastIndexOf('#');
           const entryKey = sepIdx >= 0 ? identity.slice(0, sepIdx) : identity;
-          if (isCanonFree(entryKey)) safeDrtByIdentity[identity] = val;
+          if (isCanonFree(entryKey)) {
+            safeDrtByIdentity[identity] = val;
+            if (snap.nativeDrtTagByIdentity[identity]) safeDrtTagByIdentity[identity] = snap.nativeDrtTagByIdentity[identity];
+          }
         }
+        Object.assign(nativeDrtTagByIdentityRef.current, safeDrtTagByIdentity);
         setNativeDrtByIdentity((prev) => ({ ...safeDrtByIdentity, ...prev }));
+        setNativeDrtTagByIdentity((prev) => ({ ...safeDrtTagByIdentity, ...prev }));
         setNativeDrtEntries((prev) => (prev.length > 0 ? prev : safeDrtEntries));
         if (snap.drtCacheMeta && drtRunSeqRef.current === drtSeqAtClear && existingCanon.size === 0) {
           drtCacheMetaRef.current = snap.drtCacheMeta;
@@ -889,19 +903,17 @@ export function EisWorkbench({
   };
 
   const selectedDerivedState = useMemo(
-    () =>
-      selectedKey && derivedStateByKey[selectedKey]
-        ? derivedStateByKey[selectedKey]
-        : createDefaultEisDerivedState(selected, currentFit),
-    [selectedKey, derivedStateByKey, selected, currentFit],
+    () => resolveSpectrumDerivedState(derivedStateByKey, selected, currentFit),
+    [derivedStateByKey, selected, currentFit],
   );
 
   const updateSelectedDerivedState = useCallback(
     (updater: (prev: EisDerivedState) => EisDerivedState) => {
-      if (!selectedKey) return;
+      if (!selectedKey || !selected) return;
+      const liveSig = spectrumContentSignature(selected);
       setDerivedStateByKey((prev) => {
-        const base = prev[selectedKey] ?? createDefaultEisDerivedState(selected, currentFit);
-        return { ...prev, [selectedKey]: updater(base) };
+        const base = resolveSpectrumDerivedState(prev, selected, currentFit);
+        return { ...prev, [selectedKey]: { ...updater(base), contentSig: liveSig } };
       });
     },
     [selectedKey, selected, currentFit, setDerivedStateByKey],
@@ -1405,6 +1417,8 @@ export function EisWorkbench({
                 spectra={spectra}
                 liveBatchItems={liveBatchItems}
                 nativeDrtByIdentity={nativeDrtByIdentity}
+                nativeDrtTagByIdentity={nativeDrtTagByIdentity}
+                currentDrtOptionTag={currentDrtOptionTag}
                 voltageOverrides={voltageOverrides}
                 trendXAxisMode={trendXAxisMode}
                 trendParams={trendParams}
@@ -1434,6 +1448,7 @@ export function EisWorkbench({
                 drtMode={drtMode}
                 nativeDrtEntries={nativeDrtEntries}
                 nativeDrtResults={nativeDrtResults}
+                currentDrtOptionTag={currentDrtOptionTag}
                 matlabResult={matlabBridge.matlabResult}
                 matlabLambda={matlabBridge.matlabLambda}
                 selected={selected}

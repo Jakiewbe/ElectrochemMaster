@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import { fmtSci, niceTicks } from '../../components/eis/plotAxis';
 import {
@@ -11,7 +11,7 @@ import type { SpectrumData } from '../../eis/types';
 import { saveBlobWithNativeDialog } from '../../platform/nativeFiles';
 import type { XlsxCellValue, XlsxSheet } from '../../platform/xlsx';
 import {
-  areaToCm2, computeIonicConductivity, estimateHfRealInterceptOhm, lengthToCm,
+  areaToCm2, computeIonicConductivity, estimateHfRealInterceptOhm, lengthToCm, resolveTopSeriesRsFromFit,
   type AreaUnit, type BulkResistanceSource, type ConductivityGeometryInput, type LengthUnit,
 } from '../../science/eisDerived';
 import { fmtCrossVal, type CrossModalEisPoint } from './crossModalExport';
@@ -83,7 +83,7 @@ export function evaluateConductivityArrheniusFromCrossModal(params: {
   for (const pt of eisPoints) {
     const sp = spectrumByKey.get(pt.key);
     const rbOhm =
-      state.rbSource === 'fit_Rs' ? pt.fit?.parameters.Rs ?? null
+      state.rbSource === 'fit_Rs' ? (pt.fit ? resolveTopSeriesRsFromFit(pt.fit.model_key, pt.fit.parameters) : null)
         : state.rbSource === 'fit_Rsei' ? pt.fit?.parameters.Rsei ?? null
         : state.rbSource === 'fit_Rct' ? pt.fit?.parameters.Rct ?? null
         : sp ? estimateHfRealInterceptOhm(sp.freq_hz, sp.z_real_ohm, sp.z_imag_ohm) : null;
@@ -159,6 +159,13 @@ export function ConductivityArrheniusSection({
 }: ConductivityArrheniusSectionProps) {
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [internalState, setInternalState] = useState<ConductivityArrheniusPanelState>(DEFAULT_CONDUCTIVITY_ARRHENIUS_STATE);
   const state = externalState ?? internalState;
   const updateState = externalSetState ?? setInternalState;
@@ -203,6 +210,7 @@ export function ConductivityArrheniusSection({
 
   const handleExport = async () => {
     const startedEpoch = projectEpochRef.current;
+    const canContinue = () => mountedRef.current && projectEpochRef.current === startedEpoch;
     const sheet = buildConductivityArrheniusSheet(ev);
     if (onExportSheet) {
       onExportSheet(sheet);
@@ -211,25 +219,25 @@ export function ConductivityArrheniusSection({
     try {
       setExporting(true);
       const { createXlsxWorkbook } = await import('../../platform/xlsx');
-      if (projectEpochRef.current !== startedEpoch) return;
+      if (!canContinue()) return;
       const blob = await createXlsxWorkbook([sheet]);
-      if (projectEpochRef.current !== startedEpoch) return;
+      if (!canContinue()) return;
       const saved = await saveBlobWithNativeDialog(
         'conductivity_arrhenius.xlsx',
         blob,
         'Excel Workbook',
         undefined,
         undefined,
-        () => projectEpochRef.current === startedEpoch,
+        canContinue,
       );
-      if (projectEpochRef.current !== startedEpoch) return;
+      if (!canContinue()) return;
       if (saved) onNotify?.(`已导出变温电导率工作簿: ${saved}`, 'ok');
     } catch (err) {
-      if (projectEpochRef.current === startedEpoch) {
+      if (canContinue()) {
         onNotify?.(`导出失败: ${String(err)}`, 'err');
       }
     } finally {
-      setExporting(false);
+      if (mountedRef.current) setExporting(false);
     }
   };
 

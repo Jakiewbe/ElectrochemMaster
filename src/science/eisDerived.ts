@@ -44,6 +44,9 @@ export type WarburgQcCode =
   | 'low_real_r_squared'
   | 'low_imag_r_squared'
   | 'non_warburg_phase_dispersion'
+  | 'non_stationary_warburg_slope'
+  | 'unphysical_real_intercept'
+  | 'excessive_imag_intercept'
   | 'blocking_capacitive_tail'
   | 'semicircle_overlap_tail'
   | 'missing_electrode_area'
@@ -157,10 +160,13 @@ export function computeWarburgDiffusion(input: WarburgDiffusionInput): WarburgDi
 
   let meanPhaseDeviationDeg: number | null = null;
   let maxSegPhaseDevDeg = 0;
+  let segAngleSpreadDeg = 0;
   let hasNonMonotoneStep = false;
   if (rawPts.length >= 2) {
     let devSum = 0;
     let devCount = 0;
+    let minSegAng = Number.POSITIVE_INFINITY;
+    let maxSegAng = Number.NEGATIVE_INFINITY;
     for (let k = 0; k < rawPts.length - 1; k += 1) {
       const dZr = rawPts[k + 1].zRealOhm - rawPts[k].zRealOhm;
       const dNegZi = rawPts[k + 1].negZImagOhm - rawPts[k].negZImagOhm;
@@ -168,13 +174,19 @@ export function computeWarburgDiffusion(input: WarburgDiffusionInput): WarburgDi
         hasNonMonotoneStep = true;
       }
       if (Math.hypot(dZr, dNegZi) > 1e-15) {
-        const segDev = Math.abs((Math.atan2(dNegZi, dZr) * 180) / Math.PI - 45);
+        const segAng = (Math.atan2(dNegZi, dZr) * 180) / Math.PI;
+        if (segAng < minSegAng) minSegAng = segAng;
+        if (segAng > maxSegAng) maxSegAng = segAng;
+        const segDev = Math.abs(segAng - 45);
         devSum += segDev;
         if (segDev > maxSegPhaseDevDeg) maxSegPhaseDevDeg = segDev;
         devCount += 1;
       }
     }
-    if (devCount > 0) meanPhaseDeviationDeg = devSum / devCount;
+    if (devCount > 0) {
+      meanPhaseDeviationDeg = devSum / devCount;
+      segAngleSpreadDeg = devCount >= 2 ? maxSegAng - minSegAng : 0;
+    }
   }
 
   const effFMax = rawPts.length > 0 ? rawPts[0].freqHz : null;
@@ -218,6 +230,8 @@ export function computeWarburgDiffusion(input: WarburgDiffusionInput): WarburgDi
   } else if (!regReal || !regImag) {
     reject('degenerate_frequency_span', '低频窗口频点重合，无法执行线性回归。');
   } else {
+    const minRequiredR2 = rawPts.length <= 5 ? 0.995 : 0.985;
+    const dxSpan = xs[xs.length - 1] - xs[0];
     if (freqSpanDecades < 0.5) {
       reject(
         'insufficient_frequency_span',
@@ -227,27 +241,45 @@ export function computeWarburgDiffusion(input: WarburgDiffusionInput): WarburgDi
     if (sigmaReal === null || sigmaReal <= 0 || sigmaImag === null || sigmaImag <= 0) {
       reject('non_positive_real_slope', '实部或负虚部 Warburg 斜率 ≤ 0，不满足半无限扩散单调递增特征，已拒算。');
     }
-    if (rSquaredReal !== null && rSquaredReal < 0.96) {
-      reject('low_real_r_squared', `Z′ 对 ω^(-1/2) 线性度不足 (R² = ${rSquaredReal.toFixed(4)} < 0.96)。`);
+    if (rSquaredReal !== null && rSquaredReal < minRequiredR2) {
+      reject('low_real_r_squared', `Z′ 对 ω^(-1/2) 线性度不足 (R² = ${rSquaredReal.toFixed(4)} < ${minRequiredR2})。`);
     }
-    if (rSquaredImag !== null && rSquaredImag < 0.96) {
-      reject('low_imag_r_squared', `−Z″ 对 ω^(-1/2) 线性度不足 (R² = ${rSquaredImag.toFixed(4)} < 0.96)。`);
+    if (rSquaredImag !== null && rSquaredImag < minRequiredR2) {
+      reject('low_imag_r_squared', `−Z″ 对 ω^(-1/2) 线性度不足 (R² = ${rSquaredImag.toFixed(4)} < ${minRequiredR2})。`);
     }
-    if (slopeRatio !== null && slopeRatio > 1.35) {
+    if (slopeRatio !== null && slopeRatio > 1.22) {
       reject(
         'blocking_capacitive_tail',
-        `虚实斜率比 σ_imag/σ_real = ${Number.isFinite(slopeRatio) ? slopeRatio.toFixed(2) : '∞'} > 1.35，呈阻塞电容尾特征，已拒算扩散系数。`,
+        `虚实斜率比 σ_imag/σ_real = ${Number.isFinite(slopeRatio) ? slopeRatio.toFixed(2) : '∞'} > 1.22，呈阻塞电容尾特征，已拒算扩散系数。`,
       );
-    } else if (slopeRatio !== null && slopeRatio < 0.72) {
+    } else if (slopeRatio !== null && slopeRatio < 0.82) {
       reject(
         'semicircle_overlap_tail',
-        `虚实斜率比 σ_imag/σ_real = ${slopeRatio.toFixed(2)} < 0.72，呈 RC 半圆重叠主导，已拒算扩散系数。`,
+        `虚实斜率比 σ_imag/σ_real = ${slopeRatio.toFixed(2)} < 0.82，呈 RC 半圆重叠主导，已拒算扩散系数。`,
       );
     }
-    if (hasNonMonotoneStep || maxSegPhaseDevDeg > 15) {
+    if (hasNonMonotoneStep || maxSegPhaseDevDeg > 10 || segAngleSpreadDeg > 8) {
       reject(
         'non_warburg_phase_dispersion',
-        `窗口内相邻频点微分阻抗角偏离 45° 达 ${maxSegPhaseDevDeg.toFixed(1)}° (> 15° 或非单调)，不符合半无限 Warburg 扩散，已拒算。`,
+        `窗口内相邻频点微分阻抗角偏离 45° 达 ${maxSegPhaseDevDeg.toFixed(1)}° 或弯曲漂移 ${segAngleSpreadDeg.toFixed(1)}° (> 8°)，不符合恒斜率 Warburg 扩散，已拒算。`,
+      );
+    }
+    if (endpointSensitivityRel !== null && endpointSensitivityRel > 0.12) {
+      reject(
+        'non_stationary_warburg_slope',
+        `剔除窗口端点后 Warburg 斜率波动 ${(endpointSensitivityRel * 100).toFixed(1)}% (> 12%)，曲线存在显著非扩散曲率，已拒算。`,
+      );
+    }
+    if (sigmaReal !== null && sigmaReal > 0 && dxSpan > 0 && regReal.intercept < -0.05 * sigmaReal * dxSpan) {
+      reject(
+        'unphysical_real_intercept',
+        `实轴回归截距为显著负值 (${regReal.intercept.toFixed(2)} Ω)，系 RC 半圆陡弦投影伪影而非欧姆+电荷转移截距，已拒算。`,
+      );
+    }
+    if (sigmaImag !== null && sigmaImag > 0 && dxSpan > 0 && Math.abs(regImag.intercept) > 0.2 * sigmaImag * dxSpan) {
+      reject(
+        'excessive_imag_intercept',
+        `负虚部回归截距偏离零点过大 (${regImag.intercept.toFixed(2)} Ω)，不符合 −Z″ = σ_W·ω^(-1/2) 渐近律，已拒算。`,
       );
     }
   }
@@ -413,8 +445,45 @@ type SimpleCustomAst =
   | { kind: 'series'; items: SimpleCustomAst[] }
   | { kind: 'parallel'; branches: SimpleCustomAst[] };
 
+function flattenCustomAst(node: SimpleCustomAst): SimpleCustomAst {
+  if (node.kind === 'elem') return node;
+  if (node.kind === 'series') {
+    const flat: SimpleCustomAst[] = [];
+    for (const item of node.items) {
+      const f = flattenCustomAst(item);
+      if (f.kind === 'series') flat.push(...f.items);
+      else flat.push(f);
+    }
+    return flat.length === 1 ? flat[0] : { kind: 'series', items: flat };
+  }
+  const flat: SimpleCustomAst[] = [];
+  for (const br of node.branches) {
+    const f = flattenCustomAst(br);
+    if (f.kind === 'parallel') flat.push(...f.branches);
+    else flat.push(f);
+  }
+  return flat.length === 1 ? flat[0] : { kind: 'parallel', branches: flat };
+}
+
+function classifyCustomElementToken(tok: string): string | null {
+  const m = /^(tlmsf|tlmf|tlms|tlm|wo|ws|r|c|l|q|w)([A-Za-z0-9_]*)$/i.exec(tok);
+  if (!m) return null;
+  const pfx = m[1].toLowerCase();
+  const map: Record<string, string> = {
+    tlmsf: 'Tlmsf', tlmf: 'Tlmf', tlms: 'Tlms', tlm: 'Tlm',
+    wo: 'Wo', ws: 'Ws', r: 'R', c: 'C', l: 'L', q: 'Q', w: 'W',
+  };
+  return map[pfx] ?? null;
+}
+
+function stripCustomPrefix(modelKey: string): string | null {
+  if (modelKey.startsWith('custom:')) return modelKey.slice('custom:'.length).trim();
+  if (modelKey.startsWith('CUSTOM:')) return modelKey.slice('CUSTOM:'.length).trim();
+  return null;
+}
+
 function parseSimpleCustomAst(rawBody: string): SimpleCustomAst | null {
-  const tokens = rawBody.match(/parallel|\|\||[+\-(),]|[A-Za-z][A-Za-z0-9_]*/g);
+  const tokens = rawBody.match(/parallel|shared|\|\||[@+\-(),]|[A-Za-z][A-Za-z0-9_]*/gi);
   if (!tokens || tokens.length === 0) return null;
   let pos = 0;
   const parseSeries = (): SimpleCustomAst | null => {
@@ -444,7 +513,7 @@ function parseSimpleCustomAst(rawBody: string): SimpleCustomAst | null {
   const parsePrimary = (): SimpleCustomAst | null => {
     const tok = tokens[pos];
     if (!tok) return null;
-    if (tok === 'parallel' && tokens[pos + 1] === '(') {
+    if (tok.toLowerCase() === 'parallel' && tokens[pos + 1] === '(') {
       pos += 2;
       const branches: SimpleCustomAst[] = [];
       const b0 = parseSeries();
@@ -460,6 +529,20 @@ function parseSimpleCustomAst(rawBody: string): SimpleCustomAst | null {
       pos += 1;
       return { kind: 'parallel', branches };
     }
+    if (tok.toLowerCase() === 'shared' && tokens[pos + 1] === '(') {
+      const id = tokens[pos + 2];
+      const kind = id ? classifyCustomElementToken(id) : null;
+      if (!id || !kind || tokens[pos + 3] !== ')') return null;
+      pos += 4;
+      return { kind: 'elem', elemKind: kind, id };
+    }
+    if (tok === '@') {
+      const id = tokens[pos + 1];
+      const kind = id ? classifyCustomElementToken(id) : null;
+      if (!id || !kind) return null;
+      pos += 2;
+      return { kind: 'elem', elemKind: kind, id };
+    }
     if (tok === '(') {
       pos += 1;
       const inner = parseSeries();
@@ -467,23 +550,24 @@ function parseSimpleCustomAst(rawBody: string): SimpleCustomAst | null {
       pos += 1;
       return inner;
     }
-    const m = /^(Tlmsf|Tlmf|Tlms|Tlm|Wo|Ws|R|C|L|Q|W)([A-Za-z0-9_]*)$/.exec(tok);
-    if (!m) return null;
+    const kind = classifyCustomElementToken(tok);
+    if (!kind) return null;
     pos += 1;
-    return { kind: 'elem', elemKind: m[1], id: tok };
+    return { kind: 'elem', elemKind: kind, id: tok };
   };
   const ast = parseSeries();
-  return ast && pos === tokens.length ? ast : null;
+  return ast && pos === tokens.length ? flattenCustomAst(ast) : null;
 }
 
 export function resolveTopSeriesRsFromFit(
   modelKey: string,
   parameters: Readonly<Record<string, number>>,
 ): number | null {
-  if (!modelKey.startsWith('custom:')) {
+  const customBody = stripCustomPrefix(modelKey);
+  if (customBody === null) {
     return Number.isFinite(parameters.Rs) && parameters.Rs > 0 ? parameters.Rs : null;
   }
-  const ast = parseSimpleCustomAst(modelKey.slice('custom:'.length).trim());
+  const ast = parseSimpleCustomAst(customBody);
   if (!ast) return Number.isFinite(parameters.Rs) && parameters.Rs > 0 ? parameters.Rs : null;
   const items = ast.kind === 'series' ? ast.items : [ast];
   let sum = 0;
@@ -504,10 +588,11 @@ export function resolveTopSeriesInductanceFromFit(
   modelKey: string,
   parameters: Readonly<Record<string, number>>,
 ): number | null {
-  if (!modelKey.startsWith('custom:')) {
+  const customBody = stripCustomPrefix(modelKey);
+  if (customBody === null) {
     return Number.isFinite(parameters.L) && parameters.L > 0 ? parameters.L : null;
   }
-  const ast = parseSimpleCustomAst(modelKey.slice('custom:'.length).trim());
+  const ast = parseSimpleCustomAst(customBody);
   if (!ast) return Number.isFinite(parameters.L) && parameters.L > 0 ? parameters.L : null;
   const items = ast.kind === 'series' ? ast.items : [ast];
   let sum = 0;
@@ -531,6 +616,7 @@ export function extractModelBranchesFromFit(
 ): BranchEffectiveCapacitanceResult[] {
   const rs = Number.isFinite(parameters.Rs) ? parameters.Rs : null;
   const out: BranchEffectiveCapacitanceResult[] = [];
+  const customBody = stripCustomPrefix(modelKey);
   if (modelKey === 'zview_segmented_rq_rwo' && parameters.Rct !== undefined && parameters.CPE_T !== undefined && parameters.CPE_P !== undefined) {
     out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '电荷转移支路 (Rct∥CPE)', rsEffOhm: rs, rsEffSource: 'fit_Rs', rpOhm: parameters.Rct, qValue: parameters.CPE_T, alpha: parameters.CPE_P, areaCm2 }));
   } else if (modelKey === 'zview_blocking_rq_q' && parameters.Rct !== undefined && parameters.Q1 !== undefined && parameters.n1 !== undefined) {
@@ -543,32 +629,45 @@ export function extractModelBranchesFromFit(
       const rsPlusRsei = rs !== null && rs > 0 && Number.isFinite(parameters.Rsei) && parameters.Rsei >= 0 ? rs + parameters.Rsei : rs;
       out.push(extractBranchEffectiveCapacitance({ branchId: 'ct', branchLabel: '中频电荷转移支路 (Rct∥Q2)', rsEffOhm: rsPlusRsei, rsEffSource: rs !== null && Number.isFinite(parameters.Rsei) ? 'fit_Rs+Rsei' : 'fit_Rs', rpOhm: parameters.Rct, qValue: parameters.Q2, alpha: parameters.n2, areaCm2 }));
     }
-  } else if (modelKey.startsWith('custom:')) {
-    const ast = parseSimpleCustomAst(modelKey.slice('custom:'.length).trim());
+  } else if (customBody !== null) {
+    const ast = parseSimpleCustomAst(customBody);
     if (!ast) return out;
     const baseRs = resolveTopSeriesRsFromFit(modelKey, parameters);
-    const branchConductance = (node: SimpleCustomAst): number | null => {
-      if (node.kind === 'elem' && node.elemKind === 'R') {
-        const r = parameters[node.id];
-        return Number.isFinite(r) && r > 0 ? 1 / r : null;
+    const branchDcResistance = (node: SimpleCustomAst): number | null => {
+      if (node.kind === 'elem') {
+        if (node.elemKind === 'R') {
+          const r = parameters[node.id];
+          return Number.isFinite(r) && r > 0 ? r : null;
+        }
+        if (node.elemKind === 'W' || node.elemKind === 'Wo' || node.elemKind === 'Ws') return 0;
+        return null;
       }
       if (node.kind === 'series') {
         let rSum = 0;
         let hasR = false;
         for (const ch of node.items) {
-          if (ch.kind !== 'elem') return null;
-          if (ch.elemKind === 'R') {
-            const r = parameters[ch.id];
-            if (!(Number.isFinite(r) && r > 0)) return null;
-            rSum += r;
+          const sub = branchDcResistance(ch);
+          if (sub === null) return null;
+          if (sub > 0) {
+            rSum += sub;
             hasR = true;
-          } else if (ch.elemKind !== 'W' && ch.elemKind !== 'Wo' && ch.elemKind !== 'Ws') {
-            return null;
           }
         }
-        return hasR && rSum > 0 ? 1 / rSum : null;
+        return hasR && rSum > 0 ? rSum : null;
       }
-      return null;
+      let gSum = 0;
+      let hasG = false;
+      for (const b of node.branches) {
+        const sub = branchDcResistance(b);
+        if (sub === null || sub <= 0) return null;
+        gSum += 1 / sub;
+        hasG = true;
+      }
+      return hasG && gSum > 0 && Number.isFinite(gSum) ? 1 / gSum : null;
+    };
+    const branchConductance = (node: SimpleCustomAst): number | null => {
+      const r = branchDcResistance(node);
+      return r !== null && Number.isFinite(r) && r > 0 ? 1 / r : null;
     };
     const items = ast.kind === 'series' ? ast.items : [ast];
     let rsAcc = baseRs;

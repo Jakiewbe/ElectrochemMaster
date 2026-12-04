@@ -324,13 +324,23 @@ pub fn compute_native_drt_configured(
         .filter(|s| !s.is_empty());
 
     let (lambda_used, lambda_source, sol, lambda_scan, selection_warning) = match mode_norm.as_deref() {
-        None => {
-            let (lam, src) = match opts.lambda_reg {
-                Some(v) if v.is_finite() && v > 0.0 => (v, "manual".to_string()),
-                _ => (DEFAULT_DRT_LAMBDA, "drttools_default".to_string()),
-            };
-            (lam, src, solve_for_lambda(lam), Vec::new(), None)
-        }
+        None => match opts.lambda_reg {
+            Some(v) if v.is_finite() && v > 0.0 => {
+                (v, "manual".to_string(), solve_for_lambda(v), Vec::new(), None)
+            }
+            Some(v) => {
+                return Err(format!(
+                    "正则化系数 λ ({v}) 无效，必须为大于 0 的有限正数"
+                ));
+            }
+            None => (
+                DEFAULT_DRT_LAMBDA,
+                "drttools_default".to_string(),
+                solve_for_lambda(DEFAULT_DRT_LAMBDA),
+                Vec::new(),
+                None,
+            ),
+        },
         Some("default") | Some("drttools_default") => (
             DEFAULT_DRT_LAMBDA,
             "drttools_default".to_string(),
@@ -338,13 +348,17 @@ pub fn compute_native_drt_configured(
             Vec::new(),
             None,
         ),
-        Some("manual") => {
-            let (lam, src) = match opts.lambda_reg {
-                Some(v) if v.is_finite() && v > 0.0 => (v, "manual".to_string()),
-                _ => (DEFAULT_DRT_LAMBDA, "drttools_default".to_string()),
-            };
-            (lam, src, solve_for_lambda(lam), Vec::new(), None)
-        }
+        Some("manual") => match opts.lambda_reg {
+            Some(v) if v.is_finite() && v > 0.0 => {
+                (v, "manual".to_string(), solve_for_lambda(v), Vec::new(), None)
+            }
+            Some(v) => {
+                return Err(format!(
+                    "手动正则化系数 λ ({v}) 无效，必须为大于 0 的有限正数"
+                ));
+            }
+            None => return Err("手动正则化模式必须提供大于 0 的 λ 参数".to_string()),
+        },
         Some(auto_key @ ("gcv" | "l_curve" | "l-curve" | "lcurve")) => {
             let is_gcv = auto_key == "gcv";
             let m_obs = (2 * n) as f64;
@@ -713,6 +727,7 @@ fn select_l_curve_candidate(
     let mut warnings = Vec::new();
     let mut source_tag = "l_curve";
     if !best_kappa.is_finite() || best_kappa <= 0.05 {
+        best_idx = k_len / 2;
         source_tag = "l_curve_no_corner";
         warnings.push(format!(
             "未检测到拐点：L-curve 曲率平坦 (max κ={:.3})，已回退中间候选 λ={:.2e}，建议改用 GCV 或手动核验。",

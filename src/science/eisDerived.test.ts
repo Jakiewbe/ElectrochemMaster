@@ -175,17 +175,18 @@ describe('eisDerived pure electrochemical physics oracles', () => {
       expect(branches[1].branchId).toBe('ct');
       expect(branches[1].rsEffOhm).toBe(20.0);
 
-      // custom:Rs-parallel(R1,R2,Q1) with R1=R2=100 => R_eq = 50 Ohm
-      const customPar = extractModelBranchesFromFit(
-        'custom:Rs-parallel(R1,R2,Q1)',
-        { Rs: 10, R1: 100, R2: 100, Q1_T: 1e-4, Q1_P: 0.8 },
-        1.0,
-      );
-      expect(customPar).toHaveLength(1);
-      expect(customPar[0].rpOhm).toBeCloseTo(50, 12);
-      expect(customPar[0].rsEffOhm).toBeCloseTo(10, 12);
+      // custom:Rs-parallel(R1,R2,Q1) with R1=R2=100 => R_eq = 50 Ohm, and associative variants match identically!
+      const assocParams = { R0: 10, L1: 1.5e-6, R1: 100, R2: 100, Q1_T: 1e-4, Q1_P: 0.8 };
+      const bFlat = extractModelBranchesFromFit('custom:R0+L1+parallel(R1,R2,Q1)', assocParams, 1.0);
+      const bGrpS = extractModelBranchesFromFit('custom:(R0+L1)+parallel(R1,R2,Q1)', assocParams, 1.0);
+      const bGrpP = extractModelBranchesFromFit('custom:R0+L1+((R1||R2)||Q1)', assocParams, 1.0);
+      expect(bFlat).toHaveLength(1);
+      expect(bGrpS).toEqual(bFlat);
+      expect(bGrpP).toEqual(bFlat);
+      expect(bFlat[0].rpOhm).toBeCloseTo(50, 12);
+      expect(bFlat[0].rsEffOhm).toBeCloseTo(10, 12);
       const expectedCHm = Math.pow(1e-4 * Math.pow(50, 0.2), 1 / 0.8);
-      expect(customPar[0].cHsuMansfeldF).toBeCloseTo(expectedCHm, 15);
+      expect(bFlat[0].cHsuMansfeldF).toBeCloseTo(expectedCHm, 15);
     });
   });
 
@@ -391,6 +392,29 @@ describe('eisDerived pure electrochemical physics oracles', () => {
       });
       expect(blkShort.qcStatus).toBe('rejected');
       expect(blkShort.diffusivityCm2PerS).toBeNull();
+
+      // Round 1.2 Codex counterexamples on f_i = 0.05 * 3.2^(i/3) Hz (i=0..3, >0.5 decades):
+      // 1) 5 + (20 || 0.03F) + (100 || 0.1F) and 2) 5 + (100 || 0.03F) + 0.1F must BOTH be rejected with null diffusivity!
+      const f4 = [0, 1, 2, 3].map((i) => 0.05 * Math.pow(3.2, i / 3));
+      const rc2Res = computeWarburgDiffusion({
+        freqHz: f4,
+        zRealOhm: f4.map((f) => { const w = 2 * Math.PI * f; return 5 + 20 / (1 + (w * 0.6) ** 2) + 100 / (1 + (w * 10) ** 2); }),
+        zImagOhm: f4.map((f) => { const w = 2 * Math.PI * f; return (-20 * w * 0.6) / (1 + (w * 0.6) ** 2) - (100 * w * 10) / (1 + (w * 10) ** 2); }),
+        areaCm2: 1.0, electronCount: 1, temperatureK: 298.15, concentrationMolPerM3: 1000,
+      });
+      expect(rc2Res.qcStatus).toBe('rejected');
+      expect(rc2Res.diffusivityCm2PerS).toBeNull();
+      expect(rc2Res.diffusivityM2PerS).toBeNull();
+
+      const rcBlkRes = computeWarburgDiffusion({
+        freqHz: f4,
+        zRealOhm: f4.map((f) => { const w = 2 * Math.PI * f; return 5 + 100 / (1 + (w * 3) ** 2); }),
+        zImagOhm: f4.map((f) => { const w = 2 * Math.PI * f; return (-100 * w * 3) / (1 + (w * 3) ** 2) - 1 / (w * 0.1); }),
+        areaCm2: 1.0, electronCount: 1, temperatureK: 298.15, concentrationMolPerM3: 1000,
+      });
+      expect(rcBlkRes.qcStatus).toBe('rejected');
+      expect(rcBlkRes.diffusivityCm2PerS).toBeNull();
+      expect(rcBlkRes.diffusivityM2PerS).toBeNull();
     });
   });
 

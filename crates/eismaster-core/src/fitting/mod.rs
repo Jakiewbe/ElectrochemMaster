@@ -557,7 +557,7 @@ fn fit_spectrum_inner(
 
     let rank_def = stats.get("jacobian_rank_deficient").copied().unwrap_or(0.0) > 0.5;
     let corr_gt_98 = correlation_matrix_max.is_finite() && correlation_matrix_max > 0.98;
-    let warn_corr_thresh = if compiled_opt.is_some() { 0.98 } else { 0.985 };
+    let warn_corr_thresh = if compiled_opt.is_some() { 0.999 } else { 0.9995 };
     let high_corr = (correlation_matrix_max.is_finite() && correlation_matrix_max > warn_corr_thresh) || rank_def;
     let (status, message) = if chi2r < 0.1 && !high_corr {
         ("ok".to_string(), format!("拟合完成，chi2_reduced={chi2r:.4e}"))

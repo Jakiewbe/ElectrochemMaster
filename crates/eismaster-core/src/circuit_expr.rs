@@ -282,6 +282,40 @@ impl<'a> Parser<'a> {
     }
 }
 
+fn flatten_circuit_node(node: CircuitNode) -> CircuitNode {
+    match node {
+        CircuitNode::Element(idx) => CircuitNode::Element(idx),
+        CircuitNode::Series(items) => {
+            let mut flat = Vec::with_capacity(items.len());
+            for item in items {
+                match flatten_circuit_node(item) {
+                    CircuitNode::Series(nested) => flat.extend(nested),
+                    other => flat.push(other),
+                }
+            }
+            if flat.len() == 1 {
+                flat.pop().unwrap()
+            } else {
+                CircuitNode::Series(flat)
+            }
+        }
+        CircuitNode::Parallel(branches) => {
+            let mut flat = Vec::with_capacity(branches.len());
+            for br in branches {
+                match flatten_circuit_node(br) {
+                    CircuitNode::Parallel(nested) => flat.extend(nested),
+                    other => flat.push(other),
+                }
+            }
+            if flat.len() == 1 {
+                flat.pop().unwrap()
+            } else {
+                CircuitNode::Parallel(flat)
+            }
+        }
+    }
+}
+
 impl CompiledCircuit {
     /// Check whether `model_key` denotes a custom circuit expression (`"custom:..."`).
     pub fn is_custom_key(model_key: &str) -> bool {
@@ -310,7 +344,7 @@ impl CompiledCircuit {
             bounds_low: Vec::new(),
             bounds_high: Vec::new(),
         };
-        let root = parser.parse_series()?;
+        let root = flatten_circuit_node(parser.parse_series()?);
         if let Some(rem) = parser.peek() {
             return match rem {
                 Token::RParen => Err("括号不匹配：存在多余的右括号 ')'。".to_string()),
@@ -690,36 +724,52 @@ impl CompiledCircuit {
             None
         };
 
-        // Extract (r_eq, q_t, q_p) pairs from Parallel nodes containing one Q and parallel resistive branches
+        // Extract (r_eq, q_t, q_p) pairs from Parallel nodes containing one Q and parallel resistive/diffusive branches
         let mut pairs: Vec<(f64, f64, f64)> = Vec::new();
-        let branch_dc_conductance = |br: &CircuitNode| -> Result<f64, ()> {
+        fn branch_dc_resistance(
+            br: &CircuitNode,
+            elements: &[ElementDef],
+            params: &HashMap<String, f64>,
+        ) -> Result<f64, ()> {
             match br {
-                CircuitNode::Element(idx) if self.elements[*idx].kind == ElementKind::R => {
-                    let r = params.get(&self.elements[*idx].param_names[0]).copied().unwrap_or(0.0);
-                    if r.is_finite() && r > 0.0 { Ok(1.0 / r) } else { Err(()) }
-                }
+                CircuitNode::Element(idx) => match elements[*idx].kind {
+                    ElementKind::R => {
+                        let r = params.get(&elements[*idx].param_names[0]).copied().unwrap_or(0.0);
+                        if r.is_finite() && r > 0.0 { Ok(r) } else { Err(()) }
+                    }
+                    ElementKind::W | ElementKind::Wo | ElementKind::Ws => Ok(0.0),
+                    _ => Err(()),
+                },
                 CircuitNode::Series(ch) => {
                     let mut r_sum = 0.0;
                     let mut has_r = false;
                     for c in ch {
-                        match c {
-                            CircuitNode::Element(idx) => match self.elements[*idx].kind {
-                                ElementKind::R => {
-                                    let r = params.get(&self.elements[*idx].param_names[0]).copied().unwrap_or(0.0);
-                                    if !(r.is_finite() && r > 0.0) { return Err(()); }
-                                    r_sum += r;
-                                    has_r = true;
-                                }
-                                ElementKind::W | ElementKind::Wo | ElementKind::Ws => {}
-                                _ => return Err(()),
-                            },
-                            _ => return Err(()),
+                        let r_sub = branch_dc_resistance(c, elements, params)?;
+                        if r_sub > 0.0 {
+                            r_sum += r_sub;
+                            has_r = true;
                         }
                     }
-                    if has_r && r_sum > 0.0 { Ok(1.0 / r_sum) } else { Err(()) }
+                    if has_r && r_sum > 0.0 { Ok(r_sum) } else { Err(()) }
                 }
-                _ => Err(()),
+                CircuitNode::Parallel(sub_br) => {
+                    let mut g_sum = 0.0;
+                    let mut has_g = false;
+                    for b in sub_br {
+                        let r_sub = branch_dc_resistance(b, elements, params)?;
+                        if r_sub <= 0.0 {
+                            return Err(());
+                        }
+                        g_sum += 1.0 / r_sub;
+                        has_g = true;
+                    }
+                    if has_g && g_sum > 0.0 && g_sum.is_finite() { Ok(1.0 / g_sum) } else { Err(()) }
+                }
             }
+        }
+        let branch_dc_conductance = |br: &CircuitNode| -> Result<f64, ()> {
+            let r = branch_dc_resistance(br, &self.elements, params)?;
+            if r.is_finite() && r > 0.0 { Ok(1.0 / r) } else { Err(()) }
         };
 
         let mut visit_parallels = |branches: &[CircuitNode]| {
