@@ -517,6 +517,11 @@ export function EisDerivedInspector({
     };
   }, []);
   const [exporting, setExporting] = useState(false);
+  const [showAllWarburgQc, setShowAllWarburgQc] = useState(false);
+  const specPath = spectrum?.metadata.file_path ?? null;
+  useEffect(() => {
+    setShowAllWarburgQc(false);
+  }, [specPath]);
   const ev = useMemo(
     () => (spectrum ? evaluateEisDerivedBundle({ spectrum, fit, isFitDirty, excludedIndices, state }) : null),
     [spectrum, fit, isFitDirty, excludedIndices, state],
@@ -560,6 +565,13 @@ export function EisDerivedInspector({
     }
   };
 
+  const isDefaultArea = state.areaValue.trim() === '1.13' && state.areaUnit === 'cm2';
+  const isDefaultConc =
+    state.subView === 'warburg' &&
+    state.warburgMode === 'ideal_dilute' &&
+    state.concentrationValue.trim() === '1.0' &&
+    state.concentrationUnit === 'mol_L';
+
   return (
     <div className="ecm-stack" style={{ gap: 12 }}>
       <div className="ecm-section-box" style={{ padding: 16, gap: 12, borderRadius: 12 }}>
@@ -578,6 +590,15 @@ export function EisDerivedInspector({
             </select>
           </label>
         </div>
+        {(isDefaultArea || isDefaultConc) && (
+          <span className="ecm-diag-note" style={{ margin: 0 }}>
+            {isDefaultArea && isDefaultConc
+              ? '默认示例参数 (A=1.13 cm², c=1.0 mol/L)，请按实测电极核对'
+              : isDefaultArea
+                ? '默认示例面积 A=1.13 cm²，请按实测电极核对'
+                : '默认示例浓度 c=1.0 mol/L，请按实测体系核对'}
+          </span>
+        )}
       </div>
 
       {state.subView === 'warburg' && (
@@ -639,9 +660,30 @@ export function EisDerivedInspector({
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--ecm-text-secondary)' }}>
                 <span>斜率比 σ_imag/σ_real</span>
-                <span>{fmtEisVal(ev.warburg.slopeRatio, 3)} · R²={fmtEisVal(ev.warburg.rSquaredReal, 4)}</span>
+                <span>{fmtEisVal(ev.warburg.slopeRatio, 3)} / R²={fmtEisVal(ev.warburg.rSquaredReal, 4)}</span>
               </div>
-              {ev.warburg.qcMessages.map((m, idx) => <p key={idx} className="ecm-diag-note">{m}</p>)}
+              {ev.warburg.qcMessages.length > 0 && (
+                <p className="ecm-diag-note" style={{ margin: 0 }}>{ev.warburg.qcMessages[0]}</p>
+              )}
+              {ev.warburg.qcMessages.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className="ecm-chip-btn"
+                    style={{ alignSelf: 'flex-start' }}
+                    aria-expanded={showAllWarburgQc}
+                    onClick={() => setShowAllWarburgQc((v) => !v)}
+                  >
+                    {showAllWarburgQc
+                      ? '收起其余判据'
+                      : `展开其余 ${ev.warburg.qcMessages.length - 1} 项判据`}
+                  </button>
+                  {showAllWarburgQc &&
+                    ev.warburg.qcMessages.slice(1).map((m, idx) => (
+                      <p key={idx} className="ecm-diag-note" style={{ margin: 0 }}>{m}</p>
+                    ))}
+                </>
+              )}
             </div>
           )}
         </div>

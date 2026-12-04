@@ -88,9 +88,9 @@ export function CrossModalWorkbench({
 }: CrossModalWorkbenchProps) {
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
-  const [analysisView, setAnalysisView] = useState<
-    'potential' | 'arrhenius' | 'conductivity' | 'multi_d'
-  >('potential');
+  const [selectedView, setSelectedView] = useState<
+    'potential' | 'arrhenius' | 'conductivity' | 'multi_d' | null
+  >(null);
   const [arrheniusForm, setArrheniusForm] = useState<ArrheniusForm>('standard');
   const [eisMetric, setEisMetric] = useState<CrossModalEisMetric>('Rct');
   const [internalVoltageOverrides, setInternalVoltageOverrides] = useState<Record<string, string>>(
@@ -226,6 +226,24 @@ export function CrossModalWorkbench({
     pulsePayload.dcrRows.length > 0 ||
     effectiveKinetics.pittDatasets.length > 0 ||
     effectiveKinetics.cvCurves.length > 0;
+  const autoSelectMultiD =
+    eisSpectra.length === 0 &&
+    pulsePayload.gittSeries.length === 0 &&
+    ccCurves.length === 0 &&
+    (effectiveKinetics.pittDatasets.length > 0 || effectiveKinetics.cvCurves.length > 0);
+  const analysisView = selectedView ?? (autoSelectMultiD ? 'multi_d' : 'potential');
+  const hideEmptyCoordTable = analysisView === 'multi_d' && eisPoints.length === 0;
+  const syncedSummary = [
+    pulsePayload.gittSeries.length > 0
+      ? `GITT ${pulsePayload.gittSeries.length} 组（GITT 页勾选 ${syncedGittSeries.length} 组）`
+      : '',
+    effectiveKinetics.pittDatasets.length > 0 ? `PITT ${effectiveKinetics.pittDatasets.length} 组` : '',
+    effectiveKinetics.cvCurves.length > 0 ? `CV ${effectiveKinetics.cvCurves.length} 条` : '',
+    pulsePayload.dcrRows.length > 0 ? `DCR ${pulsePayload.dcrRows.length} 点` : '',
+    ccCurves.length > 0 ? `CC ${ccCurves.length} 条` : '',
+  ]
+    .filter(Boolean)
+    .join(' / ');
 
   const sharedVoltageBounds = useMemo(() => {
     const activeGittPts = effectiveBottomMode === 'gitt' ? visibleGittPts : [];
@@ -357,13 +375,13 @@ export function CrossModalWorkbench({
               aria-label="跨表征分析视图切换"
             >
               <SlidingIndicator metrics={viewTabIndicator} />
-              <button type="button" role="tab" data-tab-key="potential" aria-selected={analysisView === 'potential'} className={analysisView === 'potential' ? 'is-active' : ''} onClick={() => setAnalysisView('potential')}>共电位动力学 E(V)</button>
-              <button type="button" role="tab" data-tab-key="arrhenius" aria-selected={analysisView === 'arrhenius'} className={analysisView === 'arrhenius' ? 'is-active' : ''} onClick={() => setAnalysisView('arrhenius')}>变温电阻 Ea</button>
-              <button type="button" role="tab" data-tab-key="conductivity" aria-selected={analysisView === 'conductivity'} className={analysisView === 'conductivity' ? 'is-active' : ''} onClick={() => setAnalysisView('conductivity')}>变温电导率 σ(T)</button>
-              <button type="button" role="tab" data-tab-key="multi_d" aria-selected={analysisView === 'multi_d'} className={analysisView === 'multi_d' ? 'is-active' : ''} onClick={() => setAnalysisView('multi_d')}>多方法扩散 D(E)</button>
+              <button type="button" role="tab" data-tab-key="potential" aria-selected={analysisView === 'potential'} className={analysisView === 'potential' ? 'is-active' : ''} onClick={() => setSelectedView('potential')}>共电位动力学 E(V)</button>
+              <button type="button" role="tab" data-tab-key="arrhenius" aria-selected={analysisView === 'arrhenius'} className={analysisView === 'arrhenius' ? 'is-active' : ''} onClick={() => setSelectedView('arrhenius')}>变温电阻 Ea</button>
+              <button type="button" role="tab" data-tab-key="conductivity" aria-selected={analysisView === 'conductivity'} className={analysisView === 'conductivity' ? 'is-active' : ''} onClick={() => setSelectedView('conductivity')}>变温电导率 σ(T)</button>
+              <button type="button" role="tab" data-tab-key="multi_d" aria-selected={analysisView === 'multi_d'} className={analysisView === 'multi_d' ? 'is-active' : ''} onClick={() => setSelectedView('multi_d')}>多方法扩散 D(E)</button>
             </div>
             <span className="ecm-meta-chip">
-              EIS {eisSpectra.length} | GITT {pulsePayload.gittSeries.length} 组 | PITT {effectiveKinetics.pittDatasets.length} 组 | DCR {pulsePayload.dcrRows.length} 点 | CC {ccCurves.length} 条
+              EIS {eisSpectra.length} | GITT {pulsePayload.gittSeries.length} 组 | PITT {effectiveKinetics.pittDatasets.length} 组 | CV {effectiveKinetics.cvCurves.length} 条 | DCR {pulsePayload.dcrRows.length} 点 | CC {ccCurves.length} 条
             </span>
           </div>
           <div className="ecm-row-gap" style={{ gap: 8 }}>
@@ -391,7 +409,7 @@ export function CrossModalWorkbench({
               当你在「交流阻抗 EIS」、「脉冲动力学 GITT / DCR」或「恒流充放电 CC」中完成分析后，此处会自动按电极电位或温度对齐绘制联合演化图与电导率
               Arrhenius 线性回归，并合并输出同一个多工作表 Excel 文件。
             </p>
-            <div className="ecm-row-gap" style={{ gap: 8 }}>
+            <div className="ecm-row-gap" style={{ gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="ecm-btn ecm-btn--primary" onClick={onLoadDemo}>
                 <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Sparkles size={18} strokeWidth={1.5} /></span>
                 一键体验内置原位 EIS + CC 联合示例
@@ -402,6 +420,9 @@ export function CrossModalWorkbench({
               <button type="button" className="ecm-btn" onClick={() => onJumpToModule('pulse')}>
                 前往 GITT / DCR 模块
               </button>
+              <button type="button" className="ecm-btn" onClick={() => onJumpToModule('kinetics')}>
+                前往动力学模块 (PITT / CV)
+              </button>
             </div>
           </div>
         ) : analysisView === 'potential' && eisSpectra.length === 0 && !previewSingleModal ? (
@@ -410,41 +431,22 @@ export function CrossModalWorkbench({
             <div>
               <h3>导入原位 EIS 谱图后生成共电位联合演化图</h3>
               <p>
-                当前已同步{' '}
-                {pulsePayload.gittSeries.length > 0 &&
-                  `GITT ${pulsePayload.gittSeries.length} 组（GITT 页勾选 ${syncedGittSeries.length} 组）`}
-                {pulsePayload.gittSeries.length > 0 &&
-                  (pulsePayload.dcrRows.length > 0 || ccCurves.length > 0) &&
-                  ' | '}
-                {pulsePayload.dcrRows.length > 0 && `DCR ${pulsePayload.dcrRows.length} 点`}
-                {pulsePayload.dcrRows.length > 0 && ccCurves.length > 0 && ' | '}
-                {ccCurves.length > 0 && `CC ${ccCurves.length} 条`}
-                。导入不同电位下的原位 EIS 谱图并完成拟合后，即可在同一电极电位轴上联绘界面阻抗与扩散演化。
+                {syncedSummary ? `当前已同步 ${syncedSummary}。` : ''}
+                导入不同电位下的原位 EIS 谱图并完成拟合后，即可在同一电极电位轴上联绘界面阻抗与扩散演化。
               </p>
             </div>
             <div className="ecm-row-gap" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <button
-                type="button"
-                className="ecm-btn ecm-btn--primary"
-                onClick={() => onJumpToModule('eis')}
-              >
-                前往 EIS 模块
-              </button>
+              <button type="button" className="ecm-btn ecm-btn--primary" onClick={() => onJumpToModule('eis')}>前往 EIS 模块</button>
+              <button type="button" className="ecm-btn" onClick={() => setSelectedView('multi_d')}>查看多方法扩散 D(E)</button>
               <button type="button" className="ecm-btn" onClick={onLoadDemo}>
                 <span aria-hidden="true" style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Sparkles size={18} strokeWidth={1.5} /></span>
                 加载原位演示序列
               </button>
-              <button
-                type="button"
-                className="ecm-btn"
-                onClick={() => setPreviewSingleModal(true)}
-              >
-                预览当前单模态曲线
-              </button>
+              <button type="button" className="ecm-btn" onClick={() => setPreviewSingleModal(true)}>预览当前单模态曲线</button>
             </div>
           </div>
         ) : (
-          <div className="ecm-cross-grid">
+          <div className="ecm-cross-grid" style={hideEmptyCoordTable ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}>
             <div className="ecm-stack">
               {analysisView === 'arrhenius' ? (
                 <ArrheniusPanel
@@ -506,21 +508,23 @@ export function CrossModalWorkbench({
               )}
             </div>
 
-            <CrossModalCoordinateTable
-              eisPoints={eisPoints}
-              hasFittedEis={Object.keys(eisFitsByKey).length > 0}
-              hasManualOverrides={hasManualOverrides}
-              voltageOverrides={voltageOverrides}
-              tempOverrides={tempOverrides}
-              onChangeVoltageOverride={(key, value) =>
-                setVoltageOverrides((prev) => ({ ...prev, [key]: value }))
-              }
-              onChangeTempOverride={(key, value) =>
-                setTempOverrides((prev) => ({ ...prev, [key]: value }))
-              }
-              onClearManualOverrides={handleClearManualOverrides}
-              onJumpToEis={() => onJumpToModule('eis')}
-            />
+            {!hideEmptyCoordTable && (
+              <CrossModalCoordinateTable
+                eisPoints={eisPoints}
+                hasFittedEis={Object.keys(eisFitsByKey).length > 0}
+                hasManualOverrides={hasManualOverrides}
+                voltageOverrides={voltageOverrides}
+                tempOverrides={tempOverrides}
+                onChangeVoltageOverride={(key, value) =>
+                  setVoltageOverrides((prev) => ({ ...prev, [key]: value }))
+                }
+                onChangeTempOverride={(key, value) =>
+                  setTempOverrides((prev) => ({ ...prev, [key]: value }))
+                }
+                onClearManualOverrides={handleClearManualOverrides}
+                onJumpToEis={() => onJumpToModule('eis')}
+              />
+            )}
           </div>
         )}
       </div>

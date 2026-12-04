@@ -5,7 +5,12 @@ import {
   Play,
   RotateCcw,
 } from 'lucide-react';
+import { CircuitDiagram } from '../../components/eis/CircuitDiagram';
 import { CollapsibleSection } from '../../components/ui/motionPrimitives';
+import {
+  isCustomCircuitKey,
+  parseCustomCircuitPreview,
+} from '../../eis/customCircuitPreview';
 import {
   describeAppliedConditions,
   expectedSplitCountForModel,
@@ -88,13 +93,22 @@ export function EisSingleInspector({
   onRunLinKk,
 }: EisSingleInspectorProps) {
   const outlierIndices = inspectInfo?.quality.suspected_outlier_indices ?? [];
+  const isCustomModel = isCustomCircuitKey(selectedSettings.modelKey);
+  const isTlmModel =
+    selectedSettings.modelKey === 'zview_tlm_blocking' ||
+    selectedSettings.modelKey === 'zview_tlm_faradaic';
+  const customPreview = isCustomModel
+    ? parseCustomCircuitPreview(selectedSettings.modelKey)
+    : null;
+  const customValidationError =
+    customPreview && !customPreview.ok ? customPreview.error : null;
 
   return (
     <div className="ecm-stack">
       {/* PRIMARY FIRST-FOLD FIT PANEL (Visible cleanly beside Nyquist at 1366x768) */}
       <div className="ecm-section-box">
         <div className="ecm-section-head">
-          <strong style={{ fontSize: 12.5 }}>等效电路模型与拟合</strong>
+          <strong style={{ fontSize: 14, fontWeight: 600 }}>等效电路模型与拟合</strong>
           {selectedKey && (
             <span
               className={`ecm-mini-pill is-${
@@ -127,14 +141,14 @@ export function EisSingleInspector({
           <select
             className="ecm-select"
             aria-label="等效电路模板"
-            value={selectedSettings.modelKey.startsWith('custom:') ? '__custom__' : selectedSettings.modelKey}
+            value={isCustomModel ? '__custom__' : selectedSettings.modelKey}
             disabled={!selectedKey}
             onChange={(e) => {
               if (!selectedKey) return;
               const rawVal = e.target.value;
               const nextModel =
                 rawVal === '__custom__'
-                  ? selectedSettings.modelKey.startsWith('custom:')
+                  ? isCustomModel
                     ? selectedSettings.modelKey
                     : 'custom:R0-(R1||Q1)-W1'
                   : rawVal;
@@ -160,15 +174,16 @@ export function EisSingleInspector({
           </select>
         </label>
 
-        {selectedSettings.modelKey.startsWith('custom:') && (
+        {isCustomModel && (
           <div className="ecm-field" style={{ gap: 8 }}>
-            <span>电路表达式（支持 R / C / L / Q / W / Wo / Ws / Tlm 串并联）</span>
+            <span>电路表达式（支持 R / C / L / Q / W / Wo / Ws / Tlm / Tlms / Tlmf / Tlmsf）</span>
             <input
               className="ecm-input"
               aria-label="自定义电路表达式"
+              aria-invalid={Boolean(customValidationError)}
               disabled={!selectedKey}
               placeholder="例如 R0-(R1||Q1)-W1 或 R0 + parallel(R1, Q1) + Wo1"
-              value={selectedSettings.modelKey.slice('custom:'.length)}
+              value={selectedSettings.modelKey.slice(7)}
               onChange={(e) => {
                 if (!selectedKey) return;
                 const expr = e.target.value;
@@ -179,8 +194,13 @@ export function EisSingleInspector({
                 }));
               }}
             />
+            {customValidationError && (
+              <div role="alert" className="ecm-busy-banner ecm-banner--stale" style={{ margin: 0 }}>
+                {customValidationError}
+              </div>
+            )}
             <div className="ecm-row-gap" style={{ flexWrap: 'wrap', gap: 4 }}>
-              {(['R0-(R1||Q1)-W1', 'L0-R0-(R1||Q1)-(R2||Q2)-Wo1', 'R0-Tlm1'] as const).map(
+              {(['R0-(R1||Q1)-W1', 'L0-R0-(R1||Q1)-(R2||Q2)-Wo1', 'R0-Tlmf1'] as const).map(
                 (preset) => (
                   <button
                     key={preset}
@@ -202,6 +222,10 @@ export function EisSingleInspector({
               )}
             </div>
           </div>
+        )}
+
+        {((isCustomModel && customPreview?.ok) || isTlmModel) && (
+          <CircuitDiagram modelKey={selectedSettings.modelKey} fit={currentFit} inline />
         )}
 
         <div className="ecm-two-col">
@@ -289,7 +313,7 @@ export function EisSingleInspector({
           type="button"
           className="ecm-btn ecm-btn--primary"
           style={{ width: '100%', justifyContent: 'center' }}
-          disabled={!selected || !!busyText || Boolean(freqValidationError)}
+          disabled={!selected || !!busyText || Boolean(freqValidationError) || Boolean(customValidationError)}
           onClick={onRunSingleFit}
         >
           <Play size={15} />

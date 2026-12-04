@@ -198,7 +198,7 @@ export function EisQueueSidebar({
         {filteredQueue.length === 0 ? (
           <div className="ecm-empty-box">
             <Waves size={22} />
-            <p>导入辰华 `.bin`、`.txt` 或三列 `.csv` 阻抗文件开始分析</p>
+            <p>导入辰华 .bin、.txt 或三列 .csv 阻抗文件开始分析</p>
           </div>
         ) : (
           filteredQueue.map(({ spec, idx }) => {

@@ -313,6 +313,16 @@ export function ConductivityArrheniusSection({
           </label>
         </div>
 
+        {state.geometryMode === 'pellet_area_thickness' &&
+          state.thicknessValue.trim() === '500' &&
+          state.areaValue.trim() === '1.13' && (
+            <div className="ecm-row-gap" style={{ gap: 8 }}>
+              <span className="ecm-meta-chip">
+                当前为默认样片尺寸 (500 μm, 1.13 cm²)，绝对电导率 σ 请按实测尺寸核对
+              </span>
+            </div>
+          )}
+
         <div className="ecm-row-gap" style={{ gap: 12, fontVariantNumeric: 'tabular-nums' }}>
           {fitResult ? (
             <>

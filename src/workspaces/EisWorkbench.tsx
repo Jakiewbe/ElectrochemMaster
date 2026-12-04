@@ -436,7 +436,9 @@ export function EisWorkbench({
   }, [selected, selectedSettings.modelKey, selectedSettings.manualSplits]);
 
   const activeSplits =
-    selectedSettings.manualSplits ?? inspectInfo?.segmentation.split_indices ?? [];
+    selectedSettings.modelKey !== 'auto' && expectedSplitCountForModel(selectedSettings.modelKey) === 0
+      ? []
+      : (selectedSettings.manualSplits ?? inspectInfo?.segmentation.split_indices ?? []);
 
   const overlayKeySet = useMemo(() => new Set(overlayKeys), [overlayKeys]);
   const overlaySeries = useMemo(() => {
@@ -1285,9 +1287,14 @@ export function EisWorkbench({
                 在同一视图内联动查看 Nyquist（支持 1:1 等比例轴锁定与交互分界）、Bode 模值/相位、残差分布及原始频点数据，无需在「看谱」与「拟合」之间反复切页。
               </p>
               <div className="ecm-row-gap">
-                <button type="button" className="ecm-btn ecm-btn--primary" onClick={handleImportFiles}>
+                <button
+                  type="button"
+                  className="ecm-btn ecm-btn--primary"
+                  title="支持导入 .bin、.txt 或三列 .csv 阻抗文件"
+                  onClick={handleImportFiles}
+                >
                   <FilePlus2 size={15} />
-                  选择 EIS 文件 (.bin / .txt / .csv)
+                  选择 EIS 阻抗文件
                 </button>
                 {isTauriRuntime() && (
                   <button type="button" className="ecm-btn" onClick={handleImportFolder}>
@@ -1320,7 +1327,7 @@ export function EisWorkbench({
                   <>
                     <strong>物理派生量分析</strong>
                     <span className="ecm-meta-chip">{shortEisName(selected.metadata.file_path)}</span>
-                    <span className="ecm-meta-chip">Warburg · C_eff · σ · C*(ω)</span>
+                    <span className="ecm-meta-chip">Warburg / C_eff / σ / C*(ω)</span>
                   </>
                 )}
                 {subTab === 'batch' && (
@@ -1551,14 +1558,14 @@ export function EisWorkbench({
               <ol
                 className="ecm-workflow-steps"
                 style={{
-                  margin: '6px 0 0',
-                  paddingLeft: 18,
+                  margin: '8px 0 0',
+                  paddingLeft: 20,
                   fontSize: 12,
                   lineHeight: 1.7,
                   color: 'var(--ecm-muted)',
                 }}
               >
-                <li>在左侧队列或中央区域导入 `.bin`、`.txt` 或 `.csv` 阻抗文件（支持直接拖放）。</li>
+                <li>在左侧队列或中央区域导入 .bin、.txt 或 .csv 阻抗文件（支持直接拖放）。</li>
                 <li>单谱界面可交互微调单/双弧分界、过滤高频感抗点并运行等效电路拟合。</li>
                 <li>多张谱图可在「批量与趋势」同步参数演化，并在「DRT 弛豫」反演计算时间常数分布。</li>
               </ol>
