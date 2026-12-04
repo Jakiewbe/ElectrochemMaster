@@ -1,5 +1,6 @@
 import type { CycleBranchTrace, CyclingDataset } from '../../science/cycling';
 import { sha256Hex } from '../../science/hash';
+import { deriveCyclingDatasetId } from './parseCyclingDataset';
 
 const DEMO_FILE_NAME = 'NCM_TwoPlateau_Rate_And_Cycling_25Cyc.demo.ecdata';
 
@@ -152,7 +153,7 @@ export function createCyclingRateDemoDataset(): CyclingDataset {
   const contentSignature = sha256Hex(
     `cycling-demo-v1:${DEMO_FILE_NAME}:cycles=${cRatesByCycle.length}:points=${totalRecords}`,
   );
-  const datasetId = `cyc-${sha256Hex(`cycling-dataset-id-v1\0${DEMO_FILE_NAME.toLowerCase()}`).slice(0, 16)}`;
+  const datasetId = deriveCyclingDatasetId(DEMO_FILE_NAME);
 
   return {
     schemaVersion: 'cycling-dataset-v1',

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { parseAndAnalyzeCyclingBytes, runCyclingAnalysisInWorker } from '../../app/cyclingWorker';
 import { createXlsxWorkbook } from '../../platform/xlsx';
-import { analyzeCyclingDataset } from '../../science/cycling';
+import { analyzeCyclingDataset, computeBranchIcaDva } from '../../science/cycling';
 import { buildCyclingWorkbookSheets } from '../../workspaces/kinetics/CyclingTab';
 import { CYCLING_DEMO_NOMINAL_ONE_C_MA, createCyclingRateDemoDataset } from './cyclingDemo';
-import { parseCyclingDatasetBytes } from './parseCyclingDataset';
+import { deriveCyclingDatasetId, parseCyclingDatasetBytes } from './parseCyclingDataset';
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
@@ -266,5 +266,141 @@ describe('adapters/cycling parseCyclingDatasetBytes & 4 capacity conventions', (
     );
     expect(c25ChgPeak1?.shiftMvVsRefCycle).toBeGreaterThan(5);
     expect(c25DchgPeak1?.shiftMvVsRefCycle).toBeLessThan(-5);
+  });
+
+  it('Regression #3: .xlsx preserves explicit sparse Cycle numbers [10, 12] identically to CSV without merging adjacent charge branches into Cycle 1', async () => {
+    const columns = ['Cycle', 'Step_Index', 'Step_Type', 'Time(s)', 'Voltage(V)', 'Current(mA)', 'Charge_Capacity(mAh)'];
+    const rawRows = [
+      { Cycle: 10, Step_Index: 1, Step_Type: 'CC_Chg', 'Time(s)': 0, 'Voltage(V)': 3.2, 'Current(mA)': 5.0, 'Charge_Capacity(mAh)': 0.0 },
+      { Cycle: 10, Step_Index: 1, Step_Type: 'CC_Chg', 'Time(s)': 1800, 'Voltage(V)': 3.7, 'Current(mA)': 5.0, 'Charge_Capacity(mAh)': 2.5 },
+      { Cycle: 10, Step_Index: 1, Step_Type: 'CC_Chg', 'Time(s)': 3600, 'Voltage(V)': 4.2, 'Current(mA)': 5.0, 'Charge_Capacity(mAh)': 5.0 },
+      { Cycle: 12, Step_Index: 1, Step_Type: 'CC_Chg', 'Time(s)': 7200, 'Voltage(V)': 3.22, 'Current(mA)': 5.0, 'Charge_Capacity(mAh)': 0.0 },
+      { Cycle: 12, Step_Index: 1, Step_Type: 'CC_Chg', 'Time(s)': 9000, 'Voltage(V)': 3.75, 'Current(mA)': 5.0, 'Charge_Capacity(mAh)': 2.4 },
+      { Cycle: 12, Step_Index: 1, Step_Type: 'CC_Chg', 'Time(s)': 10800, 'Voltage(V)': 4.2, 'Current(mA)': 5.0, 'Charge_Capacity(mAh)': 4.8 },
+    ];
+
+    const xlsxBlob = await createXlsxWorkbook([{ name: 'Record', columns, rows: rawRows }]);
+    const xlsxBytes = new Uint8Array(await xlsxBlob.arrayBuffer());
+    const parsedXlsx = await parseCyclingDatasetBytes('sparse_10_12.xlsx', xlsxBytes);
+
+    expect(parsedXlsx.sourceFormat).toBe('tabular_xlsx');
+    expect(parsedXlsx.cycleNumberSource).toBe('explicit_column');
+    expect(parsedXlsx.cycleNumbers).toEqual([10, 12]);
+
+    const analysis = analyzeCyclingDataset(parsedXlsx);
+    expect(analysis.cycleRows.map((r) => r.cycleNumber)).toEqual([10, 12]);
+    expect(analysis.cycleRows[0].qChargeMah).toBeCloseTo(5.0, 4);
+    expect(analysis.cycleRows[1].qChargeMah).toBeCloseTo(4.8, 4);
+  });
+
+  it('Regression #4A & #4B: sums per-step CC(2.00)+CV(0.75->1.00)=3.00 mAh accurately and catches 3-point [0, 1, 3601]s time gap via lower-quartile dtRef', async () => {
+    // 4A: CC ends at 2.00 mAh; CV resets at step start and logs first row at 0.75 mAh, last row at 1.00 mAh
+    const ccCvLines = [
+      'Cycle,Step_Index,Step_Type,Time(s),Voltage(V),Current(mA),Charge_Capacity(mAh),Discharge_Capacity(mAh)',
+      '1,1,CC_Chg,0,3.20,10.0,0.00,0.00',
+      '1,1,CC_Chg,360,3.70,10.0,1.00,0.00',
+      '1,1,CC_Chg,720,4.20,10.0,2.00,0.00',
+      '1,2,CV_Chg,1020,4.20,4.0,0.75,0.00',
+      '1,2,CV_Chg,1320,4.20,0.8,1.00,0.00',
+      '1,3,CC_DChg,1400,4.15,-10.0,0.00,0.00',
+      '1,3,CC_DChg,2444,3.00,-10.0,0.00,2.90',
+    ];
+    const ds4A = await parseCyclingDatasetBytes('cc_cv_high_first_sample.csv', utf8(ccCvLines.join('\n')));
+    expect(ds4A.capacityConvention).toBe('per_step_or_half_cycle');
+    expect(ds4A.branches[0].capacityMah).toEqual([0, 1.0, 2.0, 2.75, 3.0]);
+    const an4A = analyzeCyclingDataset(ds4A);
+    expect(an4A.cycleRows[0].qChargeMah).toBeCloseTo(3.0, 5);
+
+    // 4B: 3-point [0, 1, 3601] s step at 10 mA with no capacity columns -> dt = [1, 3600], lower quartile = 1 s
+    const gap3PtLines = [
+      'Time(s),Voltage(V),Current(mA)',
+      '0,3.20,10.0',
+      '1,3.21,10.0',
+      '3601,4.20,10.0',
+    ];
+    const ds4B = await parseCyclingDatasetBytes('three_point_gap.csv', utf8(gap3PtLines.join('\n')));
+    expect(ds4B.capacityConvention).toBe('integrated_current_time');
+    expect(ds4B.branches[0].hadTimeGap).toBe(true);
+    expect(ds4B.warnings.some((w) => w.includes('time_gap_detected'))).toBe(true);
+    // Only the 1s interval (10 mA * 1 s / 3600 = 0.0027778 mAh) is integrated; the 3600s gap (+10 mAh) is skipped!
+    const an4B = analyzeCyclingDataset(ds4B);
+    expect(an4B.cycleRows[0].qChargeMah!).toBeCloseTo(10 / 3600, 5);
+    expect(an4B.cycleRows[0].qcFlags).toContain('time_gap_detected');
+  });
+
+  it('Regression #5A & #5B: CC->CV->CC preserves trailing CC (3.05->3.10 V), while 3-point CC + trailing CV strips CV unconditionally', async () => {
+    // 5A: CC (3.00 -> 3.05 V) -> CV (3.05 V) -> CC (3.05 -> 3.10 V)
+    const ccCvCcLines = [
+      'Cycle,Step_Index,Step_Type,Time(s),Voltage(V),Current(mA),Charge_Capacity(mAh)',
+      '1,1,CC_Chg,0,3.00,10.0,0.0',
+      '1,1,CC_Chg,100,3.025,10.0,0.5',
+      '1,1,CC_Chg,200,3.05,10.0,1.0',
+      '1,2,CV_Chg,300,3.05,4.0,0.2',
+      '1,2,CV_Chg,400,3.05,1.0,0.3',
+      '1,3,CC_Chg,500,3.07,10.0,0.4',
+      '1,3,CC_Chg,600,3.09,10.0,0.8',
+      '1,3,CC_Chg,700,3.10,10.0,1.0',
+    ];
+    const ds5A = await parseCyclingDatasetBytes('cc_cv_cc.csv', utf8(ccCvCcLines.join('\n')));
+    expect(ds5A.branches[0].hasCvHoldTail).toBe(false);
+    expect(ds5A.branches[0].cvTailStartIndex).toBeNull();
+    const ica5A = computeBranchIcaDva(ds5A.branches[0], { requestedBinMv: 5, sgWindow: 5 });
+    expect(ica5A.strippedCvPoints).toBe(0);
+    expect(ica5A.voltageGridV[ica5A.voltageGridV.length - 1]).toBeCloseTo(3.10, 4);
+
+    // 5B: 3 CC points + 2 explicit CV points
+    const shortCcCvLines = [
+      'Cycle,Step_Index,Step_Type,Time(s),Voltage(V),Current(mA),Charge_Capacity(mAh)',
+      '1,1,CC_Chg,0,3.20,10.0,0.0',
+      '1,1,CC_Chg,360,3.70,10.0,1.0',
+      '1,1,CC_Chg,720,4.20,10.0,2.0',
+      '1,2,CV_Chg,900,4.20,3.0,0.2',
+      '1,2,CV_Chg,1080,4.20,0.5,0.3',
+    ];
+    const ds5B = await parseCyclingDatasetBytes('three_cc_plus_cv.csv', utf8(shortCcCvLines.join('\n')));
+    expect(ds5B.branches[0].hasCvHoldTail).toBe(true);
+    expect(ds5B.branches[0].cvTailStartIndex).toBe(3);
+    const ica5B = computeBranchIcaDva(ds5B.branches[0], { requestedBinMv: 20, sgWindow: 5 });
+    expect(ica5B.strippedCvPoints).toBe(2);
+    expect(ica5B.qcFlags).toContain('cv_hold_stripped');
+  });
+
+  it('Regression #6 & #7: parses and analyzes a 150,000-point first charge half-cycle with zero RangeError stack overflow, normalizes datasetId paths, and honors AbortSignal', async () => {
+    expect(deriveCyclingDatasetId('  BatchA\\Sub\\Cell_01.CSV  ')).toBe('batcha/sub/cell_01.csv');
+    expect(deriveCyclingDatasetId('BatchA/Cell.csv')).not.toBe(deriveCyclingDatasetId('BatchB/Cell.csv'));
+
+    const nBig = 150_000;
+    const csvChunks: string[] = [
+      'Cycle,Step_Index,Step_Type,Time(s),Voltage(V),Current(mA),Charge_Capacity(mAh),Discharge_Capacity(mAh)',
+    ];
+    for (let i = 0; i < nBig; i += 1) {
+      const frac = i / (nBig - 1);
+      csvChunks.push(
+        `1,1,CC_Chg,${i},${(3.0 + 1.2 * frac).toFixed(5)},10.0,${(10.0 * frac).toFixed(5)},0`,
+      );
+    }
+    // Add discharge + Cycle 2 charge so multi-cycle transitions also run across the 150k array
+    csvChunks.push('1,2,CC_DChg,150001,4.15,-10.0,0,0.0');
+    csvChunks.push('1,2,CC_DChg,151800,3.60,-10.0,0,4.8');
+    csvChunks.push('1,2,CC_DChg,153600,3.00,-10.0,0,9.6');
+    csvChunks.push('2,3,CC_Chg,153601,3.10,10.0,0.0,0');
+    csvChunks.push('2,3,CC_Chg,157200,4.20,10.0,9.9,0');
+
+    const bigBytes = utf8(csvChunks.join('\n'));
+    const bigDs = await parseCyclingDatasetBytes('massive_150k.csv', bigBytes);
+    expect(bigDs.branches[0].voltageV.length).toBe(nBig);
+    const bigAnalysis = analyzeCyclingDataset(bigDs);
+    expect(bigAnalysis.cycleRows[0].qChargeMah).toBeCloseTo(10.0, 3);
+    expect(bigAnalysis.cycleRows[0].qDischargeMah).toBeCloseTo(9.6, 3);
+
+    const abortedCtrl = new AbortController();
+    abortedCtrl.abort();
+    await expect(
+      parseAndAnalyzeCyclingBytes({
+        fileName: 'aborted.csv',
+        bytes: utf8('Time(s),Voltage(V),Current(mA)\n0,3.2,5\n10,3.3,5'),
+        signal: abortedCtrl.signal,
+      }),
+    ).rejects.toThrow('cycling_worker_aborted');
   });
 });

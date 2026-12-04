@@ -13,6 +13,10 @@ import { normalizeDecimalToken, parseLocalizedNumber } from '../shared';
 export const CHI_BIN_CV_UNSUPPORTED_MESSAGE =
   'CHI 二进制 .bin 暂仅验证阻抗/恒流脉冲格式，请在 CHI 软件中另存为 .txt 或 .csv 文本导入 CV 曲线';
 
+export function normalizeCvFileKey(fileName: string): string {
+  return fileName.trim().replace(/\\/g, '/').toLowerCase();
+}
+
 interface RawCvPoint {
   potentialV: number;
   currentA: number;
@@ -37,7 +41,7 @@ interface FileParseMeta {
   sourceFormat: CvParsedCurve['sourceFormat'];
   activeMassMg: number | null;
   electrodeAreaCm2: number | null;
-  isChiSource: boolean;
+  detectedSignConvention: CvDetectedSignConvention;
 }
 
 function decodeCvText(bytes: Uint8Array): string {
@@ -61,17 +65,117 @@ function hasBinaryNullBytes(bytes: Uint8Array): boolean {
   return nulCount >= 2;
 }
 
+/**
+ * RFC-4180 compliant delimited line splitter supporting `"..."` quoted fields,
+ * `""` escaped double quotes, and delimiters inside quoted strings.
+ */
+export function splitDelimitedLine(line: string, delimiter: '\t' | ';' | ',' | ' '): string[] {
+  if (delimiter === ' ') {
+    const tokens: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (line[i + 1] === '"') { cur += '"'; i += 1; }
+          else inQuotes = false;
+        } else cur += ch;
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (/\s/.test(ch)) {
+        if (cur.length > 0) { tokens.push(cur); cur = ''; }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.length > 0) tokens.push(cur);
+    return tokens;
+  }
+
+  const cells: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i += 1; }
+        else inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' && cur.trim().length === 0) {
+      cur = '';
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function detectCsvDelimiter(line: string): '\t' | ';' | ',' | ' ' {
+  let tabs = 0;
+  let semis = 0;
+  let commas = 0;
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') i += 1;
+      else inQuotes = !inQuotes;
+    } else if (!inQuotes) {
+      if (ch === '\t') tabs += 1;
+      else if (ch === ';') semis += 1;
+      else if (ch === ',') commas += 1;
+    }
+  }
+  if (tabs > 0) return '\t';
+  if (commas > 0 && commas >= semis) return ',';
+  if (semis > 0) return ';';
+  return ' ';
+}
+
+/**
+ * Strict scan-rate unit resolver to mV/s supporting ASCII `u`, Latin-1 `µ` (U+00B5), and Greek `μ` (U+03BC).
+ * Precedence: uV/µV/μV (1e-3) -> mV (1) -> standalone V (1000) -> fallback.
+ */
+function resolveScanRateUnitScaleToMvPerS(unitText: string, fallbackScale: number | null = null): number | null {
+  const s = unitText.trim().toLowerCase();
+  if (!s) return fallbackScale;
+  if (
+    /(?<![a-zµμ])(?:uv|µv|μv)\s*(?:\/|_|-|p|⋅|·|\.)?\s*s(?:\s*\^?\s*-1|⁻¹)?/i.test(s) ||
+    /^(?:uv|µv|μv)$/i.test(s)
+  ) {
+    return 1e-3;
+  }
+  if (/(?<![a-zµμ])mv\s*(?:\/|_|-|p|⋅|·|\.)?\s*s(?:\s*\^?\s*-1|⁻¹)?/i.test(s) || /^mv$/i.test(s)) {
+    return 1;
+  }
+  if (
+    /(?<![a-zµμ])v\s*(?:\/|_|-|p|⋅|·|\.)\s*s(?:\s*\^?\s*-1|⁻¹)?/i.test(s) ||
+    /(?<![a-zµμ])v\s*s\s*(?:\^?\s*-1|⁻¹)/i.test(s) ||
+    /^(?:v\/s|vs|v)$/i.test(s)
+  ) {
+    return 1000;
+  }
+  return fallbackScale;
+}
+
 function convertRateToMvPerS(value: number, unitRaw: string): number | null {
   if (!Number.isFinite(value) || value <= 0) return null;
-  const u = unitRaw.trim().toLowerCase();
-  if (u.startsWith('mv')) return value;
-  if (u.startsWith('uv') || u.startsWith('µv')) return value * 1e-3;
-  return u.startsWith('v') ? value * 1000 : null;
+  const scale = resolveScanRateUnitScaleToMvPerS(unitRaw, null);
+  return scale !== null ? value * scale : null;
 }
 
 export function extractScanRateMvPerSFromName(rawName: string): number | null {
   const stem = rawName.replace(/^.*[\\/]/, '').replace(/\.[a-zA-Z0-9]+$/, '');
-  const mSub = /(?:^|[^a-zA-Z0-9.])(\d+(?:(?:\.|p|P)\d+)?)(?:[\s_-]*)(mV|uV|µV)(?:\s*(?:\/|_|-|p|P|⋅|·|\.)\s*|\s*)s(?:\^-?1|⁻¹|-1)?(?=$|[^a-zA-Z0-9])/i.exec(stem);
+  const mSub = /(?:^|[^a-zA-Z0-9.])(\d+(?:(?:\.|p|P)\d+)?)(?:[\s_-]*)(mV|uV|µV|μV)(?:\s*(?:\/|_|-|p|P|⋅|·|\.)\s*|\s*)s(?:\^-?1|⁻¹|-1)?(?=$|[^a-zA-Z0-9])/i.exec(stem);
   if (mSub) return convertRateToMvPerS(Number(mSub[1].replace(/[pP]/g, '.')), mSub[2]);
 
   const mVoltSep = /(?:^|[^a-zA-Z0-9.])(\d+(?:(?:\.|p|P)\d+)?)(?:[\s_-]*)V(?:\s*(?:\/|_|-|p|P|⋅|·|\.)\s*)s(?:\^-?1|⁻¹|-1)?(?=$|[^a-zA-Z0-9])/i.exec(stem);
@@ -81,12 +185,31 @@ export function extractScanRateMvPerSFromName(rawName: string): number | null {
   return mVoltDirect ? convertRateToMvPerS(Number(mVoltDirect[1].replace(/[pP]/g, '.')), 'V') : null;
 }
 
+function detectExplicitHeaderSignConvention(metaLines: readonly string[]): CvDetectedSignConvention {
+  for (let i = 0; i < metaLines.length; i += 1) {
+    const line = metaLines[i].trim();
+    if (!line) continue;
+    if (
+      /(?:Current\s*Polarity|Sign\s*Convention|Polarity|Convention|Note|Comments?|极性|电流约定|符号约定)\s*[:=]\s*.*(?:\bpolarographic\b|\btexas\b|cathodic\s*positive|极谱)/i.test(
+        line,
+      ) ||
+      /\bpolarographic\s+convention\b/i.test(line)
+    ) {
+      return 'polarographic_cathodic_pos';
+    }
+  }
+  return 'iupac_anodic_pos';
+}
+
 function computeEmpiricalScanRateMvPerS(points: readonly RawCvPoint[]): number | null {
   const timed = points.filter((p): p is RawCvPoint & { timeS: number } => p.timeS !== null && Number.isFinite(p.timeS) && Number.isFinite(p.potentialV));
   if (timed.length < 6) return null;
   let eMin = Number.POSITIVE_INFINITY;
   let eMax = Number.NEGATIVE_INFINITY;
-  for (const p of timed) { if (p.potentialV < eMin) eMin = p.potentialV; if (p.potentialV > eMax) eMax = p.potentialV; }
+  for (let i = 0; i < timed.length; i += 1) {
+    if (timed[i].potentialV < eMin) eMin = timed[i].potentialV;
+    if (timed[i].potentialV > eMax) eMax = timed[i].potentialV;
+  }
   const eSpan = eMax - eMin;
   if (!(eSpan > 1e-5)) return null;
 
@@ -136,7 +259,10 @@ function splitIntoHalfSweeps(points: readonly RawCvPoint[]): HalfSweep[] {
   if (points.length < 2) return [];
   let eMin = Number.POSITIVE_INFINITY;
   let eMax = Number.NEGATIVE_INFINITY;
-  for (const p of points) { if (p.potentialV < eMin) eMin = p.potentialV; if (p.potentialV > eMax) eMax = p.potentialV; }
+  for (let i = 0; i < points.length; i += 1) {
+    if (points[i].potentialV < eMin) eMin = points[i].potentialV;
+    if (points[i].potentialV > eMax) eMax = points[i].potentialV;
+  }
   const span = Math.max(0, eMax - eMin);
   const turnTol = Math.max(1e-4, Math.min(0.004, 0.008 * span));
 
@@ -230,19 +356,35 @@ function segmentCycles(points: readonly RawCvPoint[]): CvCycleData[] {
   if (points.length === 0) return [];
   let eMin = Number.POSITIVE_INFINITY;
   let eMax = Number.NEGATIVE_INFINITY;
-  for (const p of points) { if (p.potentialV < eMin) eMin = p.potentialV; if (p.potentialV > eMax) eMax = p.potentialV; }
+  for (let i = 0; i < points.length; i += 1) {
+    if (points[i].potentialV < eMin) eMin = points[i].potentialV;
+    if (points[i].potentialV > eMax) eMax = points[i].potentialV;
+  }
   const overallSpan = Math.max(0, eMax - eMin);
 
   if (points.some((p) => p.cycleHint !== null && Number.isFinite(p.cycleHint))) {
-    const groups: RawCvPoint[][] = [];
+    const groups: Array<{ cycleNumber: number; pts: RawCvPoint[] }> = [];
     let currentKey: number | null = null;
-    for (const pt of points) {
-      const nextKey: number = pt.cycleHint ?? currentKey ?? 0;
-      if (groups.length === 0 || nextKey !== currentKey) { groups.push([pt]); currentKey = nextKey; }
-      else groups[groups.length - 1].push(pt);
+    for (let i = 0; i < points.length; i += 1) {
+      const pt = points[i];
+      const nextKey: number = pt.cycleHint ?? currentKey ?? 1;
+      if (groups.length === 0 || nextKey !== currentKey) {
+        groups.push({ cycleNumber: Math.max(0, Math.trunc(nextKey)), pts: [pt] });
+        currentKey = nextKey;
+      } else {
+        groups[groups.length - 1].pts.push(pt);
+      }
     }
-    const validGroups = groups.filter((g) => g.length >= 3);
-    if (validGroups.length > 0) return validGroups.map((g, idx) => buildCycleFromPoints(idx + 1, g, overallSpan));
+    const validGroups = groups.filter((g) => g.pts.length >= 3);
+    if (validGroups.length > 0) {
+      const usedNums = new Set<number>();
+      return validGroups.map((g) => {
+        let cycNum = g.cycleNumber;
+        while (usedNums.has(cycNum)) cycNum += 1;
+        usedNums.add(cycNum);
+        return buildCycleFromPoints(cycNum, g.pts, overallSpan);
+      });
+    }
   }
 
   const sweeps = splitIntoHalfSweeps(points);
@@ -265,34 +407,6 @@ function segmentCycles(points: readonly RawCvPoint[]): CvCycleData[] {
     cycles.push(buildCycleFromPoints(cycles.length + 1, pairPts, overallSpan));
   }
   return cycles;
-}
-
-function potentialWeightedMeanCurrent(branch: CvSweepBranch): { meanA: number; spanV: number } | null {
-  const n = Math.min(branch.potentialV.length, branch.currentA.length);
-  if (n < 2) return null;
-  const pairs = branch.potentialV.slice(0, n).map((e, k) => ({ e, i: branch.currentA[k] })).sort((a, b) => a.e - b.e);
-  let integralAV = 0;
-  let spanV = 0;
-  for (let k = 0; k < pairs.length - 1; k += 1) {
-    const de = pairs[k + 1].e - pairs[k].e;
-    if (de > 0) { integralAV += 0.5 * (pairs[k].i + pairs[k + 1].i) * de; spanV += de; }
-  }
-  return spanV > 1e-6 ? { meanA: integralAV / spanV, spanV } : null;
-}
-
-function detectSignConvention(cycles: readonly CvCycleData[], isChiSource = false): CvDetectedSignConvention {
-  const complete = cycles.filter((c) => c.isComplete);
-  let aWeighted = 0; let aSpan = 0; let cWeighted = 0; let cSpan = 0;
-  for (const cyc of complete.length > 0 ? complete : cycles) {
-    const aStat = potentialWeightedMeanCurrent(cyc.anodic);
-    const cStat = potentialWeightedMeanCurrent(cyc.cathodic);
-    if (aStat) { aWeighted += aStat.meanA * aStat.spanV; aSpan += aStat.spanV; }
-    if (cStat) { cWeighted += cStat.meanA * cStat.spanV; cSpan += cStat.spanV; }
-  }
-  if (aSpan > 0 && cSpan > 0) return aWeighted / aSpan >= cWeighted / cSpan ? 'iupac_anodic_pos' : 'polarographic_cathodic_pos';
-  if (aSpan > 0) return aWeighted / aSpan < 0 ? 'polarographic_cathodic_pos' : 'iupac_anodic_pos';
-  if (cSpan > 0) return cWeighted / cSpan > 0 ? 'polarographic_cathodic_pos' : 'iupac_anodic_pos';
-  return isChiSource ? 'polarographic_cathodic_pos' : 'iupac_anodic_pos';
 }
 
 function finalizeCurve(
@@ -326,19 +440,16 @@ function finalizeCurve(
     }
   }
 
-  const rawCycles = segmentCycles(points);
-  const detectedSignConvention = detectSignConvention(rawCycles, meta.isChiSource);
-  const neg = (arr: readonly number[]) => arr.map((v) => (v === 0 ? 0 : -v));
-  const cycles = detectedSignConvention === 'polarographic_cathodic_pos'
-    ? rawCycles.map((c) => ({ ...c, currentA: neg(c.currentA), anodic: { ...c.anodic, currentA: neg(c.anodic.currentA) }, cathodic: { ...c.cathodic, currentA: neg(c.cathodic.currentA) } }))
-    : rawCycles;
-
+  // Always preserve raw unflipped file currents (`normalizedToIupac: false`).
+  const cycles = segmentCycles(points);
+  const fileKeyHash = sha256Hex(normalizeCvFileKey(meta.fileName)).slice(0, 16);
+  const curveId = `cv-${fileKeyHash}-${ordinal}`;
   const contentSignature = total === 1 ? meta.fileHash : sha256Hex(`${meta.fileHash}#curve-${ordinal}`);
   const effectiveRate = nominalScanRateMvPerS ?? empiricalScanRateMvPerS;
   const stem = meta.fileName.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
 
   return {
-    curveId: `cv-${contentSignature.slice(0, 16)}`,
+    curveId,
     label: opts.labelHint ?? (effectiveRate !== null ? `${stem} (${Number(effectiveRate.toPrecision(4))} mV/s)` : stem),
     fileName: meta.fileName,
     contentSignature,
@@ -346,8 +457,8 @@ function finalizeCurve(
     nominalScanRateMvPerS,
     empiricalScanRateMvPerS,
     scanRateSource,
-    detectedSignConvention,
-    normalizedToIupac: true,
+    detectedSignConvention: meta.detectedSignConvention,
+    normalizedToIupac: false,
     cycles,
     activeMassMg: meta.activeMassMg,
     electrodeAreaCm2: meta.electrodeAreaCm2,
@@ -363,6 +474,26 @@ function findHeaderCol(headers: readonly string[], candidates: readonly string[]
   return -1;
 }
 
+function isCurrentDensityOrSpecificHeader(header: string, unitHint = ''): boolean {
+  const combined = `${header} ${unitHint}`.toLowerCase();
+  if (/(?:current\s*density|电流密度|比电流)/.test(combined)) return true;
+  const looksCurrentOrJ =
+    /\b(?:current|i_total|itotal|density)\b/.test(combined) ||
+    /^<?(?:i|j)>?(?:_[a-z0-9._-]+)?(?:\s*[/([]|$)/.test(header.trim().toLowerCase()) ||
+    /(?:电流)/.test(combined);
+  if (!looksCurrentOrJ) return false;
+  return (
+    /(?:\/|·|\.|\s|\()(?:cm\s*(?:\^?\s*-?2|²|⁻²)|mm\s*(?:\^?\s*-?2|²|⁻²)|m\s*(?:\^?\s*-?2|²|⁻²)|(?:m?g)\s*(?:\^?\s*-1|⁻¹))/.test(combined) ||
+    /(?:ma|ua|µa|μa|na|(?<![a-zµμ])a)\s*\/\s*(?:cm2|cm\^2|cm²|mm2|mm²|m2|m\^2|m²|g\b|mg\b)/.test(combined)
+  );
+}
+
+function throwCurrentDensityRejected(cols: readonly string[], fileName: string): never {
+  throw new Error(
+    `检测到电流密度或比电流列 (${cols.join(', ')}) 且缺少绝对电流列；请导出绝对电流 (A / mA / µA) 数据列或换算为绝对电流后导入: ${fileName}`,
+  );
+}
+
 function parseBiologicHeaderScanRatesMvPerS(metaLines: readonly string[]): number[] {
   let rawNums: number[] = [];
   let inlineUnit: string | null = null;
@@ -375,7 +506,7 @@ function parseBiologicHeaderScanRatesMvPerS(metaLines: readonly string[]): numbe
     } else if (/^dE\/dt\b/i.test(trimmed)) {
       const rest = trimmed.replace(/^dE\/dt\s*:?\s*/i, '').trim();
       if (!rest) continue;
-      const inlineMatch = /^([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(mV\/s|V\/s|uV\/s|µV\/s|mV\.s-1|V\.s-1)$/i.exec(rest);
+      const inlineMatch = /^([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(mV\/s|V\/s|uV\/s|µV\/s|μV\/s|mV\.s-1|V\.s-1|uV\.s-1|µV\.s-1|μV\.s-1)$/i.exec(rest);
       if (inlineMatch) {
         const val = parseLocalizedNumber(inlineMatch[1]);
         if (Number.isFinite(val) && val > 0) { rawNums = [val]; inlineUnit = inlineMatch[2]; }
@@ -393,12 +524,12 @@ function parseHeaderMassAndArea(metaLines: readonly string[]): { activeMassMg: n
   let electrodeAreaCm2: number | null = null;
   for (const line of metaLines) {
     if (activeMassMg === null) {
-      const m = /(?:Mass of active material|Characteristic mass|Active mass|活性物质质量|活性质量)\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(mg|g|ug|µg)?/i.exec(line);
+      const m = /(?:Mass of active material|Characteristic mass|Active mass|活性物质质量|活性质量)\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(mg|g|ug|µg|μg)?/i.exec(line);
       if (m) {
         const v = parseLocalizedNumber(m[1]);
         if (Number.isFinite(v) && v > 0) {
           const u = (m[2] ?? 'mg').toLowerCase();
-          activeMassMg = u === 'g' ? v * 1000 : u === 'ug' || u === 'µg' ? v * 1e-3 : v;
+          activeMassMg = u === 'g' ? v * 1000 : u === 'ug' || u === 'µg' || u === 'μg' ? v * 1e-3 : v;
         }
       }
     }
@@ -427,7 +558,7 @@ function parseBiologicMptCv(fileName: string, fileHash: string, rawLines: readon
     headerIdx = headerLineCount - 1;
     while (headerIdx < rawLines.length && rawLines[headerIdx].trim() === '') headerIdx += 1;
   } else {
-    headerIdx = rawLines.findIndex((l) => /(?:ewe\/|ecell\/)/i.test(l) && /(?:<i>|i\/)/i.test(l));
+    headerIdx = rawLines.findIndex((l) => /(?:ewe\/|ecell\/)/i.test(l) && /(?:<i>|i\/|j\/)/i.test(l));
   }
   if (headerIdx < 0 || headerIdx >= rawLines.length) throw new Error(`BioLogic .mpt 缺少有效数据表头行: ${fileName}`);
 
@@ -435,8 +566,8 @@ function parseBiologicMptCv(fileName: string, fileHash: string, rawLines: readon
   if (/freq\/hz/i.test(headerRow) && !/(?:<i|i\/)/i.test(headerRow)) {
     throw new Error(`该 BioLogic .mpt 为交流阻抗谱 (EIS)，请切换至阻抗工作台导入: ${fileName}`);
   }
-  const preferTab = headerRow.includes('\t');
-  const splitRow = (line: string) => (preferTab ? line.split('\t').map((c) => c.trim()) : line.trim().split(/\s+/).map((c) => c.trim()));
+  const delim: '\t' | ' ' = headerRow.includes('\t') ? '\t' : ' ';
+  const splitRow = (line: string) => splitDelimitedLine(line, delim);
   const headers = splitRow(headerRow);
 
   let eCol = findHeaderCol(headers, ['ewe/v', 'ecell/v', '<ewe>/v', 'ewe-ece/v']);
@@ -447,13 +578,17 @@ function parseBiologicMptCv(fileName: string, fileHash: string, rawLines: readon
   const curCandidates: Array<[readonly string[], number]> = [
     [['<i>/ma', '<i/ma>', '<i >/ma', 'i/ma'], 1e-3],
     [['<i>/a', '<i/a>', 'i/a'], 1],
-    [['<i>/ua', '<i/ua>', '<i>/µa', '<i/µa>', 'i/ua', 'i/µa'], 1e-6],
+    [['<i>/ua', '<i/ua>', '<i>/µa', '<i/µa>', '<i>/μa', '<i/μa>', 'i/ua', 'i/µa', 'i/μa'], 1e-6],
     [['<i>/na', '<i/na>', 'i/na'], 1e-9],
   ];
   let iCol = -1;
   let iScale = 1;
   for (const [names, sc] of curCandidates) { const found = findHeaderCol(headers, names); if (found !== -1) { iCol = found; iScale = sc; break; } }
-  if (iCol === -1) throw new Error(`BioLogic .mpt 未找到电流列 (<I>/mA 或 I/mA): ${fileName}`);
+  if (iCol === -1) {
+    const densityHeaders = headers.filter((h) => isCurrentDensityOrSpecificHeader(h));
+    if (densityHeaders.length > 0) throwCurrentDensityRejected(densityHeaders, fileName);
+    throw new Error(`BioLogic .mpt 未找到电流列 (<I>/mA 或 I/mA): ${fileName}`);
+  }
 
   let tCol = findHeaderCol(headers, ['time/s']);
   let tScale = 1;
@@ -467,7 +602,14 @@ function parseBiologicMptCv(fileName: string, fileHash: string, rawLines: readon
   const metaLines = rawLines.slice(0, headerIdx);
   const headerScanRates = parseBiologicHeaderScanRatesMvPerS(metaLines);
   const { activeMassMg, electrodeAreaCm2 } = parseHeaderMassAndArea(metaLines);
-  const meta: FileParseMeta = { fileName, fileHash, sourceFormat: 'biologic_mpt', activeMassMg, electrodeAreaCm2, isChiSource: false };
+  const meta: FileParseMeta = {
+    fileName,
+    fileHash,
+    sourceFormat: 'biologic_mpt',
+    activeMassMg,
+    electrodeAreaCm2,
+    detectedSignConvention: detectExplicitHeaderSignConvention(metaLines),
+  };
 
   const points: RawCvPoint[] = [];
   for (let r = headerIdx + 1; r < rawLines.length; r += 1) {
@@ -483,7 +625,7 @@ function parseBiologicMptCv(fileName: string, fileHash: string, rawLines: readon
     points.push(rawPt(
       eVal * eScale, iVal * iScale,
       Number.isFinite(tRaw) ? tRaw * tScale : null,
-      Number.isFinite(cycRaw) ? (halfCycCol !== -1 ? Math.floor(cycRaw / 2) : Math.round(cycRaw)) : null,
+      Number.isFinite(cycRaw) ? (halfCycCol !== -1 ? Math.floor(cycRaw / 2) + 1 : Math.round(cycRaw)) : null,
       Number.isFinite(nsRaw) ? Math.round(nsRaw) : null,
     ));
   }
@@ -521,7 +663,7 @@ function parseBiologicMptCv(fileName: string, fileHash: string, rawLines: readon
 
 const isChiCvText = (lines: readonly string[]): boolean => {
   const head = lines.slice(0, 35).join('\n');
-  return /(?:Cyclic Voltammetry|Linear Sweep Voltammetry)/i.test(head) || (/Scan Rate\s*\(\s*(?:m?V\/s)\s*\)\s*=/i.test(head) && /Potential\/m?V/i.test(head));
+  return /(?:Cyclic Voltammetry|Linear Sweep Voltammetry)/i.test(head) || (/Scan Rate\s*\(\s*(?:(?:m|u|µ|μ)?V\/s)\s*\)\s*=/i.test(head) && /Potential\/m?V/i.test(head));
 };
 
 function parseChiCvText(fileName: string, fileHash: string, rawLines: readonly string[]): CvParsedCurve[] {
@@ -530,33 +672,46 @@ function parseChiCvText(fileName: string, fileHash: string, rawLines: readonly s
   for (let i = 0; i < Math.min(rawLines.length, 80); i += 1) {
     const trimmed = rawLines[i].trim();
     if (!trimmed) continue;
-    const mRate = /^Scan Rate(?:\s*\(\s*(mV\/s|uV\/s|µV\/s|V\/s)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)/i.exec(trimmed);
-    if (mRate) { const conv = convertRateToMvPerS(parseLocalizedNumber(mRate[2]), mRate[1] ?? 'V/s'); if (conv !== null) headerRateMvPerS = conv; }
-    if (/^Potential\s*\/\s*m?V\b/i.test(trimmed) && /\bCurrent\s*\/\s*(?:mA|uA|µA|nA|A)\b/i.test(trimmed)) { dataHeaderIdx = i; break; }
+    const mRate = /^Scan Rate(?:\s*\(\s*(mV\/s|uV\/s|µV\/s|μV\/s|V\/s)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)/i.exec(trimmed);
+    if (mRate) {
+      const scale = resolveScanRateUnitScaleToMvPerS(mRate[1] ?? 'V/s', 1000);
+      const val = parseLocalizedNumber(mRate[2]);
+      if (scale !== null && Number.isFinite(val) && val > 0) headerRateMvPerS = val * scale;
+    }
+    if (/^"?Potential\s*\/\s*m?V\b/i.test(trimmed) && /\bCurrent\b/i.test(trimmed)) {
+      dataHeaderIdx = i;
+      break;
+    }
   }
   if (dataHeaderIdx === -1) throw new Error(`CHI 文本未找到 Potential/V, Current/A 数据表头: ${fileName}`);
 
   const headerLine = rawLines[dataHeaderIdx];
-  const delimiter: ',' | '\t' | ';' | ' ' = headerLine.includes('\t') ? '\t' : headerLine.includes(',') ? ',' : headerLine.includes(';') ? ';' : ' ';
-  const splitCells = (l: string) => (delimiter === ' ' ? l.trim().split(/\s+/).filter(Boolean) : l.split(delimiter).map((c) => c.trim()));
-  const headers = splitCells(headerLine).map(normalizeHeaderCell);
+  const delimiter = detectCsvDelimiter(headerLine);
+  const rawHeaders = splitDelimitedLine(headerLine, delimiter);
+  const headers = rawHeaders.map(normalizeHeaderCell);
 
   const eCol = headers.findIndex((h) => h.startsWith('potential'));
   const eScale = eCol >= 0 && headers[eCol].includes('/mv') ? 1e-3 : 1;
-  const iCol = headers.findIndex((h) => h.startsWith('current'));
-  const ih = iCol >= 0 ? headers[iCol] : '';
-  const iScale = ih.includes('/ma') ? 1e-3 : ih.includes('/ua') || ih.includes('/µa') ? 1e-6 : ih.includes('/na') ? 1e-9 : 1;
+  const iCol = headers.findIndex((h) => h.startsWith('current') && !isCurrentDensityOrSpecificHeader(h));
+  if (iCol === -1) {
+    const densityCols = rawHeaders.filter((h) => isCurrentDensityOrSpecificHeader(h));
+    if (densityCols.length > 0) throwCurrentDensityRejected(densityCols, fileName);
+    throw new Error(`CHI 文本未找到绝对电流列 (Current/A|mA|uA): ${fileName}`);
+  }
+  const ih = headers[iCol];
+  const iScale = ih.includes('/ma') ? 1e-3 : ih.includes('/ua') || ih.includes('/µa') || ih.includes('/μa') ? 1e-6 : ih.includes('/na') ? 1e-9 : 1;
   const tCol = headers.findIndex((h) => h.startsWith('time'));
   const tScale = tCol >= 0 && headers[tCol].includes('/ms') ? 1e-3 : 1;
 
-  const { activeMassMg, electrodeAreaCm2 } = parseHeaderMassAndArea(rawLines.slice(0, dataHeaderIdx));
+  const metaLines = rawLines.slice(0, dataHeaderIdx);
+  const { activeMassMg, electrodeAreaCm2 } = parseHeaderMassAndArea(metaLines);
   const parseNum = (raw: string | undefined) => (raw === undefined ? Number.NaN : delimiter === ',' ? Number(raw.trim()) : parseLocalizedNumber(raw));
 
   const points: RawCvPoint[] = [];
   for (let r = dataHeaderIdx + 1; r < rawLines.length; r += 1) {
     const line = rawLines[r];
     if (!line || !line.trim()) continue;
-    const cells = splitCells(line);
+    const cells = splitDelimitedLine(line, delimiter);
     const eVal = parseNum(cells[eCol]);
     const iVal = parseNum(cells[iCol]);
     if (!Number.isFinite(eVal) || !Number.isFinite(iVal)) continue;
@@ -566,22 +721,30 @@ function parseChiCvText(fileName: string, fileHash: string, rawLines: readonly s
   if (points.length < 4) throw new Error(`CHI CV 文件有效采样点不足 (< 4): ${fileName}`);
 
   return [finalizeCurve(
-    { fileName, fileHash, sourceFormat: 'chi_txt', activeMassMg, electrodeAreaCm2, isChiSource: true },
+    {
+      fileName,
+      fileHash,
+      sourceFormat: 'chi_txt',
+      activeMassMg,
+      electrodeAreaCm2,
+      detectedSignConvention: detectExplicitHeaderSignConvention(metaLines),
+    },
     points, headerRateMvPerS, { filenameRate: extractScanRateMvPerSFromName(fileName) },
   )];
 }
 
 function classifyPotentialScale(header: string, unitHint = ''): number | null {
   const h = `${header} ${unitHint}`.toLowerCase();
-  if (!(/\b(?:potential|voltage|ewe|ecell)\b/.test(h) || /^(?:e|v)(?:\s*[/([]|$)/.test(header.toLowerCase()) || /(?:电位|电压)/.test(h))) return null;
+  if (!(/\b(?:potential|voltage|ewe|ecell)\b/.test(h) || /^(?:e|v)(?:\s*[/([]|$)/.test(header.trim().toLowerCase()) || /(?:电位|电压)/.test(h))) return null;
   return /(?:\/|\(|\b)mv(?:\)|\]|\b)/.test(h) ? 1e-3 : 1;
 }
 
 function classifyCurrentScale(header: string, unitHint = ''): number | null {
+  if (isCurrentDensityOrSpecificHeader(header, unitHint)) return null;
   const h = `${header} ${unitHint}`.toLowerCase();
-  if (!(/\b(?:current|i_total|itotal)\b/.test(h) || /^<?i>?(?:_[a-z0-9._-]+)?(?:\s*[/([]|$)/.test(header.toLowerCase()) || /(?:电流)/.test(h))) return null;
+  if (!(/\b(?:current|i_total|itotal)\b/.test(h) || /^<?i>?(?:_[a-z0-9._-]+)?(?:\s*[/([]|$)/.test(header.trim().toLowerCase()) || /(?:电流)/.test(h))) return null;
   if (/(?:\/|\(|\b)ma(?:\)|\]|\b)/.test(h)) return 1e-3;
-  if (/(?:\/|\(|\b)(?:ua|µa)(?:\)|\]|\b)/.test(h)) return 1e-6;
+  if (/(?:\/|\(|\b)(?:ua|µa|μa)(?:\)|\]|\b)/.test(h)) return 1e-6;
   return /(?:\/|\(|\b)na(?:\)|\]|\b)/.test(h) ? 1e-9 : 1;
 }
 
@@ -591,44 +754,66 @@ function parseGenericTabularCv(fileName: string, fileHash: string, rawLines: rea
   for (let i = 0; i < Math.min(rawLines.length, 60); i += 1) {
     const trimmed = rawLines[i].trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const candDelim: '\t' | ';' | ',' | ' ' = trimmed.includes('\t') ? '\t' : trimmed.includes(';') ? ';' : trimmed.includes(',') ? ',' : ' ';
-    const cells = candDelim === ' ' ? trimmed.split(/\s+/).filter(Boolean) : trimmed.split(candDelim).map((c) => c.trim());
-    if (cells.length >= 2 && cells.some((c) => classifyPotentialScale(c) !== null) && cells.some((c) => classifyCurrentScale(c) !== null)) {
+    const candDelim = detectCsvDelimiter(trimmed);
+    const cells = splitDelimitedLine(trimmed, candDelim);
+    if (
+      cells.length >= 2 &&
+      cells.some((c) => classifyPotentialScale(c) !== null) &&
+      cells.some((c) => classifyCurrentScale(c) !== null || isCurrentDensityOrSpecificHeader(c))
+    ) {
       headerIdx = i; delimiter = candDelim; break;
     }
   }
   if (headerIdx === -1) throw new Error(`未能识别 CV 数据列 (需包含 Potential/V 与 Current/mA|A|uA 列): ${fileName}`);
 
-  const splitCells = (line: string) => (delimiter === ' ' ? line.trim().split(/\s+/).filter(Boolean) : line.split(delimiter).map((c) => c.trim()));
-  const headers = splitCells(rawLines[headerIdx]);
+  const headers = splitDelimitedLine(rawLines[headerIdx], delimiter);
   const metaLines = rawLines.slice(0, headerIdx);
   const { activeMassMg, electrodeAreaCm2 } = parseHeaderMassAndArea(metaLines);
-  const meta: FileParseMeta = { fileName, fileHash, sourceFormat: 'tabular', activeMassMg, electrodeAreaCm2, isChiSource: false };
+  const meta: FileParseMeta = {
+    fileName,
+    fileHash,
+    sourceFormat: 'tabular',
+    activeMassMg,
+    electrodeAreaCm2,
+    detectedSignConvention: detectExplicitHeaderSignConvention(metaLines),
+  };
 
   let dataStartIdx = headerIdx + 1;
   let unitRow: string[] = [];
   while (dataStartIdx < rawLines.length && rawLines[dataStartIdx].trim() === '') dataStartIdx += 1;
   if (dataStartIdx < rawLines.length) {
-    const peek = splitCells(rawLines[dataStartIdx]);
+    const peek = splitDelimitedLine(rawLines[dataStartIdx], delimiter);
     if (peek.every((c) => c === '' || Number.isNaN(Number(normalizeDecimalToken(c))))) { unitRow = peek; dataStartIdx += 1; }
   }
 
   const parseNum = (raw: string | undefined) => (raw === undefined ? Number.NaN : delimiter === ',' ? Number(raw.trim()) : parseLocalizedNumber(raw));
   const potCols: Array<{ col: number; scale: number; rawHeader: string }> = [];
   const curCols: Array<{ col: number; scale: number; rawHeader: string }> = [];
+  const densityColNames: string[] = [];
   let timeCol = -1; let timeScale = 1; let cycleCol = -1; let scanRateCol = -1; let scanRateColScale = 1;
 
   headers.forEach((h, idx) => {
     const unitHint = unitRow[idx] ?? '';
-    const normH = normalizeHeaderCell(`${h} ${unitHint}`);
+    const combined = `${h} ${unitHint}`;
+    const normH = normalizeHeaderCell(combined);
     if (scanRateCol === -1 && (/\b(?:scan\s*rate|scan_rate|scanrate|de\/dt)\b/.test(normH) || normH.includes('扫速'))) {
-      scanRateCol = idx; scanRateColScale = /(?:\/|\(|\b)v\/s/.test(normH) && !normH.includes('mv') ? 1000 : 1;
+      scanRateCol = idx;
+      scanRateColScale = resolveScanRateUnitScaleToMvPerS(combined, 1) ?? 1;
     } else if (cycleCol === -1 && (/\b(?:cycle|cyc)\b/.test(normH) || /(?:循环|圈数)/.test(normH))) cycleCol = idx;
-    else if (timeCol === -1 && (/\b(?:time|t_s)\b/.test(normH) || /^t(?:\s*[/([]|$)/.test(h.toLowerCase()) || normH.includes('时间'))) {
+    else if (timeCol === -1 && (/\b(?:time|t_s)\b/.test(normH) || /^t(?:\s*[/([]|$)/.test(h.trim().toLowerCase()) || normH.includes('时间'))) {
       timeCol = idx; timeScale = normH.includes('ms') ? 1e-3 : normH.includes('min') ? 60 : 1;
-    } else if (classifyPotentialScale(h, unitHint) !== null) potCols.push({ col: idx, scale: classifyPotentialScale(h, unitHint) as number, rawHeader: h });
-    else if (classifyCurrentScale(h, unitHint) !== null) curCols.push({ col: idx, scale: classifyCurrentScale(h, unitHint) as number, rawHeader: h });
+    } else if (classifyPotentialScale(h, unitHint) !== null) {
+      potCols.push({ col: idx, scale: classifyPotentialScale(h, unitHint) as number, rawHeader: h });
+    } else if (isCurrentDensityOrSpecificHeader(h, unitHint)) {
+      densityColNames.push(unitHint ? `${h} (${unitHint})` : h);
+    } else if (classifyCurrentScale(h, unitHint) !== null) {
+      curCols.push({ col: idx, scale: classifyCurrentScale(h, unitHint) as number, rawHeader: h });
+    }
   });
+
+  if (curCols.length === 0 && densityColNames.length > 0) {
+    throwCurrentDensityRejected(densityColNames, fileName);
+  }
   if (potCols.length === 0 || curCols.length === 0) throw new Error(`表格缺少有效电位或电流列: ${fileName}`);
 
   const readTablePoints = (pCol: number, pScale: number, cCol: number, cScale: number): RawCvPoint[] => {
@@ -636,7 +821,7 @@ function parseGenericTabularCv(fileName: string, fileHash: string, rawLines: rea
     for (let r = dataStartIdx; r < rawLines.length; r += 1) {
       const line = rawLines[r];
       if (!line || !line.trim()) continue;
-      const cells = splitCells(line);
+      const cells = splitDelimitedLine(line, delimiter);
       const eVal = parseNum(cells[pCol]);
       const iVal = parseNum(cells[cCol]);
       if (!Number.isFinite(eVal) || !Number.isFinite(iVal)) continue;
@@ -688,8 +873,11 @@ function parseGenericTabularCv(fileName: string, fileHash: string, rawLines: rea
 
   const headerRateFromMeta = metaLines
     .map((line) => {
-      const m = /(?:Scan\s*Rate|dE\/dt|扫速)\s*(?:\(\s*(mV\/s|uV\/s|µV\/s|V\/s)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(mV\/s|uV\/s|µV\/s|V\/s)?/i.exec(line);
-      return m ? convertRateToMvPerS(parseLocalizedNumber(m[2]), m[1] ?? m[3] ?? 'mV/s') : null;
+      const m = /(?:Scan\s*Rate|dE\/dt|扫速)\s*(?:\(\s*(mV\/s|uV\/s|µV\/s|μV\/s|V\/s)\s*\))?\s*[:=]\s*([+-]?[\d.,]+(?:[eE][+-]?\d+)?)\s*(mV\/s|uV\/s|µV\/s|μV\/s|V\/s)?/i.exec(line);
+      if (!m) return null;
+      const scale = resolveScanRateUnitScaleToMvPerS(m[1] ?? m[3] ?? 'mV/s', 1);
+      const val = parseLocalizedNumber(m[2]);
+      return scale !== null && Number.isFinite(val) && val > 0 ? val * scale : null;
     })
     .find((v): v is number => v !== null && v > 0) ?? null;
 

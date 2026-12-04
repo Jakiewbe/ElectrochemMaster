@@ -47,10 +47,12 @@ export function useWorkbenchSession({
   const unifiedRestoreSeqRef = useRef(0);
   const navOpSeqRef = useRef(0);
   const latestProjectSwitchSeqRef = useRef(0);
+  const latestKineticsImportSeqRef = useRef(0);
 
   const advanceProjectEpoch = useCallback(() => {
     const nextEpoch = projectEpochRef.current + 1;
     projectEpochRef.current = nextEpoch;
+    latestKineticsImportSeqRef.current += 1;
     setProjectEpoch(nextEpoch);
     return nextEpoch;
   }, []);
@@ -534,11 +536,12 @@ export function useWorkbenchSession({
         let targetModule: MainModule | null = null;
 
         if (kineticsItems.length > 0) {
+          const kinSeq = ++latestKineticsImportSeqRef.current;
           const parsedKin = await parseRoutedKineticsItems(
             kineticsItems,
             kineticsStateRef.current.activeSubTab,
           );
-          if (isStaleDataImport()) return;
+          if (isStaleDataImport() || kinSeq < latestKineticsImportSeqRef.current) return;
           unsupported.push(...parsedKin.errors);
           if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
             ensureMounted(['kinetics']);
@@ -688,11 +691,12 @@ export function useWorkbenchSession({
       let targetModule: MainModule | null = null;
 
       if (kineticsCandidates.length > 0) {
+        const kinSeq = ++latestKineticsImportSeqRef.current;
         const parsedKin = await parseRoutedKineticsItems(
           kineticsCandidates,
           kineticsStateRef.current.activeSubTab,
         );
-        if (isStaleDataImport()) return;
+        if (isStaleDataImport() || kinSeq < latestKineticsImportSeqRef.current) return;
         unsupported.push(...parsedKin.errors);
         if (parsedKin.cyclingDatasets.length > 0 || parsedKin.cvCurves.length > 0) {
           ensureMounted(['kinetics']);

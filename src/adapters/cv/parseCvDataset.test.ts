@@ -4,6 +4,7 @@ import { analyzeCvSuite } from '../../science/cv';
 import {
   buildCvWorkbookSheets,
   evaluateCvSuite,
+  mergeImportedCvCurves,
   pruneCvScanRateOverrides,
 } from '../../workspaces/kinetics/CvTab';
 import { createCvHybridDemoDataset } from './cvDemo';
@@ -36,7 +37,7 @@ describe('CV multi-format dataset parser & workbook export', () => {
       for (let k = 0; k <= 20; k += 1) {
         const e = 3.0 + k * 0.05;
         if (k > 0 || ns > 0) t += 0.05 / vVs;
-        const iMa = (0.8 * vVs * 1000) * (1 + 2 * Math.exp(-(((e - 3.55) / 0.12) ** 2)));
+        const iMa = 0.8 * vVs * 1000 * (1 + 2 * Math.exp(-(((e - 3.55) / 0.12) ** 2)));
         lines.push(
           `2\t1\t${ns}\t${t.toFixed(2).replace('.', ',')}\t${e.toFixed(3).replace('.', ',')}\t${iMa.toFixed(4).replace('.', ',')}\t1`,
         );
@@ -57,6 +58,7 @@ describe('CV multi-format dataset parser & workbook export', () => {
     expect(parsed[0].activeMassMg).toBeCloseTo(2.5, 6);
     expect(parsed[0].electrodeAreaCm2).toBeCloseTo(1.13, 6);
     expect(parsed[0].detectedSignConvention).toBe('iupac_anodic_pos');
+    expect(parsed[0].normalizedToIupac).toBe(false);
     expect(parsed[0].warnings).toEqual([]);
 
     const suite = analyzeCvSuite({ curves: parsed });
@@ -64,55 +66,79 @@ describe('CV multi-format dataset parser & workbook export', () => {
     expect(suite.bValue.anodic.bValue).toBeCloseTo(1.0, 2);
   });
 
-  it('auto-detects CHI polarographic sign convention (anodic negative, cathodic positive) and normalizes to IUPAC', () => {
-    const chiLines: string[] = [
-      'Dec. 4, 2026   09:00:00',
-      'Cyclic Voltammetry',
-      'Init E (V) = 2.5',
-      'High E (V) = 4.0',
-      'Low E (V) = 2.5',
-      'Init P/N = P',
-      'Scan Rate (V/s) = 0.0005',
-      'Segment = 4',
-      '',
-      'Potential/V, Current/A',
-      '',
-    ];
-
-    for (const cyc of [1, 2]) {
-      for (let k = 0; k <= 30; k += 1) {
-        const e = 2.5 + k * 0.05;
-        // Polarographic CHI: positive-going oxidation current is NEGATIVE!
-        const iPolaro = -(1e-4 + 4e-4 * Math.exp(-(((e - 3.45) / 0.1) ** 2))) * (cyc === 1 ? 1.02 : 1);
-        chiLines.push(`${e.toFixed(3)}, ${iPolaro.toExponential(5)}`);
+  it('stores raw unflipped currents in cycles and only marks polarographic_cathodic_pos when explicitly declared in header', () => {
+    const makeChiLines = (withPolaroHeader: boolean): string[] => {
+      const header = [
+        'Dec. 4, 2026   09:00:00',
+        'Cyclic Voltammetry',
+        'Init E (V) = 2.5',
+        'High E (V) = 4.0',
+        'Low E (V) = 2.5',
+        'Init P/N = P',
+        'Scan Rate (V/s) = 0.0005',
+        'Segment = 4',
+        ...(withPolaroHeader ? ['Current Polarity = Polarographic'] : []),
+        '',
+        'Potential/V, Current/A',
+        '',
+      ];
+      for (const cyc of [1, 2]) {
+        for (let k = 0; k <= 30; k += 1) {
+          const e = 2.5 + k * 0.05;
+          const iPolaro =
+            -(1e-4 + 4e-4 * Math.exp(-(((e - 3.45) / 0.1) ** 2))) * (cyc === 1 ? 1.02 : 1);
+          header.push(`${e.toFixed(3)}, ${iPolaro.toExponential(5)}`);
+        }
+        for (let k = 29; k >= 0; k -= 1) {
+          const e = 2.5 + k * 0.05;
+          const iPolaro =
+            +(1e-4 + 3.8e-4 * Math.exp(-(((e - 3.35) / 0.1) ** 2))) * (cyc === 1 ? 1.02 : 1);
+          header.push(`${e.toFixed(3)}, ${iPolaro.toExponential(5)}`);
+        }
       }
-      for (let k = 29; k >= 0; k -= 1) {
-        const e = 2.5 + k * 0.05;
-        // Polarographic CHI: negative-going reduction current is POSITIVE!
-        const iPolaro = +(1e-4 + 3.8e-4 * Math.exp(-(((e - 3.35) / 0.1) ** 2))) * (cyc === 1 ? 1.02 : 1);
-        chiLines.push(`${e.toFixed(3)}, ${iPolaro.toExponential(5)}`);
-      }
-    }
+      return header;
+    };
 
-    const parsed = parseCvFileBytes('CHI660E_sample.txt', UTF8.encode(chiLines.join('\n')));
-    expect(parsed).toHaveLength(1);
-    const curve = parsed[0];
-    expect(curve.nominalScanRateMvPerS).toBeCloseTo(0.5, 8);
-    expect(curve.scanRateSource).toBe('header');
-    expect(curve.detectedSignConvention).toBe('polarographic_cathodic_pos');
-    expect(curve.cycles).toHaveLength(2);
-    expect(curve.cycles[1].isComplete).toBe(true);
+    // Without explicit polarographic header, parser NEVER blind-flips currents and defaults to IUPAC
+    const unannotated = parseCvFileBytes(
+      'CHI660E_unannotated.txt',
+      UTF8.encode(makeChiLines(false).join('\n')),
+    );
+    expect(unannotated[0].detectedSignConvention).toBe('iupac_anodic_pos');
+    expect(unannotated[0].normalizedToIupac).toBe(false);
+    expect(unannotated[0].cycles[1].anodic.currentA[19]).toBeLessThan(0);
 
-    // Normalized stored anodic currents are now positive (IUPAC)
-    expect(Math.max(...curve.cycles[1].anodic.currentA)).toBeGreaterThan(4e-4);
-    expect(Math.min(...curve.cycles[1].cathodic.currentA)).toBeLessThan(-4e-4);
+    // Per-curve override converts unannotated polarographic curve cleanly in analyzeCvSuite
+    const fixedViaOverride = analyzeCvSuite({
+      curves: unannotated,
+      scanRateOverrides: {
+        [unannotated[0].curveId]: {
+          contentSignature: unannotated[0].contentSignature,
+          signConventionOverride: 'polarographic_cathodic_pos',
+        },
+      },
+    });
+    expect(fixedViaOverride.curves[0].ipaA).toBeGreaterThan(0);
+    expect(fixedViaOverride.curves[0].ipcA).toBeLessThan(0);
+    expect(fixedViaOverride.curves[0].epaV).toBeCloseTo(3.45, 2);
+    expect(fixedViaOverride.curves[0].epcV).toBeCloseTo(3.35, 2);
 
-    const suite = analyzeCvSuite({ curves: parsed });
-    expect(suite.curves[0].selectedCycleNumber).toBe(2);
-    expect(suite.curves[0].ipaA).toBeGreaterThan(0);
-    expect(suite.curves[0].ipcA).toBeLessThan(0);
-    expect(suite.curves[0].epaV).toBeCloseTo(3.45, 2);
-    expect(suite.curves[0].epcV).toBeCloseTo(3.35, 2);
+    // With explicit `Current Polarity = Polarographic` header, cycles remain raw while detectedSignConvention = polarographic_cathodic_pos
+    const annotated = parseCvFileBytes(
+      'CHI660E_polarographic.txt',
+      UTF8.encode(makeChiLines(true).join('\n')),
+    );
+    expect(annotated[0].nominalScanRateMvPerS).toBeCloseTo(0.5, 8);
+    expect(annotated[0].detectedSignConvention).toBe('polarographic_cathodic_pos');
+    expect(annotated[0].normalizedToIupac).toBe(false);
+    expect(annotated[0].cycles[1].anodic.currentA[19]).toBeLessThan(0);
+
+    const autoSuite = analyzeCvSuite({ curves: annotated });
+    expect(autoSuite.curves[0].selectedCycleNumber).toBe(2);
+    expect(autoSuite.curves[0].ipaA).toBeGreaterThan(0);
+    expect(autoSuite.curves[0].ipcA).toBeLessThan(0);
+    expect(autoSuite.curves[0].epaV).toBeCloseTo(3.45, 2);
+    expect(autoSuite.curves[0].epcV).toBeCloseTo(3.35, 2);
   });
 
   it('rejects CHI .bin files with a clear user-facing conversion instruction', () => {
@@ -120,26 +146,32 @@ describe('CV multi-format dataset parser & workbook export', () => {
     expect(() => parseCvFileBytes('sample_cv.bin', fakeBin)).toThrow(CHI_BIN_CV_UNSUPPORTED_MESSAGE);
   });
 
-  it('extracts scan rates from diverse filename conventions and emits scan_rate_mismatch when empirical dE/dt diverges > 10%', () => {
+  it('extracts scan rates from diverse filename conventions (including uV/s and µV/s) and emits scan_rate_mismatch when empirical dE/dt diverges > 10%', () => {
     expect(extractScanRateMvPerSFromName('LCO_0.1mVs.csv')).toBeCloseTo(0.1, 8);
     expect(extractScanRateMvPerSFromName('LCO_0.5_mV_s.csv')).toBeCloseTo(0.5, 8);
     expect(extractScanRateMvPerSFromName('LCO_2mVpS_cyc2.txt')).toBeCloseTo(2.0, 8);
     expect(extractScanRateMvPerSFromName('cell-10mV-s.csv')).toBeCloseTo(10.0, 8);
     expect(extractScanRateMvPerSFromName('chi_0.001Vs.txt')).toBeCloseTo(1.0, 8);
+    expect(extractScanRateMvPerSFromName('slow_500uVs.csv')).toBeCloseTo(0.5, 8);
+    expect(extractScanRateMvPerSFromName('slow_250_µV_s.csv')).toBeCloseTo(0.25, 8);
+    expect(extractScanRateMvPerSFromName('slow_100μV-s.txt')).toBeCloseTo(0.1, 8);
     expect(extractScanRateMvPerSFromName('cell_1_vs_Li.csv')).toBeNull();
 
-    // Filename says 2.0 mV/s, but Time/s column advances at 0.5 mV/s (75% mismatch > 10%)
     const csvLines = ['Time/s,Potential/V,Current/mA'];
     let t = 0;
     for (let k = 0; k <= 20; k += 1) {
       const e = 2.0 + k * 0.05;
-      if (k > 0) t += 0.05 / 0.0005; // 0.5 mV/s
-      csvLines.push(`${t.toFixed(1)},${e.toFixed(3)},${(0.2 + 0.4 * Math.sin((k / 20) * Math.PI)).toFixed(4)}`);
+      if (k > 0) t += 0.05 / 0.0005;
+      csvLines.push(
+        `${t.toFixed(1)},${e.toFixed(3)},${(0.2 + 0.4 * Math.sin((k / 20) * Math.PI)).toFixed(4)}`,
+      );
     }
     for (let k = 19; k >= 0; k -= 1) {
       const e = 2.0 + k * 0.05;
       t += 0.05 / 0.0005;
-      csvLines.push(`${t.toFixed(1)},${e.toFixed(3)},${(-0.2 - 0.4 * Math.sin((k / 20) * Math.PI)).toFixed(4)}`);
+      csvLines.push(
+        `${t.toFixed(1)},${e.toFixed(3)},${(-0.2 - 0.4 * Math.sin((k / 20) * Math.PI)).toFixed(4)}`,
+      );
     }
 
     const parsed = parseCvFileBytes('sample_2mVpS.csv', UTF8.encode(csvLines.join('\n')));
@@ -150,7 +182,130 @@ describe('CV multi-format dataset parser & workbook export', () => {
     expect(parsed[0].warnings.some((w) => w.includes('scan_rate_mismatch'))).toBe(true);
   });
 
-  it('round-trips hybrid demo suite through buildCvWorkbookSheets, createXlsxWorkbook, and override pruning', async () => {
+  it('regression #4: parses Scan Rate (uV/s | µV/s | μV/s | V/s) columns accurately, parses RFC-4180 double-quoted CSV fields, and rejects current-density / specific-current columns', () => {
+    for (const [hdr, rawVal, expectedMvS] of [
+      ['Scan Rate (uV/s)', '500', 0.5],
+      ['Scan Rate (µV/s)', '500', 0.5],
+      ['Scan Rate (μV/s)', '250', 0.25],
+      ['Scan Rate (V/s)', '0.002', 2.0],
+    ] as const) {
+      const rows = [`"${hdr}","Potential (V)","Current (mA)","Note, ""quoted"""`];
+      for (let k = 0; k <= 12; k += 1) {
+        const e = 1.0 + k * 0.05;
+        rows.push(`"${rawVal}","${e.toFixed(2)}","${(0.1 + 0.3 * Math.sin((k / 12) * Math.PI)).toFixed(4)}","a,b"`);
+      }
+      for (let k = 11; k >= 0; k -= 1) {
+        const e = 1.0 + k * 0.05;
+        rows.push(`"${rawVal}","${e.toFixed(2)}","${(-0.1 - 0.3 * Math.sin((k / 12) * Math.PI)).toFixed(4)}","a,b"`);
+      }
+      const curves = parseCvFileBytes('quoted_table.csv', UTF8.encode(rows.join('\n')));
+      expect(curves).toHaveLength(1);
+      expect(curves[0].nominalScanRateMvPerS).toBeCloseTo(expectedMvS, 10);
+    }
+
+    for (const badHeader of [
+      'Potential/V,Current density/mA/cm2',
+      'Potential (V),j (mA cm-2)',
+      'Potential/V,Specific current (A/g)',
+      '电位/V,电流密度/mA·cm^-2',
+    ]) {
+      const badCsv = [
+        badHeader,
+        '1.00,0.12',
+        '1.20,0.45',
+        '1.40,0.18',
+        '1.20,-0.40',
+        '1.00,-0.10',
+      ].join('\n');
+      expect(() => parseCvFileBytes('density_only.csv', UTF8.encode(badCsv))).toThrow(
+        /电流密度或比电流列/,
+      );
+    }
+  });
+
+  it('regression #5: preserves explicit BioLogic .mpt cycle numbers (e.g. 7 and 9) without renumbering to 1, 2', () => {
+    const lines: string[] = [
+      'EC-Lab ASCII FILE',
+      'Nb header lines : 6',
+      'Cyclic Voltammetry',
+      'dE/dt               1.000',
+      'dE/dt unit          mV/s',
+      'mode\tox/red\tNs\ttime/s\tEwe/V\t<I>/mA\tcycle number',
+    ];
+    let t = 0;
+    for (const cycNum of [7, 9]) {
+      for (let k = 0; k <= 12; k += 1) {
+        const e = 3.0 + k * 0.05;
+        t += 50;
+        lines.push(`2\t1\t0\t${t}\t${e.toFixed(3)}\t${(0.5 + Math.sin((k / 12) * Math.PI)).toFixed(4)}\t${cycNum}`);
+      }
+      for (let k = 11; k >= 0; k -= 1) {
+        const e = 3.0 + k * 0.05;
+        t += 50;
+        lines.push(`2\t0\t0\t${t}\t${e.toFixed(3)}\t${(-0.5 - Math.sin((k / 12) * Math.PI)).toFixed(4)}\t${cycNum}`);
+      }
+    }
+
+    const parsed = parseCvFileBytes('LCO_cyc7_9.mpt', UTF8.encode(lines.join('\n')));
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].cycles.map((c) => c.cycleNumber)).toEqual([7, 9]);
+
+    const suite = analyzeCvSuite({
+      curves: parsed,
+      config: { targetCycleMode: 'custom', customCycleNumber: 7 },
+    });
+    expect(suite.curves[0].selectedCycleNumber).toBe(7);
+  });
+
+  it('regression #6: mergeImportedCvCurves replaces same-filename curve without duplicating, clears stale manual scan-rate overrides on modified bytes, and retains overrides on identical re-import', () => {
+    const buildCsv = (peakScale: number) => {
+      const rows = ['Potential/V,Current/mA'];
+      for (let k = 0; k <= 12; k += 1) {
+        const e = 1.0 + k * 0.05;
+        rows.push(`${e.toFixed(2)},${(peakScale * (0.2 + Math.sin((k / 12) * Math.PI))).toFixed(4)}`);
+      }
+      for (let k = 11; k >= 0; k -= 1) {
+        const e = 1.0 + k * 0.05;
+        rows.push(`${e.toFixed(2)},${(-peakScale * (0.2 + Math.sin((k / 12) * Math.PI))).toFixed(4)}`);
+      }
+      return rows.join('\n');
+    };
+
+    const v1Curves = parseCvFileBytes('scan_1mVps.csv', UTF8.encode(buildCsv(1.0)));
+    const otherCurves = parseCvFileBytes('scan_5mVps.csv', UTF8.encode(buildCsv(2.2)));
+    const initialQueue = mergeImportedCvCurves([], [...v1Curves, ...otherCurves]);
+    expect(initialQueue).toHaveLength(2);
+
+    const overridesAfterManualEdit = {
+      [v1Curves[0].curveId]: {
+        contentSignature: v1Curves[0].contentSignature,
+        scanRateMvPerS: '2',
+      },
+    };
+
+    // Re-importing identical bytes keeps 2 total curves AND preserves manual override '2'
+    const v1Same = parseCvFileBytes('SCAN_1MVPS.CSV', UTF8.encode(buildCsv(1.0)));
+    const sameQueue = mergeImportedCvCurves(initialQueue, v1Same);
+    expect(sameQueue).toHaveLength(2);
+    expect(sameQueue.find((c) => c.curveId === v1Curves[0].curveId)?.contentSignature).toBe(
+      v1Curves[0].contentSignature,
+    );
+    expect(pruneCvScanRateOverrides(overridesAfterManualEdit, sameQueue)).toEqual(
+      overridesAfterManualEdit,
+    );
+
+    // Re-importing modified bytes for scan_1mVps.csv replaces old curve (still 2 total, never 3!) and drops stale '2' override
+    const v2Modified = parseCvFileBytes('scan_1mVps.csv', UTF8.encode(buildCsv(1.35)));
+    expect(v2Modified[0].curveId).toBe(v1Curves[0].curveId);
+    expect(v2Modified[0].contentSignature).not.toBe(v1Curves[0].contentSignature);
+
+    const replacedQueue = mergeImportedCvCurves(initialQueue, v2Modified);
+    expect(replacedQueue).toHaveLength(2);
+    const prunedAfterModify = pruneCvScanRateOverrides(overridesAfterManualEdit, replacedQueue);
+    expect(prunedAfterModify).toEqual({});
+  });
+
+  it('round-trips hybrid demo suite through buildCvWorkbookSheets (including b-value N & t_{0.975, N-2} note), createXlsxWorkbook, and override pruning', async () => {
     const demo = createCvHybridDemoDataset();
     const evalRes = evaluateCvSuite(demo.curves, demo.config);
     expect(evalRes.distinctScanRates).toBe(5);
@@ -168,10 +323,17 @@ describe('CV multi-format dataset parser & workbook export', () => {
       'CV_Dunn_Grid',
       'CV_Cycles_Normalized',
     ]);
+
+    const kinSheet = sheets.find((s) => s.name === 'CV_Kinetics_Summary')!;
+    expect(String(kinSheet.rows[0].b_CI95_Statistical_Note)).toContain('t_{0.975, N-2}');
+    expect(kinSheet.rows[0].b_Anodic_N).toBe(5);
+    const regSheet = sheets.find((s) => s.name === 'CV_Regressions')!;
+    expect(String(regSheet.rows[0].Statistical_Note)).toContain('N = 5');
+    expect(String(regSheet.rows[0].Statistical_Note)).toContain('t_{0.975, N-2}');
+
     const blob = await createXlsxWorkbook(sheets);
     expect(blob.size).toBeGreaterThan(4096);
 
-    // Re-serialize normalized cycles sheet back to CSV and parse back via parseCvFileBytes
     const cycSheet = sheets.find((s) => s.name === 'CV_Cycles_Normalized')!;
     const csvText = [
       'ScanRate,Cycle,Potential/V,Current/mA',
@@ -192,7 +354,6 @@ describe('CV multi-format dataset parser & workbook export', () => {
       14,
     );
 
-    // Override pruning drops removed/replaced contentSignatures
     const c0 = demo.curves[0];
     const c1 = demo.curves[1];
     const overrides = {

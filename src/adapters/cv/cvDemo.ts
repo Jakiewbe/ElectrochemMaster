@@ -107,10 +107,11 @@ export function createCvHybridDemoDataset(): CvHybridDemoBundle {
 
     const rateTag = String(rateMvS).replace('.', 'p');
     const fileName = `TNb2O5_Hybrid_CV_${rateTag}mVs.mpt`;
+    const fileKeyHash = sha256Hex(fileName.toLowerCase()).slice(0, 16);
     const contentSignature = sha256Hex(`demo:cv:tnb2o5:v1:${rateMvS}`);
 
     return {
-      curveId: `cv-demo-${rateTag}mvs`,
+      curveId: `cv-${fileKeyHash}-0`,
       label: `T-Nb₂O₅ 混合电极 (${rateMvS} mV/s)`,
       fileName,
       contentSignature,
@@ -119,7 +120,7 @@ export function createCvHybridDemoDataset(): CvHybridDemoBundle {
       empiricalScanRateMvPerS: rateMvS,
       scanRateSource: 'header',
       detectedSignConvention: 'iupac_anodic_pos',
-      normalizedToIupac: true,
+      normalizedToIupac: false,
       cycles,
       activeMassMg,
       electrodeAreaCm2,

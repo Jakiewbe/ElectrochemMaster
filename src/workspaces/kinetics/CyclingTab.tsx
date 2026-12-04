@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity, Download, FilePlus2, FlaskConical, Trash2, X } from 'lucide-react';
 import {
   CYCLING_DEMO_NOMINAL_ONE_C_MA,
   createCyclingRateDemoDataset,
 } from '../../adapters/cycling/cyclingDemo';
+import { deriveCyclingDatasetId } from '../../adapters/cycling/parseCyclingDataset';
 import { parseAndAnalyzeCyclingBytes, runCyclingAnalysisInWorker } from '../../app/cyclingWorker';
 import type { NotifyOptions } from '../../app/workbenchTypes';
 import { formatCompactNumber, formatShortFileName } from '../../components/formatters';
@@ -21,7 +22,6 @@ import { saveBlobWithNativeDialog } from '../../platform/nativeFiles';
 import type { XlsxCellValue, XlsxSheet } from '../../platform/xlsx';
 import {
   analyzeCyclingDataset,
-  createDefaultCyclingAnalysisConfig,
   selectDefaultOverlayCycles,
   type CeConventionMode,
   type CyclingAnalysisConfig,
@@ -30,7 +30,6 @@ import {
   type RetentionBaselineMode,
   type SavitzkyGolayWindow,
 } from '../../science/cycling';
-
 import {
   createDefaultCyclingDatasetSettings,
   type CyclingDatasetSettings,
@@ -40,7 +39,30 @@ export { createDefaultCyclingDatasetSettings };
 export type { CyclingDatasetSettings };
 
 const SUPPORTED_CYCLING_EXT_RE = /\.(ndax|cex|mpt|csv|tsv|txt|xlsx)$/i;
+const PROJECT_ARCHIVE_EXT_RE = /\.(ecproject|pulselab|ecmaster|gittdcr|json)$/i;
 const SG_WINDOW_OPTIONS: readonly SavitzkyGolayWindow[] = [5, 7, 9, 11, 15, 21];
+
+const HEADING_18_STYLE = { margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.35 } as const;
+const BODY_14_STYLE = { fontSize: 14 } as const;
+const NUM_14_STYLE = { fontSize: 14, fontVariantNumeric: 'tabular-nums' } as const;
+
+function IconBox({ children }: { children: ReactNode }) {
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        width: 24,
+        height: 24,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}
+    >
+      {children}
+    </span>
+  );
+}
 
 export interface CyclingTabProps {
   datasets: CyclingDataset[];
@@ -160,6 +182,11 @@ export function CyclingTab({
   const mountedRef = useRef(true);
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
+  const settingsRef = useRef(settingsByDatasetId);
+  settingsRef.current = settingsByDatasetId;
+
+  const importSeqRef = useRef(0);
+  const importAbortRef = useRef<AbortController | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const tableTabRef = useRef<HTMLDivElement | null>(null);
@@ -175,10 +202,20 @@ export function CyclingTab({
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      importAbortRef.current?.abort();
+      importAbortRef.current = null;
+    };
   }, []);
 
-  useEffect(() => { setAnalysisByKey({}); }, [projectEpoch]);
+  useEffect(() => {
+    importAbortRef.current?.abort();
+    importAbortRef.current = null;
+    importSeqRef.current += 1;
+    setBusy(false);
+    setAnalysisByKey({});
+  }, [projectEpoch]);
 
   useEffect(() => {
     if (datasets.length === 0) {
@@ -282,35 +319,72 @@ export function CyclingTab({
       return;
     }
 
+    importAbortRef.current?.abort();
+    const abortController = new AbortController();
+    importAbortRef.current = abortController;
+    const mySeq = ++importSeqRef.current;
     const startedEpoch = projectEpochRef.current;
-    const canContinue = () => mountedRef.current && projectEpochRef.current === startedEpoch;
+    const canCommit = () =>
+      mountedRef.current &&
+      projectEpochRef.current === startedEpoch &&
+      importSeqRef.current === mySeq &&
+      !abortController.signal.aborted;
 
     try {
       setBusy(true);
       const imported: Array<{
         dataset: CyclingDataset;
-        settings: CyclingDatasetSettings;
-        analysis: CyclingAnalysisResult;
+        defaultSettings: CyclingDatasetSettings;
+        analysisForConfig: { config: CyclingAnalysisConfig; analysis: CyclingAnalysisResult };
       }> = [];
       const errors: string[] = [];
 
       for (const file of validFiles) {
-        if (!canContinue()) return;
+        if (!canCommit()) return;
         try {
           const buf = await file.arrayBuffer();
-          if (!canContinue()) return;
+          if (!canCommit()) return;
+          const candidateId = deriveCyclingDatasetId(file.name);
+          const priorEntry = settingsRef.current[candidateId];
           const { dataset, analysis } = await parseAndAnalyzeCyclingBytes({
             fileName: file.name,
             bytes: new Uint8Array(buf),
+            configOverrides: priorEntry?.config,
+            signal: abortController.signal,
           });
-          if (!canContinue()) return;
-          imported.push({ dataset, settings: createDefaultCyclingDatasetSettings(dataset), analysis });
+          if (!canCommit()) return;
+
+          const defaultSettings = createDefaultCyclingDatasetSettings(dataset);
+          const latestExisting = settingsRef.current[dataset.datasetId];
+          const keepExisting =
+            latestExisting !== undefined &&
+            latestExisting.contentSignature === dataset.contentSignature;
+
+          let activeConfig: CyclingAnalysisConfig;
+          let activeResult: CyclingAnalysisResult;
+          if (keepExisting) {
+            activeConfig = latestExisting.config;
+            activeResult =
+              priorEntry && priorEntry.config === latestExisting.config
+                ? analysis
+                : analyzeCyclingDataset(dataset, latestExisting.config);
+          } else {
+            activeConfig = defaultSettings.config;
+            activeResult = priorEntry ? analyzeCyclingDataset(dataset, defaultSettings.config) : analysis;
+          }
+
+          imported.push({
+            dataset,
+            defaultSettings,
+            analysisForConfig: { config: activeConfig, analysis: activeResult },
+          });
         } catch (err) {
+          if (!canCommit()) return;
           errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
 
-      if (!canContinue()) return;
+      if (!canCommit()) return;
       if (imported.length > 0) {
         setDatasets((prev) => {
           const map = new Map(prev.map((d) => [d.datasetId, d]));
@@ -319,14 +393,31 @@ export function CyclingTab({
         });
         setSettingsByDatasetId((prev) => {
           const next = { ...prev };
-          for (const item of imported) next[item.dataset.datasetId] = item.settings;
+          for (const item of imported) {
+            const id = item.dataset.datasetId;
+            const existing = prev[id];
+            next[id] =
+              existing && existing.contentSignature === item.dataset.contentSignature
+                ? existing
+                : item.defaultSettings;
+          }
           return next;
         });
         setAnalysisByKey((prev) => {
           const next = { ...prev };
           for (const item of imported) {
-            const k = `${item.dataset.datasetId}:${item.dataset.contentSignature}:${JSON.stringify(item.settings.config)}`;
-            next[k] = item.analysis;
+            const id = item.dataset.datasetId;
+            const existing = settingsRef.current[id];
+            const finalConfig =
+              existing && existing.contentSignature === item.dataset.contentSignature
+                ? existing.config
+                : item.defaultSettings.config;
+            const finalAnalysis =
+              finalConfig === item.analysisForConfig.config
+                ? item.analysisForConfig.analysis
+                : analyzeCyclingDataset(item.dataset, finalConfig);
+            const k = `${id}:${item.dataset.contentSignature}:${JSON.stringify(finalConfig)}`;
+            next[k] = finalAnalysis;
           }
           return next;
         });
@@ -339,25 +430,38 @@ export function CyclingTab({
         onNotify(`循环数据解析失败：${errors[0]}`, 'err');
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (canCommit()) setBusy(false);
     }
   };
 
   const handleLoadDemo = () => {
-    const startedEpoch = projectEpochRef.current;
-    const canContinue = () => mountedRef.current && projectEpochRef.current === startedEpoch;
-    if (!canContinue()) return;
+    importAbortRef.current?.abort();
+    importAbortRef.current = null;
+    importSeqRef.current += 1;
+    setBusy(false);
+    if (!mountedRef.current) return;
 
     const demoDataset = createCyclingRateDemoDataset();
-    const demoSettings = createDefaultCyclingDatasetSettings(demoDataset, {
+    const defaultDemoSettings = createDefaultCyclingDatasetSettings(demoDataset, {
       nominalOneCMa: CYCLING_DEMO_NOMINAL_ONE_C_MA,
       selectedOverlayCycles: [1, 4, 7, 10, 14, 25],
     });
-    const demoAnalysis = analyzeCyclingDataset(demoDataset, demoSettings.config);
+    const existing = settingsRef.current[demoDataset.datasetId];
+    const effectiveSettings =
+      existing && existing.contentSignature === demoDataset.contentSignature
+        ? existing
+        : defaultDemoSettings;
+    const demoAnalysis = analyzeCyclingDataset(demoDataset, effectiveSettings.config);
 
     setDatasets((prev) => [...prev.filter((d) => d.datasetId !== demoDataset.datasetId), demoDataset]);
-    setSettingsByDatasetId((prev) => ({ ...prev, [demoDataset.datasetId]: demoSettings }));
-    const demoKey = `${demoDataset.datasetId}:${demoDataset.contentSignature}:${JSON.stringify(demoSettings.config)}`;
+    setSettingsByDatasetId((prev) => ({
+      ...prev,
+      [demoDataset.datasetId]:
+        prev[demoDataset.datasetId]?.contentSignature === demoDataset.contentSignature
+          ? prev[demoDataset.datasetId]
+          : defaultDemoSettings,
+    }));
+    const demoKey = `${demoDataset.datasetId}:${demoDataset.contentSignature}:${JSON.stringify(effectiveSettings.config)}`;
     setAnalysisByKey((prev) => ({ ...prev, [demoKey]: demoAnalysis }));
     setSelectedDatasetId(demoDataset.datasetId);
     onNotify('已加载 25 圈双平台正极倍率恢复 + 循环极化演变演示数据', 'ok');
@@ -406,7 +510,9 @@ export function CyclingTab({
         onNotify(`导出 Excel 失败：${err instanceof Error ? err.message : String(err)}`, 'err');
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current && projectEpochRef.current === startedEpoch && !importAbortRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -444,13 +550,25 @@ export function CyclingTab({
   return (
     <div
       className="ecm-eis-studio"
-      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      style={{ background: 'var(--ecm-surface)', fontSize: 14 }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
       onDragLeave={() => setDragOver(false)}
       onDrop={(e) => {
-        e.preventDefault();
-        setDragOver(false);
         const dropped = Array.from(e.dataTransfer.files);
-        if (dropped.length > 0) void handleImportFiles(dropped);
+        if (
+          dropped.some((f) => PROJECT_ARCHIVE_EXT_RE.test(f.name)) ||
+          !dropped.some((f) => SUPPORTED_CYCLING_EXT_RE.test(f.name))
+        ) {
+          setDragOver(false);
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        setDragOver(false);
+        void handleImportFiles(dropped);
       }}
     >
       <input
@@ -467,26 +585,28 @@ export function CyclingTab({
       />
 
       <aside className="ecm-pane ecm-queue-pane">
-        <div className="ecm-pane__header">
+        <div className="ecm-pane__header" style={{ padding: 16, gap: 8 }}>
           <div>
-            <h2>循环与倍率队列</h2>
-            <p>{datasets.length} 组测试数据</p>
+            <h2 style={HEADING_18_STYLE}>循环与倍率队列</h2>
+            <p style={{ margin: '4px 0 0', fontSize: 14, color: 'var(--ecm-muted)', fontVariantNumeric: 'tabular-nums' }}>
+              {datasets.length} 组测试数据
+            </p>
           </div>
         </div>
 
         <div className="ecm-queue-actions" style={{ gap: 8, padding: '12px 12px 8px' }}>
-          <button type="button" className="ecm-btn ecm-btn--primary" disabled={busy} onClick={() => fileInputRef.current?.click()}>
-            <FilePlus2 size={15} />导入数据
+          <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={() => fileInputRef.current?.click()}>
+            <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>导入数据
           </button>
-          <button type="button" className="ecm-btn" disabled={busy} onClick={handleLoadDemo}>
-            <FlaskConical size={15} />加载演示
+          <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={handleLoadDemo}>
+            <IconBox><FlaskConical size={18} strokeWidth={1.5} /></IconBox>加载演示
           </button>
         </div>
 
         <div className="ecm-queue-list" style={{ gap: 8, padding: '8px 12px' }}>
           {datasets.length === 0 ? (
-            <div className="ecm-empty-box" style={{ margin: '16px 4px', padding: 16 }}>
-              支持直接拖入或选择新威 `.ndax`、蓝电 `.cex`、BioLogic `.mpt` 及 `.csv/.xlsx` 多圈充放电记录。
+            <div className="ecm-empty-box" style={{ margin: '16px 4px', padding: 16, fontSize: 14 }}>
+              支持拖入或选择新威 `.ndax`、蓝电 `.cex`、BioLogic `.mpt` 及 `.csv/.xlsx` 多圈充放电记录。
             </div>
           ) : (
             datasets.map((ds) => {
@@ -496,6 +616,7 @@ export function CyclingTab({
                 <div
                   key={ds.datasetId}
                   className={`ecm-queue-item ${selected ? 'is-selected' : ''}`}
+                  style={{ padding: 12, gap: 4 }}
                   onMouseEnter={() => setHoveredQueueId(ds.datasetId)}
                   onMouseLeave={() => setHoveredQueueId((cur) => (cur === ds.datasetId ? null : cur))}
                   onFocus={() => setFocusedQueueId(ds.datasetId)}
@@ -507,18 +628,23 @@ export function CyclingTab({
                   onClick={() => setSelectedDatasetId(ds.datasetId)}
                 >
                   <div className="ecm-queue-item__top" style={{ gap: 8 }}>
-                    <span className="ecm-queue-name" title={ds.fileName}>{formatShortFileName(ds.fileName, 24)}</span>
+                    <span className="ecm-queue-name" style={BODY_14_STYLE} title={ds.fileName}>
+                      {formatShortFileName(ds.fileName, 24)}
+                    </span>
                     <button
                       type="button"
                       className="ecm-icon-btn"
                       aria-label={`移除 ${ds.fileName}`}
-                      style={{ width: 24, height: 24, opacity: showRemove ? 1 : 0, pointerEvents: showRemove ? 'auto' : 'none' }}
+                      style={{
+                        width: 24, height: 24, padding: 0,
+                        opacity: showRemove ? 1 : 0, pointerEvents: showRemove ? 'auto' : 'none',
+                      }}
                       onClick={(e) => { e.stopPropagation(); handleRemoveDataset(ds.datasetId); }}
                     >
-                      <X size={14} />
+                      <IconBox><X size={18} strokeWidth={1.5} /></IconBox>
                     </button>
                   </div>
-                  <div className="ecm-queue-item__meta" style={{ gap: 8 }}>
+                  <div className="ecm-queue-item__meta" style={{ gap: 8, fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>
                     <span>{ds.cycleNumbers.length} 圈</span>
                     <span>{CONVENTION_LABELS[ds.capacityConvention]}</span>
                   </div>
@@ -533,8 +659,12 @@ export function CyclingTab({
             <ConfirmActionButton
               label="清空循环队列"
               confirmLabel={`确认清空 ${datasets.length} 组数据？`}
-              icon={<Trash2 size={14} />}
+              icon={<IconBox><Trash2 size={18} strokeWidth={1.5} /></IconBox>}
               onConfirm={() => {
+                importAbortRef.current?.abort();
+                importAbortRef.current = null;
+                importSeqRef.current += 1;
+                setBusy(false);
                 const clearedEpoch = projectEpochRef.current;
                 const snapDatasets = [...datasets];
                 const snapSettings = { ...settingsByDatasetId };
@@ -564,17 +694,17 @@ export function CyclingTab({
       >
         {!activeDataset || !activeAnalysis || !activeSettings ? (
           <div className="ecm-canvas-empty" style={{ padding: 32, gap: 16 }}>
-            <Activity size={32} />
-            <h3>长循环寿命、倍率阶梯恢复与微分容量极化诊断</h3>
-            <p>
+            <IconBox><Activity size={18} strokeWidth={1.5} /></IconBox>
+            <h3 style={HEADING_18_STYLE}>长循环寿命、倍率阶梯恢复与微分容量极化诊断</h3>
+            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6 }}>
               自动识别单步清零、单圈清零、跨圈累计容量差分与电流积分四类仪器记录范式，同步解析循环保持率、倍率恢复率、多圈 V–Q 极化演变与 Savitzky–Golay 二阶解析导数 ICA (dQ/dV) / DVA (dV/dQ)。
             </p>
             <div className="ecm-row-gap" style={{ gap: 12 }}>
-              <button type="button" className="ecm-btn ecm-btn--primary" disabled={busy} onClick={handleLoadDemo}>
-                <FlaskConical size={16} />加载循环与倍率演示
+              <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={handleLoadDemo}>
+                <IconBox><FlaskConical size={18} strokeWidth={1.5} /></IconBox>加载循环与倍率演示
               </button>
-              <button type="button" className="ecm-btn" disabled={busy} onClick={() => fileInputRef.current?.click()}>
-                <FilePlus2 size={16} />选择本地测试文件
+              <button type="button" className="ecm-btn" style={BODY_14_STYLE} disabled={busy} onClick={() => fileInputRef.current?.click()}>
+                <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>选择本地测试文件
               </button>
             </div>
           </div>
@@ -582,35 +712,43 @@ export function CyclingTab({
           <>
             <div className="ecm-spectrum-bar" style={{ padding: '12px 16px', gap: 12 }}>
               <div className="ecm-spectrum-bar__title" style={{ gap: 8 }}>
-                <strong>{activeDataset.fileName}</strong>
-                <span className="ecm-meta-chip">{activeDataset.cycleNumbers.length} Cycles</span>
-                <span className="ecm-meta-chip">{CONVENTION_LABELS[activeDataset.capacityConvention]}</span>
-                <span className="ecm-meta-chip">
+                <strong style={HEADING_18_STYLE}>{activeDataset.fileName}</strong>
+                <span className="ecm-meta-chip" style={NUM_14_STYLE}>{activeDataset.cycleNumbers.length} Cycles</span>
+                <span className="ecm-meta-chip" style={BODY_14_STYLE}>{CONVENTION_LABELS[activeDataset.capacityConvention]}</span>
+                <span className="ecm-meta-chip" style={NUM_14_STYLE}>
                   CE: {activeAnalysis.resolvedCeConvention === 'chg_over_dchg' ? 'Q_chg / Q_dchg' : 'Q_dchg / Q_chg'}
                 </span>
               </div>
-              <button type="button" className="ecm-btn ecm-btn--primary" disabled={busy} onClick={() => void handleExportXlsx()}>
-                <Download size={15} />导出分析工作簿 (.xlsx)
+              <button type="button" className="ecm-btn ecm-btn--primary" style={BODY_14_STYLE} disabled={busy} onClick={() => void handleExportXlsx()}>
+                <IconBox><Download size={18} strokeWidth={1.5} /></IconBox>导出分析工作簿 (.xlsx)
               </button>
             </div>
 
             {kpiSummary && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(156px, 1fr))', gap: 12 }}>
                 <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
-                  <small>首圈可逆容量</small>
-                  <strong>{formatCompactNumber(kpiSummary.initialCap, 4)} {activeAnalysis.capacityUnit}</strong>
+                  <small style={BODY_14_STYLE}>首圈可逆容量</small>
+                  <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {formatCompactNumber(kpiSummary.initialCap, 4)} {activeAnalysis.capacityUnit}
+                  </strong>
                 </div>
                 <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
-                  <small>末圈容量 (C{kpiSummary.finalCycle})</small>
-                  <strong>{formatCompactNumber(kpiSummary.finalCap, 4)} {activeAnalysis.capacityUnit}</strong>
+                  <small style={NUM_14_STYLE}>末圈容量 (C{kpiSummary.finalCycle})</small>
+                  <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {formatCompactNumber(kpiSummary.finalCap, 4)} {activeAnalysis.capacityUnit}
+                  </strong>
                 </div>
                 <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
-                  <small>容量保持率 (vs C{activeAnalysis.baselineCycleUsed ?? 1})</small>
-                  <strong>{formatCompactNumber(kpiSummary.finalRetentionPct, 4)}%</strong>
+                  <small style={NUM_14_STYLE}>容量保持率 (vs C{activeAnalysis.baselineCycleUsed ?? 1})</small>
+                  <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {formatCompactNumber(kpiSummary.finalRetentionPct, 4)}%
+                  </strong>
                 </div>
                 <div className="ecm-kpi-tile" style={{ padding: '12px 16px', gap: 4 }}>
-                  <small>{kpiSummary.recoveryPct !== null ? '低倍率容量恢复率' : '稳定期平均库仑效率'}</small>
-                  <strong>{formatCompactNumber(kpiSummary.recoveryPct !== null ? kpiSummary.recoveryPct : kpiSummary.meanCePct, 4)}%</strong>
+                  <small style={BODY_14_STYLE}>{kpiSummary.recoveryPct !== null ? '低倍率容量恢复率' : '稳定期平均库仑效率'}</small>
+                  <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {formatCompactNumber(kpiSummary.recoveryPct !== null ? kpiSummary.recoveryPct : kpiSummary.meanCePct, 4)}%
+                  </strong>
                 </div>
               </div>
             )}
@@ -628,16 +766,16 @@ export function CyclingTab({
 
             <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
               <div className="ecm-chart-card__head" style={{ gap: 12 }}>
-                <strong>定量指标汇总表</strong>
+                <strong style={HEADING_18_STYLE}>定量指标汇总表</strong>
                 <div ref={tableTabRef} className="ecm-segmented-tabs ecm-segmented-tabs--inline ecm-has-sliding-pill">
                   <SlidingIndicator metrics={tableIndicator} />
-                  <button type="button" data-tab-key="cycles" className={activeTable === 'cycles' ? 'is-active' : ''} onClick={() => setActiveTable('cycles')}>
+                  <button type="button" data-tab-key="cycles" style={NUM_14_STYLE} className={activeTable === 'cycles' ? 'is-active' : ''} onClick={() => setActiveTable('cycles')}>
                     逐圈指标 ({activeAnalysis.cycleRows.length})
                   </button>
-                  <button type="button" data-tab-key="stages" className={activeTable === 'stages' ? 'is-active' : ''} onClick={() => setActiveTable('stages')}>
+                  <button type="button" data-tab-key="stages" style={NUM_14_STYLE} className={activeTable === 'stages' ? 'is-active' : ''} onClick={() => setActiveTable('stages')}>
                     倍率阶梯 ({activeAnalysis.rateStages.length})
                   </button>
-                  <button type="button" data-tab-key="peaks" className={activeTable === 'peaks' ? 'is-active' : ''} onClick={() => setActiveTable('peaks')}>
+                  <button type="button" data-tab-key="peaks" style={NUM_14_STYLE} className={activeTable === 'peaks' ? 'is-active' : ''} onClick={() => setActiveTable('peaks')}>
                     ICA 相变峰追踪 ({activeAnalysis.icaPeaks.length})
                   </button>
                 </div>
@@ -645,7 +783,7 @@ export function CyclingTab({
 
               <div className="ecm-table-scroll">
                 {activeTable === 'cycles' && (
-                  <table className="ecm-data-table">
+                  <table className="ecm-data-table" style={NUM_14_STYLE}>
                     <thead>
                       <tr>
                         <th>圈数</th>
@@ -687,7 +825,7 @@ export function CyclingTab({
                               <button
                                 type="button"
                                 className={`ecm-chip-btn ${isChecked ? 'is-active' : ''}`}
-                                style={{ padding: '4px 8px', opacity: showAction ? 1 : 0, pointerEvents: showAction ? 'auto' : 'none' }}
+                                style={{ padding: '4px 8px', fontSize: 14, opacity: showAction ? 1 : 0, pointerEvents: showAction ? 'auto' : 'none' }}
                                 onClick={() => toggleOverlayCycle(row.cycleNumber)}
                               >
                                 {isChecked ? '已叠加' : '叠加'}
@@ -701,7 +839,7 @@ export function CyclingTab({
                 )}
 
                 {activeTable === 'stages' && (
-                  <table className="ecm-data-table">
+                  <table className="ecm-data-table" style={NUM_14_STYLE}>
                     <thead>
                       <tr>
                         <th>阶段</th><th>圈数范围</th><th>倍率 / 电流</th>
@@ -731,7 +869,7 @@ export function CyclingTab({
                 )}
 
                 {activeTable === 'peaks' && (
-                  <table className="ecm-data-table">
+                  <table className="ecm-data-table" style={NUM_14_STYLE}>
                     <thead>
                       <tr>
                         <th>圈数</th><th>方向</th><th>峰序</th>
@@ -746,7 +884,7 @@ export function CyclingTab({
                       {activeAnalysis.icaPeaks.map((pk) => (
                         <tr key={`${pk.cycleNumber}-${pk.polarity}-${pk.peakOrder}`}>
                           <td className="is-num">#{pk.cycleNumber}</td>
-                          <td>{pk.polarity === 'charge' ? '充电氧化' : '放电还原'}</td>
+                          <td>{pk.polarity === 'charge' ? '充电支路' : '放电支路'}</td>
                           <td className="is-num">P{pk.peakOrder}</td>
                           <td className="is-num">{pk.peakVoltageV.toFixed(4)}</td>
                           <td className="is-num">{formatCompactNumber(pk.peakHeight, 4)}</td>
@@ -767,25 +905,25 @@ export function CyclingTab({
       </section>
 
       <aside className="ecm-pane ecm-inspector-pane">
-        <div className="ecm-pane__header">
+        <div className="ecm-pane__header" style={{ padding: 16, gap: 8 }}>
           <div>
-            <h2>分析参数与代表圈</h2>
-            <p>修改后由后台 Worker 实时重算</p>
+            <h2 style={HEADING_18_STYLE}>分析参数与代表圈</h2>
+            <p style={{ margin: '4px 0 0', fontSize: 14, color: 'var(--ecm-muted)' }}>修改后由后台 Worker 实时重算</p>
           </div>
         </div>
 
         <div className="ecm-inspector-body" style={{ padding: 12 }}>
           {!activeDataset || !activeSettings || !activeAnalysis ? (
-            <div className="ecm-empty-inline">选择或加载一组循环数据后配置活性质量与 ICA 微分参数。</div>
+            <div className="ecm-empty-inline" style={BODY_14_STYLE}>选择或加载一组循环数据后配置活性质量与 ICA 微分参数。</div>
           ) : (
             <div className="ecm-stack" style={{ gap: 12 }}>
               <div className="ecm-section-box" style={{ padding: 12, gap: 12 }}>
-                <div className="ecm-section-head"><strong>归一化与效率口径</strong></div>
+                <div className="ecm-section-head"><strong style={HEADING_18_STYLE}>归一化与效率口径</strong></div>
                 <div className="ecm-two-col" style={{ gap: 8 }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
-                    <span>活性质量 m (mg)</span>
+                    <span style={BODY_14_STYLE}>活性质量 m (mg)</span>
                     <input
-                      type="number" min="0" step="0.1" className="ecm-input ecm-input--sm" placeholder="未填按 mAh"
+                      type="number" min="0" step="0.1" className="ecm-input" style={NUM_14_STYLE} placeholder="未填按 mAh"
                       value={activeSettings.config.activeMassMg ?? ''}
                       onChange={(e) => {
                         const raw = e.target.value.trim();
@@ -795,9 +933,9 @@ export function CyclingTab({
                     />
                   </label>
                   <label className="ecm-field" style={{ gap: 4 }}>
-                    <span>标称 1C 电流 (mA)</span>
+                    <span style={BODY_14_STYLE}>标称 1C 电流 (mA)</span>
                     <input
-                      type="number" min="0" step="0.1" className="ecm-input ecm-input--sm" placeholder="选填折算 C 倍率"
+                      type="number" min="0" step="0.1" className="ecm-input" style={NUM_14_STYLE} placeholder="选填折算 C 倍率"
                       value={activeSettings.config.nominalOneCMa ?? ''}
                       onChange={(e) => {
                         const raw = e.target.value.trim();
@@ -809,22 +947,22 @@ export function CyclingTab({
                 </div>
 
                 <label className="ecm-field" style={{ gap: 4 }}>
-                  <span>库仑效率 CE 定义</span>
+                  <span style={BODY_14_STYLE}>库仑效率与主可逆支路口径</span>
                   <select
-                    className="ecm-select" value={activeSettings.config.ceConvention}
+                    className="ecm-select" style={BODY_14_STYLE}
+                    value={activeSettings.config.ceConvention === 'chg_over_dchg' ? 'chg_over_dchg' : 'dchg_over_chg'}
                     onChange={(e) => updateActiveConfig({ ceConvention: e.target.value as CeConventionMode })}
                   >
-                    <option value="auto">自动识别（正极/全电池 Q_dchg/Q_chg；负极半电池 Q_chg/Q_dchg）</option>
-                    <option value="dchg_over_chg">固定全电池 / 正极：Q_dchg / Q_chg</option>
-                    <option value="chg_over_dchg">固定负极半电池：Q_chg / Q_dchg</option>
+                    <option value="dchg_over_chg">全电池 / 正极标准口径：Q_dchg / Q_chg</option>
+                    <option value="chg_over_dchg">负极半电池（嵌锂后脱锂口径）：Q_chg / Q_dchg</option>
                   </select>
                 </label>
 
                 <div className="ecm-two-col" style={{ gap: 8 }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
-                    <span>保持率基准圈</span>
+                    <span style={BODY_14_STYLE}>保持率基准圈</span>
                     <select
-                      className="ecm-select" value={activeSettings.config.retentionBaselineMode}
+                      className="ecm-select" style={BODY_14_STYLE} value={activeSettings.config.retentionBaselineMode}
                       onChange={(e) => updateActiveConfig({ retentionBaselineMode: e.target.value as RetentionBaselineMode })}
                     >
                       <option value="cycle_1">第 1 圈 (Cycle 1)</option>
@@ -835,9 +973,9 @@ export function CyclingTab({
 
                   {activeSettings.config.retentionBaselineMode === 'custom' && (
                     <label className="ecm-field" style={{ gap: 4 }}>
-                      <span>指定基准圈 #</span>
+                      <span style={BODY_14_STYLE}>指定基准圈 #</span>
                       <input
-                        type="number" min="1" step="1" className="ecm-input ecm-input--sm"
+                        type="number" min="1" step="1" className="ecm-input" style={NUM_14_STYLE}
                         value={activeSettings.config.customBaselineCycle}
                         onChange={(e) => updateActiveConfig({ customBaselineCycle: Math.max(1, Math.trunc(Number(e.target.value) || 1)) })}
                       />
@@ -847,12 +985,12 @@ export function CyclingTab({
               </div>
 
               <div className="ecm-section-box" style={{ padding: 12, gap: 12 }}>
-                <div className="ecm-section-head"><strong>ICA / DVA 微分滤波设置</strong></div>
+                <div className="ecm-section-head"><strong style={HEADING_18_STYLE}>ICA / DVA 微分滤波设置</strong></div>
                 <div className="ecm-two-col" style={{ gap: 8 }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
-                    <span>电压分箱 ΔV (mV)</span>
+                    <span style={BODY_14_STYLE}>电压分箱 ΔV (mV)</span>
                     <input
-                      type="number" min="0.5" max="50" step="0.5" className="ecm-input ecm-input--sm"
+                      type="number" min="0.5" max="50" step="0.5" className="ecm-input" style={NUM_14_STYLE}
                       value={activeSettings.config.icaBinMv}
                       onChange={(e) => {
                         const val = Number(e.target.value);
@@ -861,9 +999,9 @@ export function CyclingTab({
                     />
                   </label>
                   <label className="ecm-field" style={{ gap: 4 }}>
-                    <span>SG 多项式窗口</span>
+                    <span style={BODY_14_STYLE}>SG 多项式窗口</span>
                     <select
-                      className="ecm-select" value={activeSettings.config.sgWindow}
+                      className="ecm-select" style={NUM_14_STYLE} value={activeSettings.config.sgWindow}
                       onChange={(e) => updateActiveConfig({ sgWindow: Number(e.target.value) as SavitzkyGolayWindow })}
                     >
                       {SG_WINDOW_OPTIONS.map((w) => (
@@ -873,20 +1011,20 @@ export function CyclingTab({
                   </label>
                 </div>
 
-                <label className="ecm-check-row" style={{ gap: 8 }}>
+                <label className="ecm-check-row" style={{ gap: 8, fontSize: 14 }}>
                   <input
                     type="checkbox" checked={activeSettings.config.icaMagnitudeMode}
                     onChange={(e) => updateActiveConfig({ icaMagnitudeMode: e.target.checked })}
                   />
-                  <span>取绝对幅值 |dQ/dV| 同侧对比（关闭则为正负蝶形图）</span>
+                  <span>取绝对幅值 |dQ/dV| 同侧对比（关闭则保留真实数学导数正负号）</span>
                 </label>
               </div>
 
               <div className="ecm-section-box" style={{ padding: 12, gap: 12 }}>
                 <div className="ecm-section-head">
-                  <strong>代表圈叠加选择 ({activeAnalysis.selectedOverlayCycles.length})</strong>
+                  <strong style={HEADING_18_STYLE}>代表圈叠加 ({activeAnalysis.selectedOverlayCycles.length})</strong>
                   <button
-                    type="button" className="ecm-chip-btn" style={{ padding: '4px 8px' }}
+                    type="button" className="ecm-chip-btn" style={{ padding: '4px 8px', fontSize: 14 }}
                     onClick={() => updateActiveConfig({ selectedOverlayCycles: selectDefaultOverlayCycles(activeDataset.cycleNumbers) })}
                   >
                     重置推荐圈
@@ -899,7 +1037,7 @@ export function CyclingTab({
                     return (
                       <button
                         key={cyc} type="button" className={`ecm-chip-btn ${active ? 'is-active' : ''}`}
-                        style={{ padding: '4px 8px', fontVariantNumeric: 'tabular-nums' }}
+                        style={{ padding: '4px 8px', fontSize: 14, fontVariantNumeric: 'tabular-nums' }}
                         onClick={() => toggleOverlayCycle(cyc)}
                       >
                         C{cyc}
@@ -911,9 +1049,9 @@ export function CyclingTab({
 
               {activeAnalysis.warnings.length > 0 && (
                 <div className="ecm-section-box" style={{ padding: 12, gap: 8 }}>
-                  <div className="ecm-section-head"><strong>数据质量与解析提示</strong></div>
+                  <div className="ecm-section-head"><strong style={HEADING_18_STYLE}>数据质量与解析提示</strong></div>
                   {activeAnalysis.warnings.map((w, idx) => (
-                    <p key={idx} className="ecm-diag-note">{w}</p>
+                    <p key={idx} className="ecm-diag-note" style={BODY_14_STYLE}>{w}</p>
                   ))}
                 </div>
               )}

@@ -181,39 +181,38 @@ export function KineticsWorkbench({
           alignItems: 'center',
           justifyContent: 'space-between',
           flexWrap: 'wrap',
-          gap: 12,
-          padding: '12px 16px',
+          gap: 16,
+          padding: '12px 20px',
           borderBottom: '1px solid var(--ecm-border)',
-          background: 'var(--ecm-panel)',
+          background: 'var(--ecm-surface)',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <span
+            aria-hidden="true"
             style={{
-              width: 28,
-              height: 28,
-              borderRadius: 8,
+              width: 24,
+              height: 24,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              background: 'var(--ecm-accent-soft)',
               color: 'var(--ecm-accent-strong)',
             }}
           >
-            <FlaskConical size={16} />
+            <FlaskConical size={18} strokeWidth={1.5} />
           </span>
-          <div>
-            <strong style={{ fontSize: 15, fontWeight: 600 }}>循环充放电与伏安动力学工作台</strong>
-            <div
-              style={{
-                fontSize: 12,
-                color: 'var(--ecm-muted)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              循环/倍率数据集 {state.cyclingDatasets.length} 组 · CV 曲线 {state.cvCurves.length} 条
-            </div>
-          </div>
+          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, lineHeight: 1.3 }}>
+            循环充放电与伏安动力学工作台
+          </h1>
+          <span
+            style={{
+              fontSize: 14,
+              color: 'var(--ecm-muted)',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            循环/倍率 {state.cyclingDatasets.length} 组 · CV {state.cvCurves.length} 条
+          </span>
 
           <div
             ref={tabBarRef}
@@ -246,7 +245,18 @@ export function KineticsWorkbench({
             onClick={() => void handleExportCombinedWorkbook()}
             title="将当前选中循环数据集与多扫速 CV 分析合并导出为单一 Excel 工作簿"
           >
-            <Download size={15} />
+            <span
+              aria-hidden="true"
+              style={{
+                width: 24,
+                height: 24,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Download size={18} strokeWidth={1.5} />
+            </span>
             <span>{exportingBundle ? '生成中…' : '导出综合工作簿 (.xlsx)'}</span>
           </button>
         </div>

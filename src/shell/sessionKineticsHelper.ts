@@ -30,17 +30,18 @@ export function hasExplicitCvHeaderSignature(fileName: string, headerBytes: Uint
   const lower = fileName.toLowerCase();
   if (!/\.(mpt|txt|csv|tsv)$/i.test(lower)) return false;
   const head = decodeHeaderPreview(headerBytes.subarray(0, Math.min(headerBytes.length, 4096))).toLowerCase();
-  if (
+  if (head.includes('step_type') || head.includes('step_index') || head.includes('工步')) {
+    return false;
+  }
+  return (
     head.includes('cyclic voltammetry') ||
     head.includes('linear sweep voltammetry') ||
     head.includes('scan rate (v/s)')
-  ) {
-    return true;
-  }
-  if (head.includes('potential/v') && (head.includes('current/a') || head.includes('current/ma'))) {
-    return true;
-  }
-  return false;
+  );
+}
+
+function normalizeKineticsFileKey(fileName: string): string {
+  return fileName.trim().replace(/\\/g, '/').toLowerCase();
 }
 
 export function shouldInterceptDropForKinetics(
@@ -95,7 +96,12 @@ export function mergeImportedKineticsState(
   prev: KineticsPersistedStateV1,
   imported: { cyclingDatasets: CyclingDataset[]; cvCurves: CvParsedCurve[] },
 ): KineticsPersistedStateV1 {
-  const nextCycling = [...prev.cyclingDatasets];
+  const replacedCyclingNames = new Set(
+    imported.cyclingDatasets.map((ds) => normalizeKineticsFileKey(ds.fileName)),
+  );
+  const nextCycling = prev.cyclingDatasets.filter(
+    (ds) => !replacedCyclingNames.has(normalizeKineticsFileKey(ds.fileName)),
+  );
   const nextCyclingSettings = { ...prev.cyclingSettingsById };
   let nextSelectedCycling = prev.selectedCyclingId;
 
@@ -106,11 +112,24 @@ export function mergeImportedKineticsState(
     } else {
       nextCycling.push(ds);
     }
-    nextCyclingSettings[ds.datasetId] = createDefaultCyclingDatasetSettings(ds);
+    const priorSettings = prev.cyclingSettingsById[ds.datasetId];
+    nextCyclingSettings[ds.datasetId] =
+      priorSettings && priorSettings.contentSignature === ds.contentSignature
+        ? priorSettings
+        : createDefaultCyclingDatasetSettings(ds);
     nextSelectedCycling = ds.datasetId;
   }
+  const activeCyclingIds = new Set(nextCycling.map((d) => d.datasetId));
+  for (const id of Object.keys(nextCyclingSettings)) {
+    if (!activeCyclingIds.has(id)) delete nextCyclingSettings[id];
+  }
 
-  const nextCv = [...prev.cvCurves];
+  const replacedCvNames = new Set(
+    imported.cvCurves.map((c) => normalizeKineticsFileKey(c.fileName)),
+  );
+  const nextCv = prev.cvCurves.filter(
+    (c) => !replacedCvNames.has(normalizeKineticsFileKey(c.fileName)),
+  );
   for (const curve of imported.cvCurves) {
     const existingIdx = nextCv.findIndex((x) => x.curveId === curve.curveId);
     if (existingIdx >= 0) nextCv[existingIdx] = curve;

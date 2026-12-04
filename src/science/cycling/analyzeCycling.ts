@@ -55,7 +55,7 @@ export function createDefaultCyclingAnalysisConfig(
     nominalOneCMa: null,
     retentionBaselineMode: 'cycle_1',
     customBaselineCycle: dataset.cycleNumbers[0] ?? 1,
-    ceConvention: 'auto',
+    ceConvention: 'dchg_over_chg',
     selectedOverlayCycles: selectDefaultOverlayCycles(dataset.cycleNumbers),
     icaBinMv: 4,
     dvaBinMah: null,
@@ -189,7 +189,7 @@ function computeBranchSummaryMetrics(branch: CycleBranchTrace | null): {
 
   const ccLimit =
     branch.hasCvHoldTail && branch.cvTailStartIndex !== null && branch.cvTailStartIndex >= 1
-      ? Math.min(n, branch.cvTailStartIndex + 1)
+      ? Math.min(n, branch.cvTailStartIndex)
       : n;
   const ccCurrents: number[] = [];
   for (let i = 0; i < ccLimit; i += 1) {
@@ -217,15 +217,9 @@ function computeBranchSummaryMetrics(branch: CycleBranchTrace | null): {
 }
 
 function resolveCeConvention(
-  dataset: CyclingDataset,
   mode: CyclingAnalysisConfig['ceConvention'],
 ): ResolvedCeConvention {
-  if (mode === 'dchg_over_chg' || mode === 'chg_over_dchg') {
-    return mode;
-  }
-  // Auto: if Cycle 1 starts with discharge (e.g., anode / Li half-cell lithiation first),
-  // reversible extraction over insertion is Q_chg / Q_dchg; otherwise Q_dchg / Q_chg.
-  return dataset.firstActivePolarity === 'discharge' ? 'chg_over_dchg' : 'dchg_over_chg';
+  return mode === 'chg_over_dchg' ? 'chg_over_dchg' : 'dchg_over_chg';
 }
 
 function buildRateStageSummaries(params: {
@@ -334,9 +328,21 @@ export function analyzeCyclingDataset(
   const capacityUnit: 'mAh/g' | 'mAh' = effectiveActiveMassMg !== null ? 'mAh/g' : 'mAh';
   const energyUnit: 'Wh/kg' | 'mWh' = effectiveActiveMassMg !== null ? 'Wh/kg' : 'mWh';
 
-  const resolvedCeConvention = resolveCeConvention(dataset, config.ceConvention);
+  const resolvedCeConvention = resolveCeConvention(config.ceConvention);
+  const hasAnyDischargeBranch = dataset.branches.some(
+    (b) => b.polarity === 'discharge' && b.capacityMah.length > 0 && b.capacityMah[b.capacityMah.length - 1] > 1e-12,
+  );
+  const hasAnyChargeBranch = dataset.branches.some(
+    (b) => b.polarity === 'charge' && b.capacityMah.length > 0 && b.capacityMah[b.capacityMah.length - 1] > 1e-12,
+  );
   const primaryReversiblePolarity: CyclePolarity =
-    resolvedCeConvention === 'chg_over_dchg' ? 'charge' : 'discharge';
+    resolvedCeConvention === 'chg_over_dchg'
+      ? hasAnyChargeBranch
+        ? 'charge'
+        : 'discharge'
+      : hasAnyDischargeBranch
+        ? 'discharge'
+        : 'charge';
 
   const branchesByCycle = new Map<
     number,

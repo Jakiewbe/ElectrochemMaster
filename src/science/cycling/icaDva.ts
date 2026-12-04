@@ -141,7 +141,7 @@ export function detectBranchCvHoldTail(
 
   return {
     hasCvHoldTail: true,
-    cvTailStartIndex: tailStart,
+    cvTailStartIndex: tailStart + 1,
     deltaVQuantV,
   };
 }
@@ -505,12 +505,27 @@ export function computeBranchIcaDva(
   const qcFlags: IcaQcFlag[] = [];
   const rawN = Math.min(branch.voltageV.length, branch.capacityMah.length, branch.currentMa.length);
 
-  const detectedCv = detectBranchCvHoldTail(branch.voltageV.slice(0, rawN), branch.currentMa.slice(0, rawN));
   let ccEndExclusive = rawN;
-  if (branch.hasCvHoldTail && branch.cvTailStartIndex !== null && branch.cvTailStartIndex >= 3 && branch.cvTailStartIndex < rawN - 1) {
-    ccEndExclusive = branch.cvTailStartIndex + 1;
-  } else if (detectedCv.hasCvHoldTail && detectedCv.cvTailStartIndex !== null) {
-    ccEndExclusive = detectedCv.cvTailStartIndex + 1;
+  if (
+    branch.hasCvHoldTail &&
+    branch.cvTailStartIndex !== null &&
+    branch.cvTailStartIndex >= 2 &&
+    branch.cvTailStartIndex < rawN
+  ) {
+    ccEndExclusive = branch.cvTailStartIndex;
+  } else {
+    const detectedCv = detectBranchCvHoldTail(
+      branch.voltageV.slice(0, rawN),
+      branch.currentMa.slice(0, rawN),
+    );
+    if (
+      detectedCv.hasCvHoldTail &&
+      detectedCv.cvTailStartIndex !== null &&
+      detectedCv.cvTailStartIndex >= 2 &&
+      detectedCv.cvTailStartIndex < rawN
+    ) {
+      ccEndExclusive = detectedCv.cvTailStartIndex;
+    }
   }
   const strippedCvPoints = Math.max(0, rawN - ccEndExclusive);
   if (strippedCvPoints > 0) {
@@ -522,13 +537,27 @@ export function computeBranchIcaDva(
 
   const deltaVQuantV = estimateVoltageQuantizationV(ccVoltages);
   const deltaVQuantMv = deltaVQuantV * 1000;
-  const minSafeBinMv = deltaVQuantMv > 0 ? 2.5 * deltaVQuantMv : requestedBinMv;
-  const effectiveBinMv = Math.max(requestedBinMv, minSafeBinMv);
+  let ccMinV = Infinity;
+  let ccMaxV = -Infinity;
+  for (let i = 0; i < ccVoltages.length; i += 1) {
+    if (ccVoltages[i] < ccMinV) ccMinV = ccVoltages[i];
+    if (ccVoltages[i] > ccMaxV) ccMaxV = ccVoltages[i];
+  }
+  const ccSpanMv = Number.isFinite(ccMaxV - ccMinV) ? Math.max(0, (ccMaxV - ccMinV) * 1000) : 0;
+  const maxGridSafeBinMv = ccSpanMv > 0 ? ccSpanMv / 4 : requestedBinMv;
+  const minSafeBinMv =
+    ccVoltages.length >= 12 && deltaVQuantMv > 0
+      ? Math.min(2.5 * deltaVQuantMv, maxGridSafeBinMv)
+      : requestedBinMv;
+  const effectiveBinMv =
+    maxGridSafeBinMv > 0
+      ? Math.min(maxGridSafeBinMv, Math.max(requestedBinMv, minSafeBinMv))
+      : requestedBinMv;
   if (effectiveBinMv > requestedBinMv + 1e-6) {
     qcFlags.push('voltage_quantization_widened');
   }
 
-  if (ccVoltages.length < 5) {
+  if (ccVoltages.length < 3) {
     qcFlags.push('insufficient_points_for_derivative');
     return {
       cycleNumber: branch.cycleNumber,
@@ -591,7 +620,7 @@ export function computeBranchIcaDva(
   const spanV = vMax - vMin;
   const binV = effectiveBinMv / 1000;
 
-  if (vAsc.length < 4 || !Number.isFinite(spanV) || spanV < Math.max(2 * binV, 1e-4)) {
+  if (vAsc.length < 2 || !Number.isFinite(spanV) || spanV < Math.max(2 * binV, 1e-4)) {
     qcFlags.push('insufficient_points_for_derivative');
     return {
       cycleNumber: branch.cycleNumber,
@@ -624,18 +653,17 @@ export function computeBranchIcaDva(
     qcFlags.push('sg_window_clamped');
   }
 
-  const naturalSign = branch.polarity === 'discharge' ? -1 : 1;
-  const dQdV = sgIca.derivative.map((val) => {
-    const mag = Math.abs(val);
-    return magnitudeMode ? mag : naturalSign * mag;
-  });
+  // Strictly preserve true mathematical derivative sign dQ_branch/dV unless magnitudeMode is enabled
+  const dQdV = magnitudeMode
+    ? sgIca.derivative.map((val) => Math.abs(val))
+    : sgIca.derivative;
 
   // DVA: dV/dQ on uniform branch-capacity grid
   const { xMono: qMono, yMono: vOnQ } = buildMonotoneEnvelope(ccCapScaled, ccVoltages, 1e-9, Infinity);
   let capacityGridQ: number[] = [];
   let dVdQ: number[] = [];
   const qSpan = qMono.length >= 2 ? qMono[qMono.length - 1] - qMono[0] : 0;
-  if (qMono.length >= 5 && qSpan > 1e-9) {
+  if (qMono.length >= 3 && qSpan > 1e-9) {
     let nGridQ: number;
     if (options.dvaBinMah !== undefined && options.dvaBinMah !== null && options.dvaBinMah > 0) {
       const requestedStepQ = options.dvaBinMah * massScaleToSpecific;
@@ -736,7 +764,9 @@ export function attachMultiCyclePeakShifts(curves: BranchIcaDvaCurve[]): IcaPeak
       };
     });
     curve.peaks = updatedPeaks;
-    allPeaks.push(...updatedPeaks);
+    for (let k = 0; k < updatedPeaks.length; k += 1) {
+      allPeaks.push(updatedPeaks[k]);
+    }
   }
   return allPeaks;
 }

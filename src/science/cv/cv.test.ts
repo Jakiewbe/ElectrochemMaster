@@ -7,6 +7,7 @@ import {
 import {
   DUNN_CONTRIBUTION_LABEL,
   RANDLES_SEVCIK_COEFF,
+  REVERSIBLE_DELTA_EP_FACTOR,
   analyzeCvSuite,
   studentT975,
   type CvParsedCurve,
@@ -61,7 +62,7 @@ function buildSyntheticLoopCurve(params: {
     empiricalScanRateMvPerS: params.scanRateMvPerS,
     scanRateSource: 'header',
     detectedSignConvention: params.detectedSignConvention ?? 'iupac_anodic_pos',
-    normalizedToIupac: params.normalizedToIupac ?? true,
+    normalizedToIupac: params.normalizedToIupac ?? false,
     cycles: [
       {
         cycleNumber: 1,
@@ -116,7 +117,6 @@ describe('CV physics engine analytic oracles & QC guards', () => {
     expect(Math.abs((res.dunn.medianR2 as number) - 1)).toBeLessThan(1e-12);
     expect(res.dunn.gridPoints.length).toBeGreaterThan(150);
 
-    // Check every grid point k1(E) and k2(E) recovery to < 1e-10 relative error
     let analyticTotQ = 0;
     let analyticCapQ = 0;
     for (let g = 0; g < res.dunn.gridPoints.length; g += 1) {
@@ -143,10 +143,10 @@ describe('CV physics engine analytic oracles & QC guards', () => {
         const iTotA0 = iCapA0 + trueK2A * Math.sqrt(refRateVs);
         const iTotA1 = iCapA1 + k2Anodic(nextE) * Math.sqrt(refRateVs);
 
-        const iCapC0 = -trueK1C * refRateVs;
-        const iCapC1 = -k1Cathodic(nextE) * refRateVs;
-        const iTotC0 = iCapC0 + -trueK2C * Math.sqrt(refRateVs);
-        const iTotC1 = iCapC1 + -k2Cathodic(nextE) * Math.sqrt(refRateVs);
+        const iCapC0 = Math.abs(trueK1C) * refRateVs;
+        const iCapC1 = Math.abs(k1Cathodic(nextE)) * refRateVs;
+        const iTotC0 = iCapC0 + Math.abs(trueK2C) * Math.sqrt(refRateVs);
+        const iTotC1 = iCapC1 + Math.abs(k2Cathodic(nextE)) * Math.sqrt(refRateVs);
 
         analyticCapQ += 0.5 * (iCapA0 + iCapA1 + iCapC0 + iCapC1) * dt;
         analyticTotQ += 0.5 * (iTotA0 + iTotA1 + iTotC0 + iTotC1) * dt;
@@ -231,17 +231,20 @@ describe('CV physics engine analytic oracles & QC guards', () => {
     ).toBeCloseTo(3.1824463053, 8);
   });
 
-  it('recovers exact Randles–Ševčík D_true = 2.5e-10 cm^2/s at both 25 °C and 60 °C (< 1e-10 rel error) and withholds when A or c is missing', () => {
+  it('recovers exact Randles–Ševčík D_true = 2.5e-10 cm^2/s at both 25 °C and 60 °C (< 1e-10 rel error) and computes dynamic reversibleDeltaEpMv(T, n)', () => {
     const dTrueCm2S = 2.5e-10;
     const dTrueM2S = dTrueCm2S * 1e-4;
-    const n = 1;
     const areaCm2 = 1.13;
     const areaM2 = areaCm2 * 1e-4;
     const concMolCm3 = 0.024;
     const concMolM3 = concMolCm3 * 1e6;
     const ratesMvS = [0.1, 0.2, 0.5, 1.0, 2.0];
 
-    for (const tempC of [25, 60]) {
+    for (const [tempC, n] of [
+      [25, 1],
+      [60, 1],
+      [25, 2],
+    ] as const) {
       const tempK = tempC + CELSIUS_TO_KELVIN_OFFSET;
       const slopeTrue =
         RANDLES_SEVCIK_COEFF *
@@ -251,15 +254,19 @@ describe('CV physics engine analytic oracles & QC guards', () => {
         concMolM3 *
         Math.sqrt((n * FARADAY_C_PER_MOL * dTrueM2S) / (GAS_CONSTANT_J_PER_MOL_K * tempK));
 
-      // Place reversible redox peaks on exact grid nodes (ΔE_p = 56 mV) so discrete peak == true analytical peak
-      const epa = 1.528;
-      const epc = 1.472;
+      const expectedRevDeltaEpMv =
+        ((REVERSIBLE_DELTA_EP_FACTOR * GAS_CONSTANT_J_PER_MOL_K * tempK) /
+          (n * FARADAY_C_PER_MOL)) *
+        1000;
+      const halfSplitV = Number(((expectedRevDeltaEpMv * 1e-3) / 2).toFixed(3));
+      const epa = Number((1.5 + halfSplitV).toFixed(3));
+      const epc = Number((1.5 - halfSplitV).toFixed(3));
 
       const curves = ratesMvS.map((r, idx) =>
         buildSyntheticLoopCurve({
-          id: `rs-${tempC}-${idx}`,
+          id: `rs-${tempC}-${n}-${idx}`,
           scanRateMvPerS: r,
-          stepV: 0.004,
+          stepV: 0.002,
           anodicFn: (e, vVs) =>
             slopeTrue * Math.sqrt(vVs) * Math.exp(-(((e - epa) / 0.06) ** 2)),
           cathodicFn: (e, vVs) =>
@@ -279,13 +286,13 @@ describe('CV physics engine analytic oracles & QC guards', () => {
         },
       });
 
+      expect(out.randlesSevcik.reversibleDeltaEpMv).toBeCloseTo(expectedRevDeltaEpMv, 10);
       expect(out.randlesSevcik.qcStatus).toBe('pass');
       const dAnodic = out.randlesSevcik.anodic.dCvCm2PerS as number;
       const dCathodic = out.randlesSevcik.cathodic.dCvCm2PerS as number;
       expect(Math.abs(dAnodic - dTrueCm2S) / dTrueCm2S).toBeLessThan(1e-10);
       expect(Math.abs(dCathodic - dTrueCm2S) / dTrueCm2S).toBeLessThan(1e-10);
 
-      // Missing area & concentration must preserve slope S while withholding D_CV
       const withheld = analyzeCvSuite({
         curves,
         config: {
@@ -312,11 +319,10 @@ describe('CV physics engine analytic oracles & QC guards', () => {
         cathodicFn: (e, vVs) => -0.1 * vVs * Math.exp(-(((e - 1.45) / 0.1) ** 2)),
       }),
     );
-    // Add duplicate scan rate 0.5 mV/s so curve count is 3 but distinctScanRates is still 2
     curves2.push(
       buildSyntheticLoopCurve({
         id: 'two-dup',
-        scanRateMvPerS: 0.5,
+        scanRateMvPerS: 0.505, // within 2% tolerance -> treated as same scan-rate tier
         anodicFn: (e, vVs) => 0.1 * vVs * Math.exp(-(((e - 1.5) / 0.1) ** 2)),
         cathodicFn: (e, vVs) => -0.1 * vVs * Math.exp(-(((e - 1.45) / 0.1) ** 2)),
       }),
@@ -334,7 +340,6 @@ describe('CV physics engine analytic oracles & QC guards', () => {
 
   it('audits linear_prepeak baseline extraction and flags review when pre-onset has < 4 points or severe peak shift occurs', () => {
     const rates = [0.1, 0.5, 2.0];
-    // Peak right next to lower vertex so pre-onset has < 4 points
     const starvedCurves = rates.map((r, i) =>
       buildSyntheticLoopCurve({
         id: `starved-${i}`,
@@ -355,9 +360,8 @@ describe('CV physics engine analytic oracles & QC guards', () => {
     );
     expect(starvedRes.curves[0].qcStatus).toBe('review');
 
-    // Large ohmic peak shift (> 80 mV across scan rates) triggers review on both b-value and Dunn
     const shiftedCurves = rates.map((r, i) => {
-      const shift = i * 0.06; // 0, 60 mV, 120 mV -> ΔEp shift = 240 mV
+      const shift = i * 0.06;
       return buildSyntheticLoopCurve({
         id: `shift-${i}`,
         scanRateMvPerS: r,
@@ -370,5 +374,173 @@ describe('CV physics engine analytic oracles & QC guards', () => {
     expect(shiftRes.bValue.qcStatus).toBe('review');
     expect(shiftRes.bValue.qcCodes).toContain('peak_shift_distortion');
     expect(shiftRes.dunn.qcStatus).toBe('review');
+  });
+
+  it('regression #1: preserves +4 A anodic / -5 A cathodic IUPAC peaks despite positive reverse background, supports per-curve signConventionOverride, and ignores mismatched contentSignature overrides', () => {
+    const highBgCurve = buildSyntheticLoopCurve({
+      id: 'iupac-high-rev-bg',
+      scanRateMvPerS: 1.0,
+      eMin: 1.0,
+      eMax: 2.0,
+      stepV: 0.005,
+      // Forward sweep has +4 A oxidation peak at 1.55 V over a modest 0.2 A baseline
+      anodicFn: (e) => 0.2 + 3.8 * Math.exp(-(((e - 1.55) / 0.05) ** 2)),
+      // Reverse sweep sits at +3.0 A positive background over most of the window, dipping to -5.0 A at 1.45 V
+      cathodicFn: (e) => 3.0 - 8.0 * Math.exp(-(((e - 1.45) / 0.04) ** 2)),
+    });
+
+    const singleRes = analyzeCvSuite({
+      curves: [highBgCurve],
+      config: { baselineMode: 'raw_zero' },
+    });
+    expect(singleRes.curves[0].effectiveSignConvention).toBe('iupac_anodic_pos');
+    expect(singleRes.curves[0].epaV).toBeCloseTo(1.55, 3);
+    expect(singleRes.curves[0].ipaA).toBeCloseTo(4.0, 6);
+    expect(singleRes.curves[0].epcV).toBeCloseTo(1.45, 3);
+    expect(singleRes.curves[0].ipcA).toBeCloseTo(-5.0, 6);
+
+    // Mixed queue: 2 IUPAC curves + 1 unannotated polarographic curve corrected per-row, plus stale override ignored
+    const rates = [0.2, 0.5, 2.0];
+    const mixedCurves = rates.map((r, idx) => {
+      const sign = idx === 1 ? -1 : 1; // curve #1 is raw polarographic without header tag
+      return buildSyntheticLoopCurve({
+        id: `mix-pol-${idx}`,
+        scanRateMvPerS: r,
+        anodicFn: (e, vVs) => sign * 0.4 * Math.sqrt(vVs) * Math.exp(-(((e - 1.54) / 0.06) ** 2)),
+        cathodicFn: (e, vVs) => -sign * 0.4 * Math.sqrt(vVs) * Math.exp(-(((e - 1.46) / 0.06) ** 2)),
+      });
+    });
+
+    const mixedRes = analyzeCvSuite({
+      curves: mixedCurves,
+      scanRateOverrides: {
+        [mixedCurves[1].curveId]: {
+          contentSignature: mixedCurves[1].contentSignature,
+          signConventionOverride: 'polarographic_cathodic_pos',
+        },
+        [mixedCurves[0].curveId]: {
+          contentSignature: 'stale-mismatched-signature',
+          scanRateMvPerS: '999',
+          customCycleNumber: 9,
+          excluded: true,
+          signConventionOverride: 'polarographic_cathodic_pos',
+        },
+      },
+    });
+
+    expect(mixedRes.curves[0].includedInFit).toBe(true);
+    expect(mixedRes.curves[0].effectiveScanRateMvPerS).toBeCloseTo(0.2, 8);
+    expect(mixedRes.curves[0].effectiveSignConvention).toBe('iupac_anodic_pos');
+    expect(mixedRes.curves[1].effectiveSignConvention).toBe('polarographic_cathodic_pos');
+    expect(mixedRes.bValue.anodic.bValue).toBeCloseTo(0.5, 10);
+    expect(mixedRes.bValue.cathodic.bValue).toBeCloseTo(0.5, 10);
+  });
+
+  it('regression #2: rejects ill-conditioned Dunn deconvolution on near-coincident scan rates (1.0000, 1.0002, 1.0004 mV/s) and narrow spans (< 0.30 decades)', () => {
+    const nearCoincidentRates = [1.0, 1.0002, 1.0004];
+    const perturbs = [1.0, 1.00015, 1.0003];
+    const illCurves = nearCoincidentRates.map((r, idx) =>
+      buildSyntheticLoopCurve({
+        id: `near-${idx}`,
+        scanRateMvPerS: r,
+        anodicFn: (e, vVs) => perturbs[idx] * 0.05 * Math.sqrt(vVs) * (1 + Math.exp(-(((e - 1.52) / 0.08) ** 2))),
+        cathodicFn: (e, vVs) => -perturbs[idx] * 0.05 * Math.sqrt(vVs) * (1 + Math.exp(-(((e - 1.48) / 0.08) ** 2))),
+      }),
+    );
+
+    const illRes = analyzeCvSuite({ curves: illCurves });
+    expect(illRes.distinctScanRates).toBe(1);
+    expect(illRes.dunn.qcStatus).toBe('rejected');
+    expect(illRes.dunn.gridPoints).toEqual([]);
+    expect(illRes.dunn.boundedEnvelopeCapPct).toBeNull();
+    expect(illRes.dunn.rawAlgebraicCapPct).toBeNull();
+
+    // 3 distinct tiers > 2% apart (1.0, 1.2, 1.5 mV/s), decadeSpan = log10(1.5) ≈ 0.176 < 0.30 -> rejected
+    const narrowRejectedCurves = [1.0, 1.2, 1.5].map((r, idx) =>
+      buildSyntheticLoopCurve({
+        id: `span-tiny-${idx}`,
+        scanRateMvPerS: r,
+        anodicFn: (e, vVs) => 0.05 * Math.sqrt(vVs) * Math.exp(-(((e - 1.52) / 0.08) ** 2)),
+        cathodicFn: (e, vVs) => -0.05 * Math.sqrt(vVs) * Math.exp(-(((e - 1.48) / 0.08) ** 2)),
+      }),
+    );
+    const narrowRejectedRes = analyzeCvSuite({ curves: narrowRejectedCurves });
+    expect(narrowRejectedRes.distinctScanRates).toBe(3);
+    expect(narrowRejectedRes.dunn.qcStatus).toBe('rejected');
+    expect(narrowRejectedRes.dunn.qcCodes).toContain('insufficient_scan_rate_span');
+    expect(narrowRejectedRes.dunn.gridPoints).toEqual([]);
+    expect(narrowRejectedRes.dunn.boundedEnvelopeCapPct).toBeNull();
+    expect(narrowRejectedRes.bValue.qcStatus).toBe('rejected');
+    expect(narrowRejectedRes.randlesSevcik.qcStatus).toBe('rejected');
+
+    // 0.30 <= decadeSpan < 0.60 (1.0, 1.6, 2.5 mV/s, log10(2.5) ≈ 0.398) -> downgraded to review
+    const reviewSpanCurves = [1.0, 1.6, 2.5].map((r, idx) =>
+      buildSyntheticLoopCurve({
+        id: `span-mid-${idx}`,
+        scanRateMvPerS: r,
+        anodicFn: (e, vVs) => 0.05 * Math.sqrt(vVs) * Math.exp(-(((e - 1.52) / 0.08) ** 2)),
+        cathodicFn: (e, vVs) => -0.05 * Math.sqrt(vVs) * Math.exp(-(((e - 1.48) / 0.08) ** 2)),
+      }),
+    );
+    const reviewSpanRes = analyzeCvSuite({ curves: reviewSpanCurves });
+    expect(reviewSpanRes.dunn.qcStatus).toBe('review');
+    expect(reviewSpanRes.dunn.qcCodes).toContain('narrow_scan_rate_span');
+  });
+
+  it('regression #3: rejects b-value and Randles–Ševčík D_CV on peakless ideal EDLC rectangular box CVs while preserving Dunn 100% capacitive loop analysis', () => {
+    const cDlFarad = 0.25;
+    const boxCurves = [1, 2, 5].map((r, idx) =>
+      buildSyntheticLoopCurve({
+        id: `edlc-box-${idx}`,
+        scanRateMvPerS: r,
+        eMin: 0.0,
+        eMax: 1.0,
+        stepV: 0.005,
+        anodicFn: (_e, vVs) => cDlFarad * vVs,
+        cathodicFn: (_e, vVs) => -cDlFarad * vVs,
+      }),
+    );
+
+    const res = analyzeCvSuite({
+      curves: boxCurves,
+      config: {
+        baselineMode: 'raw_zero',
+        electronCount: 1,
+        electrodeAreaValue: 1.0,
+        electrodeAreaUnit: 'cm2',
+        concentrationValue: 0.02,
+        concentrationUnit: 'mol_cm3',
+        temperatureC: 25,
+      },
+    });
+
+    for (const entry of res.curves) {
+      expect(entry.anodicPeak?.isBoundaryFallback).toBe(true);
+      expect(entry.cathodicPeak?.isBoundaryFallback).toBe(true);
+      expect(entry.epaV).toBeNull();
+      expect(entry.ipaA).toBeNull();
+      expect(entry.epcV).toBeNull();
+      expect(entry.ipcA).toBeNull();
+      expect(entry.deltaEpMv).toBeNull();
+      expect(entry.warnings.some((w) => w.includes('no_prominent_interior_anodic_peak'))).toBe(
+        true,
+      );
+      expect(entry.warnings.some((w) => w.includes('no_prominent_interior_cathodic_peak'))).toBe(
+        true,
+      );
+    }
+
+    expect(res.bValue.qcStatus).toBe('rejected');
+    expect(res.bValue.anodic.bValue).toBeNull();
+    expect(res.bValue.cathodic.bValue).toBeNull();
+    expect(res.randlesSevcik.qcStatus).toBe('rejected');
+    expect(res.randlesSevcik.anodic.dCvCm2PerS).toBeNull();
+    expect(res.randlesSevcik.anodic.dCvM2PerS).toBeNull();
+    expect(res.randlesSevcik.cathodic.dCvCm2PerS).toBeNull();
+    expect(res.randlesSevcik.meanDCvCm2PerS).toBeNull();
+
+    // Dunn integral deconvolution operates on whole-potential grids and remains valid (~100% capacitive)
+    expect(res.dunn.qcStatus).toBe('pass');
+    expect(res.dunn.boundedEnvelopeCapPct).toBeCloseTo(100, 8);
   });
 });

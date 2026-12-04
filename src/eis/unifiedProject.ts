@@ -20,6 +20,9 @@ const WORKBENCH_ENTRY_NAME = 'workbench-state.json';
 const PULSE_ENTRY_NAME = 'pulse-archive.pulselab';
 const KINETICS_ENTRY_NAME = 'kinetics-state.json';
 
+export const MAX_WORKBENCH_STATE_BYTES = 128 * 1024 * 1024;
+export const MAX_KINETICS_STATE_BYTES = 192 * 1024 * 1024;
+
 export interface UnifiedWorkbenchStateV2 {
   kind: typeof UNIFIED_PROJECT_SCHEMA;
   version: string;
@@ -223,16 +226,29 @@ export async function packUnifiedWorkbenchProject(
   pulseArchiveBlob: Blob | null,
   kineticsStateJson?: string | null,
 ): Promise<Blob> {
+  const workbenchJson = JSON.stringify(workbench);
+  if (new Blob([workbenchJson]).size > MAX_WORKBENCH_STATE_BYTES) {
+    throw new Error('unified_project_state_too_large');
+  }
+  const normalizedKineticsJson =
+    kineticsStateJson && kineticsStateJson.length > 0 ? kineticsStateJson : null;
+  if (
+    normalizedKineticsJson !== null &&
+    new Blob([normalizedKineticsJson]).size > MAX_KINETICS_STATE_BYTES
+  ) {
+    throw new Error('unified_project_kinetics_state_too_large');
+  }
+
   const writer = new ZipWriter(new BlobWriter('application/zip'), {
     useWebWorkers: false,
   });
   try {
     // Keep `workbench-state.json` strictly at ZIP entry index 0 for truncated-ZIP rescue compatibility.
-    await writer.add(WORKBENCH_ENTRY_NAME, new TextReader(JSON.stringify(workbench)), {
+    await writer.add(WORKBENCH_ENTRY_NAME, new TextReader(workbenchJson), {
       level: 6,
     });
-    if (kineticsStateJson && kineticsStateJson.length > 0) {
-      await writer.add(KINETICS_ENTRY_NAME, new TextReader(kineticsStateJson), {
+    if (normalizedKineticsJson !== null) {
+      await writer.add(KINETICS_ENTRY_NAME, new TextReader(normalizedKineticsJson), {
         level: 6,
       });
     }
@@ -274,7 +290,7 @@ export async function unpackUnifiedWorkbenchProject(file: Blob): Promise<Unpacke
             workbench: rescued,
             pulseArchiveBlob: null,
             recoveryWarning:
-              '该工程文件尾部不完整（旧版保存中断导致缺少 ZIP 索引），已自动抢救全部 EIS / CC 拟合状态；GITT / DCR 脉冲原始文件请重新导入后再保存。',
+              '该工程文件尾部不完整（旧版保存中断导致缺少 ZIP 索引），已自动抢救全部 EIS / CC 拟合状态；GITT / DCR 脉冲与循环/CV 动力学原始数据请重新导入后再保存。',
           };
         }
       }
@@ -286,7 +302,7 @@ export async function unpackUnifiedWorkbenchProject(file: Blob): Promise<Unpacke
     if (!stateEntry || stateEntry.directory) {
       throw new Error('unified_project_missing_workbench_state');
     }
-    if (stateEntry.uncompressedSize > 128 * 1024 * 1024) {
+    if (stateEntry.uncompressedSize > MAX_WORKBENCH_STATE_BYTES) {
       throw new Error('unified_project_state_too_large');
     }
     const rawJson = await stateEntry.getData(new TextWriter(), { checkSignature: true });
@@ -304,7 +320,7 @@ export async function unpackUnifiedWorkbenchProject(file: Blob): Promise<Unpacke
     const kineticsEntry = byName.get(KINETICS_ENTRY_NAME);
     let kineticsStateJson: string | null = null;
     if (kineticsEntry && !kineticsEntry.directory) {
-      if (kineticsEntry.uncompressedSize > 192 * 1024 * 1024) {
+      if (kineticsEntry.uncompressedSize > MAX_KINETICS_STATE_BYTES) {
         throw new Error('unified_project_kinetics_state_too_large');
       }
       kineticsStateJson = await kineticsEntry.getData(new TextWriter(), {

@@ -324,10 +324,10 @@ describe('science/cycling analytical Savitzky-Golay & ICA/DVA oracles', () => {
     const result = analyzeCyclingDataset(dataset, {
       activeMassMg: null,
       nominalOneCMa: oneCMa,
-      ceConvention: 'auto',
+      ceConvention: 'chg_over_dchg',
     });
 
-    // Half-cell starts with discharge -> auto selects chg_over_dchg ( ~90% on Cycle 1, ~99.5% later )
+    // Explicit anode half-cell convention chg_over_dchg ( ~90% on Cycle 1, ~99.5% later )
     expect(result.resolvedCeConvention).toBe('chg_over_dchg');
     expect(result.primaryReversiblePolarity).toBe('charge');
     expect(result.capacityUnit).toBe('mAh');
@@ -420,5 +420,149 @@ describe('science/cycling analytical Savitzky-Golay & ICA/DVA oracles', () => {
     expect(res.cycleRows[0].isPartialCycle).toBe(true);
     expect(res.cycleRows[0].coulombicEfficiencyPct).toBeNull();
     expect(res.cycleRows[0].qcFlags).toContain('partial_cycle_missing_discharge');
+    // Charge-only dataset falls back primaryReversiblePolarity to 'charge' cleanly
+    expect(res.primaryReversiblePolarity).toBe('charge');
+    expect(res.cycleRows[0].retentionPct).toBeCloseTo(100.0, 5);
+  });
+
+  it('Regression #1: mid-test recording starting on Cycle 4 trailing discharge keeps standard dchg_over_chg (90% CE, NOT 111.11%) under default & legacy auto', () => {
+    const midTestDataset: CyclingDataset = {
+      schemaVersion: 'cycling-dataset-v1',
+      datasetId: 'mid-test-fullcell.csv',
+      fileName: 'mid-test-fullcell.csv',
+      contentSignature: 'sig-mid-test',
+      sourceFormat: 'tabular_csv',
+      capacityConvention: 'per_step_or_half_cycle',
+      cycleNumberSource: 'explicit_column',
+      totalRecords: 9,
+      cycleNumbers: [4, 5],
+      firstActivePolarity: 'discharge',
+      branches: [
+        {
+          cycleNumber: 4,
+          polarity: 'discharge',
+          branchOrder: 0,
+          stepIndices: [1],
+          timeS: [0, 100, 200],
+          voltageV: [4.1, 3.7, 3.0],
+          currentMa: [-5, -5, -5],
+          capacityMah: [0, 4.6, 9.2],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          hadTimeGap: false,
+        },
+        {
+          cycleNumber: 5,
+          polarity: 'charge',
+          branchOrder: 1,
+          stepIndices: [2],
+          timeS: [210, 310, 410],
+          voltageV: [3.1, 3.85, 4.2],
+          currentMa: [5, 5, 5],
+          capacityMah: [0, 5.0, 10.0],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          hadTimeGap: false,
+        },
+        {
+          cycleNumber: 5,
+          polarity: 'discharge',
+          branchOrder: 2,
+          stepIndices: [3],
+          timeS: [420, 520, 620],
+          voltageV: [4.1, 3.65, 3.0],
+          currentMa: [-5, -5, -5],
+          capacityMah: [0, 4.5, 9.0],
+          hasCvHoldTail: false,
+          cvTailStartIndex: null,
+          hadTimeGap: false,
+        },
+      ],
+      metadata: {
+        instrumentId: 'Test',
+        channelId: '1',
+        activeMassMg: 10,
+        currentRangeMa: 10,
+        voltageRangeV: 5,
+        remark: null,
+        parserProfileId: 'test',
+      },
+      warnings: [],
+    };
+
+    const byDefault = analyzeCyclingDataset(midTestDataset);
+    expect(byDefault.resolvedCeConvention).toBe('dchg_over_chg');
+    expect(byDefault.primaryReversiblePolarity).toBe('discharge');
+    expect(byDefault.cycleRows[1].coulombicEfficiencyPct).toBeCloseTo(90.0, 4);
+    expect(byDefault.cycleRows[1].energyEfficiencyPct!).toBeLessThan(95);
+
+    const byLegacyAuto = analyzeCyclingDataset(midTestDataset, { ceConvention: 'auto' });
+    expect(byLegacyAuto.resolvedCeConvention).toBe('dchg_over_chg');
+    expect(byLegacyAuto.cycleRows[1].coulombicEfficiencyPct).toBeCloseTo(90.0, 4);
+
+    // Only explicit chg_over_dchg inverts to Q_chg / Q_dchg
+    const byExplicitAnode = analyzeCyclingDataset(midTestDataset, { ceConvention: 'chg_over_dchg' });
+    expect(byExplicitAnode.resolvedCeConvention).toBe('chg_over_dchg');
+    expect(byExplicitAnode.primaryReversiblePolarity).toBe('charge');
+    expect(byExplicitAnode.cycleRows[1].coulombicEfficiencyPct).toBeCloseTo((10 / 9) * 100, 4);
+  });
+
+  it('Regression #2: signed ICA (dQ/dV) and DVA (dV/dQ) preserve consistent positive mathematical derivatives when discharge potential increases (-1.0 V -> -0.2 V)', () => {
+    const n = 81;
+    const voltageV = Array.from({ length: n }, (_, i) => -1.0 + (0.8 * i) / (n - 1));
+    const capacityMah = voltageV.map((v) => (v + 1.0) * 10); // Q rises 0 -> 8 mAh linearly => dQ/dV = +10 mAh/V, dV/dQ = +0.1 V/mAh
+    const risingDchgBranch: CycleBranchTrace = {
+      cycleNumber: 1,
+      polarity: 'discharge',
+      branchOrder: 0,
+      stepIndices: [1],
+      timeS: Array.from({ length: n }, (_, i) => i * 10),
+      voltageV,
+      currentMa: Array.from({ length: n }, () => -2.0),
+      capacityMah,
+      hasCvHoldTail: false,
+      cvTailStartIndex: null,
+      hadTimeGap: false,
+    };
+
+    const signed = computeBranchIcaDva(risingDchgBranch, {
+      requestedBinMv: 10,
+      sgWindow: 7,
+      magnitudeMode: false,
+    });
+    expect(signed.dQdV.length).toBeGreaterThan(10);
+    expect(signed.dVdQ.length).toBeGreaterThan(10);
+    for (const val of signed.dQdV) {
+      expect(val).toBeCloseTo(10.0, 4);
+    }
+    for (const val of signed.dVdQ) {
+      expect(val).toBeCloseTo(0.1, 4);
+    }
+  });
+
+  it('Regression #5B: computeBranchIcaDva unconditionally strips CV tail when hasCvHoldTail=true and cvTailStartIndex >= 2 even on 3-point CC branch', () => {
+    const shortBranch: CycleBranchTrace = {
+      cycleNumber: 1,
+      polarity: 'charge',
+      branchOrder: 0,
+      stepIndices: [1, 2],
+      timeS: [0, 100, 200, 300, 400],
+      voltageV: [3.2, 3.7, 4.2, 4.2, 4.2],
+      currentMa: [5.0, 5.0, 5.0, 2.0, 0.5],
+      capacityMah: [0, 1.0, 2.0, 2.4, 2.6],
+      hasCvHoldTail: true,
+      cvTailStartIndex: 2,
+      hadTimeGap: false,
+    };
+
+    const res2 = computeBranchIcaDva(shortBranch, { requestedBinMv: 20, sgWindow: 5 });
+    expect(res2.strippedCvPoints).toBe(3); // 5 - 2 = 3 stripped points
+    expect(res2.qcFlags).toContain('cv_hold_stripped');
+
+    const res3 = computeBranchIcaDva({ ...shortBranch, cvTailStartIndex: 3 }, { requestedBinMv: 20, sgWindow: 5 });
+    expect(res3.strippedCvPoints).toBe(2); // 5 - 3 = 2 stripped points
+    expect(res3.qcFlags).toContain('cv_hold_stripped');
+    expect(res3.dQdV.length).toBeGreaterThan(0);
+    expect(res3.dQdV.every((v) => Number.isFinite(v) && v < 5)).toBe(true);
   });
 });

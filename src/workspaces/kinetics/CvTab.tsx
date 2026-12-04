@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity, Download, FilePlus2, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { createCvHybridDemoDataset } from '../../adapters/cv/cvDemo';
-import { parseCvFileBytes } from '../../adapters/cv/parseCvDataset';
+import { normalizeCvFileKey, parseCvFileBytes } from '../../adapters/cv/parseCvDataset';
 import type { NotifyOptions } from '../../app/workbenchTypes';
 import { formatCompactNumber, formatShortFileName } from '../../components/formatters';
 import {
@@ -25,11 +25,33 @@ import {
   type CvSuiteConfig,
   type CvTargetCycleMode,
 } from '../../science/cv';
-
 import { pruneCvScanRateOverrides } from './kineticsState';
 
 export { DEFAULT_CV_SUITE_CONFIG, pruneCvScanRateOverrides };
 export type { CvParsedCurve, CvScanRateOverride, CvScanRateOverrideMap, CvSuiteAnalysisResult, CvSuiteConfig };
+
+const PROJECT_ARCHIVE_EXT_RE = /\.(ecproject|pulselab|ecmaster|gittdcr|json)$/i;
+const SUPPORTED_CV_EXT_RE = /\.(mpt|txt|csv|tsv|bin)$/i;
+const B_VALUE_CI95_STATISTICAL_NOTE =
+  '回归样本数 N 为参与拟合的独立曲线数，95% 置信区间按独立回归观测 t_{0.975, N-2} × SE_b 计算';
+
+function IconBox({ children }: { children: ReactNode }) {
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        width: 24,
+        height: 24,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}
+    >
+      {children}
+    </span>
+  );
+}
 
 export interface CvTabProps {
   curves: CvParsedCurve[];
@@ -40,6 +62,20 @@ export interface CvTabProps {
   setScanRateOverrides?: React.Dispatch<React.SetStateAction<CvScanRateOverrideMap>>;
   projectEpoch?: number;
   onNotify: (msg: string, tone?: 'info' | 'ok' | 'warn' | 'err', options?: NotifyOptions) => void;
+}
+
+export function mergeImportedCvCurves(
+  prevCurves: readonly CvParsedCurve[],
+  importedCurves: readonly CvParsedCurve[],
+): CvParsedCurve[] {
+  if (importedCurves.length === 0) return [...prevCurves];
+  const replacedFileKeys = new Set(importedCurves.map((c) => normalizeCvFileKey(c.fileName)));
+  const retained = prevCurves.filter((c) => !replacedFileKeys.has(normalizeCvFileKey(c.fileName)));
+  const byId = new Map(retained.map((c) => [c.curveId, c]));
+  for (const nextC of importedCurves) {
+    byId.set(nextC.curveId, nextC);
+  }
+  return [...byId.values()];
 }
 
 export function evaluateCvSuite(
@@ -80,14 +116,17 @@ export function buildCvWorkbookSheets(
   const summaryRow: Record<string, XlsxCellValue> = {
     Distinct_Scan_Rates: result.distinctScanRates,
     Baseline_Mode: config.baselineMode,
+    b_Anodic_N: result.bValue.anodic.points.length,
     b_Anodic: result.bValue.anodic.bValue,
     b_Anodic_CI95: result.bValue.anodic.ci95HalfWidth,
     b_Anodic_R2: result.bValue.anodic.rSquared,
     b_Anodic_LOO_MaxDelta: result.bValue.anodic.looMaxAbsDeltaB,
+    b_Cathodic_N: result.bValue.cathodic.points.length,
     b_Cathodic: result.bValue.cathodic.bValue,
     b_Cathodic_CI95: result.bValue.cathodic.ci95HalfWidth,
     b_Cathodic_R2: result.bValue.cathodic.rSquared,
     b_QC_Status: result.bValue.qcStatus,
+    b_CI95_Statistical_Note: B_VALUE_CI95_STATISTICAL_NOTE,
     Dunn_Label: result.dunn.label,
     Dunn_Ref_Scan_Rate_mV_s: result.dunn.referenceScanRateMvPerS,
     Dunn_Bounded_Envelope_Cap_Pct: result.dunn.boundedEnvelopeCapPct,
@@ -110,10 +149,31 @@ export function buildCvWorkbookSheets(
     RS_QC_Status: result.randlesSevcik.qcStatus,
   };
 
+  const summaryNoteRow: Record<string, XlsxCellValue> = {
+    Baseline_Mode: '统计口径说明',
+    b_Anodic_N: result.bValue.anodic.points.length,
+    b_Cathodic_N: result.bValue.cathodic.points.length,
+    b_CI95_Statistical_Note: B_VALUE_CI95_STATISTICAL_NOTE,
+  };
+
+  const regColumns = [
+    'Branch',
+    'Curve_ID',
+    'Scan_Rate_mV_s',
+    'Scan_Rate_V_s',
+    'ln_v',
+    'sqrt_v',
+    'Abs_Ip_A',
+    'ln_Abs_Ip',
+    'Fitted_ln_Ip',
+    'Fitted_Abs_Ip_A',
+    'Statistical_Note',
+  ];
   const regRows: Record<string, XlsxCellValue>[] = [];
   for (const branchKey of ['anodic', 'cathodic'] as const) {
     const rsById = new Map(result.randlesSevcik[branchKey].points.map((p) => [p.curveId, p]));
-    for (const bp of result.bValue[branchKey].points) {
+    const bPts = result.bValue[branchKey].points;
+    bPts.forEach((bp, idx) => {
       const rp = rsById.get(bp.curveId);
       regRows.push({
         Branch: branchKey,
@@ -126,18 +186,20 @@ export function buildCvWorkbookSheets(
         ln_Abs_Ip: bp.lnAbsPeakCurrentA,
         Fitted_ln_Ip: bp.fittedLnCurrent,
         Fitted_Abs_Ip_A: rp?.fittedAbsPeakCurrentA ?? null,
+        Statistical_Note:
+          idx === 0 ? `N = ${bPts.length}；${B_VALUE_CI95_STATISTICAL_NOTE}` : null,
       });
-    }
+    });
   }
 
   const sheets: XlsxSheet[] = [
     { name: 'CV_Peak_Summary', columns: Object.keys(peakRows[0]), rows: peakRows },
-    { name: 'CV_Kinetics_Summary', columns: Object.keys(summaryRow), rows: [summaryRow] },
     {
-      name: 'CV_Regressions',
-      columns: ['Branch', 'Curve_ID', 'Scan_Rate_mV_s', 'Scan_Rate_V_s', 'ln_v', 'sqrt_v', 'Abs_Ip_A', 'ln_Abs_Ip', 'Fitted_ln_Ip', 'Fitted_Abs_Ip_A'],
-      rows: regRows,
+      name: 'CV_Kinetics_Summary',
+      columns: Object.keys(summaryRow),
+      rows: [summaryRow, summaryNoteRow],
     },
+    { name: 'CV_Regressions', columns: regColumns, rows: regRows },
   ];
 
   if (result.dunn.gridPoints.length > 0) {
@@ -195,6 +257,15 @@ const parseNullableFinite = (raw: string): number | null => {
   return Number.isFinite(v) ? v : null;
 };
 
+function isDefaultOverrideEntry(entry: CvScanRateOverride): boolean {
+  return (
+    !(entry.scanRateMvPerS ?? '').trim() &&
+    !entry.excluded &&
+    (entry.customCycleNumber === undefined || entry.customCycleNumber === null) &&
+    (!entry.signConventionOverride || entry.signConventionOverride === 'auto')
+  );
+}
+
 export function CvTab({
   curves,
   setCurves,
@@ -206,6 +277,7 @@ export function CvTab({
   onNotify,
 }: CvTabProps) {
   const mountedRef = useRef(true);
+  const importSeqRef = useRef(0);
   const projectEpochRef = useRef(projectEpoch);
   projectEpochRef.current = projectEpoch;
 
@@ -244,8 +316,12 @@ export function CvTab({
 
   const importFilesList = async (files: File[]) => {
     if (files.length === 0) return;
+    const mySeq = ++importSeqRef.current;
     const startedEpoch = projectEpochRef.current;
-    const canContinue = () => mountedRef.current && projectEpochRef.current === startedEpoch;
+    const canContinue = () =>
+      mountedRef.current &&
+      projectEpochRef.current === startedEpoch &&
+      importSeqRef.current === mySeq;
 
     try {
       setBusy(true);
@@ -267,9 +343,9 @@ export function CvTab({
 
       if (parsedCurves.length > 0) {
         setCurves((prev) => {
-          const byId = new Map(prev.map((c) => [c.curveId, c]));
-          for (const nextC of parsedCurves) byId.set(nextC.curveId, nextC);
-          return [...byId.values()];
+          const merged = mergeImportedCvCurves(prev, parsedCurves);
+          setScanRateOverrides((ov) => pruneCvScanRateOverrides(ov, merged));
+          return merged;
         });
 
         const foundArea = parsedCurves.find((c) => c.electrodeAreaCm2 && c.electrodeAreaCm2 > 0)?.electrodeAreaCm2;
@@ -277,7 +353,7 @@ export function CvTab({
           setConfig((prev) => ({ ...prev, electrodeAreaValue: foundArea, electrodeAreaUnit: 'cm2' }));
         }
         const polaroCount = parsedCurves.filter((c) => c.detectedSignConvention === 'polarographic_cathodic_pos').length;
-        const signNote = polaroCount > 0 ? `（${polaroCount} 条极谱符号已归一至 IUPAC）` : '';
+        const signNote = polaroCount > 0 ? `（${polaroCount} 条文件头声明极谱，已按 IUPAC 解析）` : '';
         onNotify(
           `已导入 ${parsedCurves.length} 条 CV 曲线${signNote}${errors.length > 0 ? `；${errors.length} 个文件跳过` : ''}`,
           errors.length > 0 ? 'warn' : 'ok',
@@ -288,11 +364,12 @@ export function CvTab({
     } catch (err) {
       if (canContinue()) onNotify(`导入 CV 文件失败: ${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current && importSeqRef.current === mySeq) setBusy(false);
     }
   };
 
   const handleLoadDemo = () => {
+    importSeqRef.current += 1;
     const demo = createCvHybridDemoDataset();
     setScanRateOverrides({});
     setCurves(demo.curves);
@@ -310,28 +387,27 @@ export function CvTab({
     });
   };
 
-  const handleUpdateRateOverride = (curve: CvParsedCurve, nextRateText: string) => {
-    setScanRateOverrides((prev) => {
-      const existing = prev[curve.curveId]?.contentSignature === curve.contentSignature ? prev[curve.curveId] : undefined;
-      if (!nextRateText.trim() && !existing?.excluded && existing?.customCycleNumber === undefined) {
-        const copy = { ...prev };
-        delete copy[curve.curveId];
-        return copy;
-      }
-      return {
-        ...prev,
-        [curve.curveId]: { ...existing, contentSignature: curve.contentSignature, scanRateMvPerS: nextRateText },
-      };
-    });
-  };
-
-  const handleToggleInclude = (curve: CvParsedCurve, included: boolean) => {
+  const upsertCurveOverride = (
+    curve: CvParsedCurve,
+    patch: Partial<Omit<CvScanRateOverride, 'contentSignature'>>,
+  ) => {
     setScanRateOverrides((prev) => {
       const existing =
         prev[curve.curveId]?.contentSignature === curve.contentSignature
           ? prev[curve.curveId]
           : { contentSignature: curve.contentSignature, scanRateMvPerS: '' };
-      return { ...prev, [curve.curveId]: { ...existing, excluded: !included } };
+      const updated: CvScanRateOverride = {
+        ...existing,
+        ...patch,
+        contentSignature: curve.contentSignature,
+      };
+      if (isDefaultOverrideEntry(updated)) {
+        if (!(curve.curveId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[curve.curveId];
+        return copy;
+      }
+      return { ...prev, [curve.curveId]: updated };
     });
   };
 
@@ -385,13 +461,17 @@ export function CvTab({
       }}
       onDrop={(ev) => {
         const files = Array.from(ev.dataTransfer.files ?? []);
-        if (files.some((f) => /\.(ecproject|pulselab|ecmaster|gittdcr|json)$/i.test(f.name))) {
+        if (
+          files.length === 0 ||
+          files.some((f) => PROJECT_ARCHIVE_EXT_RE.test(f.name)) ||
+          !files.some((f) => SUPPORTED_CV_EXT_RE.test(f.name))
+        ) {
           setDragOver(false);
           return;
         }
         ev.preventDefault();
         setDragOver(false);
-        void importFilesList(files);
+        void importFilesList(files.filter((f) => SUPPORTED_CV_EXT_RE.test(f.name)));
       }}
     >
       <input
@@ -409,19 +489,23 @@ export function CvTab({
 
       {curves.length === 0 ? (
         <div className="ecm-canvas-empty" style={{ margin: '24px auto', padding: 32, gap: 16 }}>
-          <Activity size={28} style={{ color: 'var(--ecm-accent)' }} />
-          <h3>多扫速 CV 幂律 b 值 · Dunn 赝电容解卷积 · Randles–Ševčík 扩散</h3>
+          <IconBox>
+            <Activity size={18} strokeWidth={1.5} style={{ color: 'var(--ecm-accent)' }} />
+          </IconBox>
+          <h3 style={{ fontSize: 18, fontWeight: 600 }}>
+            多扫速 CV 幂律 b 值 · Dunn 赝电容解卷积 · Randles–Ševčík 扩散
+          </h3>
           <p>
-            支持 BioLogic EC-Lab <code>.mpt</code>（含多扫速自动拆段）、辰华 CHI <code>.txt/.csv</code>
-            （自动识别极谱负电流并归一为 IUPAC 阳极正电流）及通用多列/单列 <code>.csv/.tsv</code>。
+            支持 BioLogic EC-Lab <code>.mpt</code>（保留原始周次并拆多扫速）、辰华 CHI <code>.txt/.csv</code>
+            （支持全局或逐条切换极谱/IUPAC 电流符号）及标准双引号 <code>.csv/.tsv</code>。
           </p>
           <div className="ecm-row-gap" style={{ gap: 12 }}>
             <button type="button" className="ecm-btn ecm-btn--primary" disabled={busy} onClick={() => fileInputRef.current?.click()}>
-              <FilePlus2 size={16} />
+              <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>
               导入 CV 曲线文件
             </button>
             <button type="button" className="ecm-btn" disabled={busy} onClick={handleLoadDemo}>
-              <Sparkles size={16} />
+              <IconBox><Sparkles size={18} strokeWidth={1.5} /></IconBox>
               加载多扫速 CV 演示
             </button>
           </div>
@@ -461,26 +545,27 @@ export function CvTab({
 
             <div className="ecm-row-gap" style={{ gap: 8 }}>
               <button type="button" className="ecm-btn" disabled={busy} onClick={() => fileInputRef.current?.click()}>
-                <FilePlus2 size={15} />
+                <IconBox><FilePlus2 size={18} strokeWidth={1.5} /></IconBox>
                 追加导入
               </button>
               <button type="button" className="ecm-btn" disabled={busy} onClick={handleLoadDemo}>
-                <Sparkles size={15} />
+                <IconBox><Sparkles size={18} strokeWidth={1.5} /></IconBox>
                 加载多扫速 CV 演示
               </button>
               <ConfirmActionButton
                 label="清空"
                 confirmLabel="确认清空全部 CV？"
                 className="ecm-btn"
-                icon={<Trash2 size={14} />}
+                icon={<IconBox><Trash2 size={18} strokeWidth={1.5} /></IconBox>}
                 onConfirm={() => {
+                  importSeqRef.current += 1;
                   setCurves([]);
                   setScanRateOverrides({});
                   onNotify('已清空 CV 曲线队列', 'info');
                 }}
               />
               <button type="button" className="ecm-btn ecm-btn--primary" disabled={busy} onClick={handleExportWorkbook}>
-                <Download size={15} />
+                <IconBox><Download size={18} strokeWidth={1.5} /></IconBox>
                 导出工作簿 (.xlsx)
               </button>
             </div>
@@ -489,11 +574,11 @@ export function CvTab({
           <div className="ecm-cc-kpi-bar" style={{ gap: 8 }}>
             <div className="ecm-cc-summary-pill">
               <span>独立扫速数</span>
-              <strong>{suiteResult.distinctScanRates} 档</strong>
+              <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{suiteResult.distinctScanRates} 档</strong>
             </div>
             <div className="ecm-cc-summary-pill">
               <span>阳极 / 阴极幂律 b</span>
-              <strong>
+              <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
                 {suiteResult.bValue.anodic.bValue !== null
                   ? `${suiteResult.bValue.anodic.bValue.toFixed(3)} ± ${suiteResult.bValue.anodic.ci95HalfWidth?.toFixed(3) ?? '—'}`
                   : '—'}{' '}
@@ -502,13 +587,13 @@ export function CvTab({
             </div>
             <div className="ecm-cc-summary-pill">
               <span>电容型电流贡献 ({formatCompactNumber(suiteResult.dunn.referenceScanRateMvPerS, 4)} mV/s)</span>
-              <strong>
+              <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
                 {suiteResult.dunn.boundedEnvelopeCapPct !== null ? `${suiteResult.dunn.boundedEnvelopeCapPct.toFixed(1)}% (包络)` : '—'}
               </strong>
             </div>
             <div className="ecm-cc-summary-pill">
               <span>表观 D_CV (均值)</span>
-              <strong>
+              <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
                 {suiteResult.randlesSevcik.meanDCvCm2PerS !== null
                   ? `${suiteResult.randlesSevcik.meanDCvCm2PerS.toExponential(2)} cm²/s`
                   : '待填 A, c'}
@@ -554,8 +639,7 @@ export function CvTab({
               <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
                 <div className="ecm-chart-card__head">
                   <div>
-                    <strong>多扫速特征峰与扫速核验明细</strong>
-                    <span>支持手动修正扫速 · 悬停或键盘聚焦行显示操作</span>
+                    <strong style={{ fontSize: 18, fontWeight: 600 }}>多扫速特征峰与队列核验明细</strong>
                   </div>
                 </div>
                 <div className="ecm-table-scroll">
@@ -565,7 +649,8 @@ export function CvTab({
                         <th>纳入</th>
                         <th>文件 / 曲线</th>
                         <th className="is-num">扫速 / mV·s⁻¹</th>
-                        <th>来源 / 符号</th>
+                        <th>来源</th>
+                        <th>极性约定</th>
                         <th className="is-num">循环</th>
                         <th className="is-num">E_pa / V</th>
                         <th className="is-num">i_pa / mA</th>
@@ -605,7 +690,7 @@ export function CvTab({
                                 className="ecm-queue-overlay-check"
                                 checked={entry.includedInFit}
                                 disabled={!rawCurve}
-                                onChange={(e) => rawCurve && handleToggleInclude(rawCurve, e.target.checked)}
+                                onChange={(e) => rawCurve && upsertCurveOverride(rawCurve, { excluded: !e.target.checked })}
                                 aria-label={`纳入拟合 ${entry.label}`}
                               />
                             </td>
@@ -614,16 +699,34 @@ export function CvTab({
                               <input
                                 type="text"
                                 className="ecm-inline-input"
-                                style={{ width: 72, textAlign: 'right' }}
+                                style={{ width: 72, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
                                 placeholder={entry.effectiveScanRateMvPerS !== null ? formatCompactNumber(entry.effectiveScanRateMvPerS, 4) : '必填'}
                                 value={ov?.scanRateMvPerS ?? ''}
-                                onChange={(e) => rawCurve && handleUpdateRateOverride(rawCurve, e.target.value)}
+                                onChange={(e) => rawCurve && upsertCurveOverride(rawCurve, { scanRateMvPerS: e.target.value })}
                                 aria-label={`${entry.label} 扫速覆盖`}
                               />
                             </td>
+                            <td>{srcText}</td>
                             <td>
-                              {srcText}
-                              {rawCurve?.detectedSignConvention === 'polarographic_cathodic_pos' ? ' · 极谱已翻转' : ''}
+                              <select
+                                className="ecm-select ecm-select--compact"
+                                style={{ padding: '4px 8px' }}
+                                value={ov?.signConventionOverride ?? 'auto'}
+                                disabled={!rawCurve}
+                                onChange={(e) =>
+                                  rawCurve &&
+                                  upsertCurveOverride(rawCurve, {
+                                    signConventionOverride: e.target.value as CvSignConventionMode,
+                                  })
+                                }
+                                aria-label={`${entry.label} 单条极性约定`}
+                              >
+                                <option value="auto">
+                                  跟随全局 ({entry.effectiveSignConvention === 'polarographic_cathodic_pos' ? '极谱' : 'IUPAC'})
+                                </option>
+                                <option value="iupac_anodic_pos">IUPAC (阳极+)</option>
+                                <option value="polarographic_cathodic_pos">极谱 (阴极+)</option>
+                              </select>
                             </td>
                             <td className="is-num">#{entry.selectedCycleNumber ?? 1}</td>
                             <td className="is-num">{entry.epaV !== null ? entry.epaV.toFixed(4) : '—'}</td>
@@ -638,27 +741,32 @@ export function CvTab({
                                   {entry.qcStatus === 'pass' ? '正常' : entry.qcStatus === 'review' ? '复核' : '缺扫速'}
                                 </span>
                                 <div className="ecm-row-gap" style={{ gap: 4, opacity: rowActive ? 1 : 0, pointerEvents: rowActive ? 'auto' : 'none' }}>
-                                  {ov?.scanRateMvPerS && rawCurve && (
+                                  {(ov?.scanRateMvPerS || (ov?.signConventionOverride && ov.signConventionOverride !== 'auto')) && rawCurve && (
                                     <button
                                       type="button"
                                       className="ecm-icon-btn"
-                                      style={{ width: 24, height: 24 }}
-                                      title="恢复自动扫速"
-                                      aria-label={`恢复自动扫速 ${entry.label}`}
-                                      onClick={() => handleUpdateRateOverride(rawCurve, '')}
+                                      style={{ width: 24, height: 24, padding: 0 }}
+                                      title="恢复自动扫速与全局极性"
+                                      aria-label={`恢复默认设置 ${entry.label}`}
+                                      onClick={() =>
+                                        upsertCurveOverride(rawCurve, {
+                                          scanRateMvPerS: '',
+                                          signConventionOverride: 'auto',
+                                        })
+                                      }
                                     >
-                                      <RotateCcw size={13} />
+                                      <RotateCcw size={18} strokeWidth={1.5} />
                                     </button>
                                   )}
                                   <button
                                     type="button"
                                     className="ecm-icon-btn"
-                                    style={{ width: 24, height: 24 }}
+                                    style={{ width: 24, height: 24, padding: 0 }}
                                     title="移除该曲线"
                                     aria-label={`移除曲线 ${entry.label}`}
                                     onClick={() => handleRemoveCurve(entry.curveId)}
                                   >
-                                    <Trash2 size={13} />
+                                    <Trash2 size={18} strokeWidth={1.5} />
                                   </button>
                                 </div>
                               </div>
@@ -675,19 +783,19 @@ export function CvTab({
             <aside style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="ecm-section-box" style={{ padding: 16, gap: 12 }}>
                 <div className="ecm-section-head">
-                  <strong>循环、极性与定峰基线</strong>
+                  <strong style={{ fontSize: 18, fontWeight: 600 }}>循环、极性与定峰基线</strong>
                 </div>
                 <div className="ecm-two-col" style={{ gap: 8 }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
-                    <span>电流极性约定</span>
+                    <span>全局电流极性</span>
                     <select
                       className="ecm-select ecm-input--sm"
                       value={config.signConvention}
                       onChange={(e) => setConfig((p) => ({ ...p, signConvention: e.target.value as CvSignConventionMode }))}
                     >
-                      <option value="auto">自动识别并归一 IUPAC</option>
-                      <option value="iupac_anodic_pos">原文件为 IUPAC (阳极+)</option>
-                      <option value="polarographic_cathodic_pos">原文件为极谱 (阴极+)</option>
+                      <option value="auto">按表头声明 (默认 IUPAC)</option>
+                      <option value="iupac_anodic_pos">全部按 IUPAC (阳极+)</option>
+                      <option value="polarographic_cathodic_pos">全部按极谱翻转 (阴极+)</option>
                     </select>
                   </label>
                   <label className="ecm-field" style={{ gap: 4 }}>
@@ -698,7 +806,7 @@ export function CvTab({
                       onChange={(e) => setConfig((p) => ({ ...p, targetCycleMode: e.target.value as CvTargetCycleMode }))}
                     >
                       <option value="last_complete">末个完整循环 (推荐)</option>
-                      <option value="cycle_1">第 1 循环</option>
+                      <option value="cycle_1">首循环</option>
                       <option value="custom">指定循环号</option>
                     </select>
                   </label>
@@ -709,11 +817,12 @@ export function CvTab({
                     <span>目标循环号</span>
                     <input
                       type="number"
-                      min={1}
+                      min={0}
                       step={1}
                       className="ecm-input ecm-input--sm"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                       value={config.customCycleNumber}
-                      onChange={(e) => setConfig((p) => ({ ...p, customCycleNumber: Math.max(1, Math.round(Number(e.target.value) || 1)) }))}
+                      onChange={(e) => setConfig((p) => ({ ...p, customCycleNumber: Math.max(0, Math.round(Number(e.target.value) || 0)) }))}
                     />
                   </label>
                 )}
@@ -738,6 +847,7 @@ export function CvTab({
                       max={50}
                       step={1}
                       className="ecm-input ecm-input--sm"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                       value={config.gridStepMv}
                       onChange={(e) => setConfig((p) => ({ ...p, gridStepMv: Math.max(1, Number(e.target.value) || 5) }))}
                     />
@@ -750,6 +860,7 @@ export function CvTab({
                     <input
                       type="text"
                       className="ecm-input ecm-input--sm"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                       placeholder="自动全窗"
                       value={config.peakWindowMinV ?? ''}
                       onChange={(e) => setConfig((p) => ({ ...p, peakWindowMinV: parseNullableFinite(e.target.value) }))}
@@ -760,6 +871,7 @@ export function CvTab({
                     <input
                       type="text"
                       className="ecm-input ecm-input--sm"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                       placeholder="自动全窗"
                       value={config.peakWindowMaxV ?? ''}
                       onChange={(e) => setConfig((p) => ({ ...p, peakWindowMaxV: parseNullableFinite(e.target.value) }))}
@@ -770,7 +882,7 @@ export function CvTab({
 
               <div className="ecm-section-box" style={{ padding: 16, gap: 12 }}>
                 <div className="ecm-section-head">
-                  <strong>Randles–Ševčík 物理参数 (D_CV)</strong>
+                  <strong style={{ fontSize: 18, fontWeight: 600 }}>Randles–Ševčík 参数</strong>
                 </div>
                 <div className="ecm-two-col" style={{ gap: 8 }}>
                   <label className="ecm-field" style={{ gap: 4 }}>
@@ -778,6 +890,7 @@ export function CvTab({
                     <input
                       type="text"
                       className="ecm-input ecm-input--sm"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                       placeholder="例如 1"
                       value={config.electronCount ?? ''}
                       onChange={(e) => setConfig((p) => ({ ...p, electronCount: parseNullablePositive(e.target.value) }))}
@@ -788,6 +901,7 @@ export function CvTab({
                     <input
                       type="text"
                       className="ecm-input ecm-input--sm"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                       placeholder="25"
                       value={config.temperatureC ?? ''}
                       onChange={(e) => setConfig((p) => ({ ...p, temperatureC: parseNullableFinite(e.target.value) }))}
@@ -801,6 +915,7 @@ export function CvTab({
                     <input
                       type="text"
                       className="ecm-input ecm-input--sm"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                       placeholder="必填 (> 0)"
                       value={config.electrodeAreaValue ?? ''}
                       onChange={(e) => setConfig((p) => ({ ...p, electrodeAreaValue: parseNullablePositive(e.target.value) }))}
@@ -826,6 +941,7 @@ export function CvTab({
                     <input
                       type="text"
                       className="ecm-input ecm-input--sm"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
                       placeholder="必填 (> 0)"
                       value={config.concentrationValue ?? ''}
                       onChange={(e) => setConfig((p) => ({ ...p, concentrationValue: parseNullablePositive(e.target.value) }))}
@@ -849,7 +965,7 @@ export function CvTab({
               {allQcNotes.length > 0 && (
                 <div className="ecm-section-box" style={{ padding: 16, gap: 8 }}>
                   <div className="ecm-section-head">
-                    <strong>物理质控提示</strong>
+                    <strong style={{ fontSize: 18, fontWeight: 600 }}>物理质控提示</strong>
                   </div>
                   {allQcNotes.map((msg) => (
                     <p key={msg} className="ecm-diag-note">

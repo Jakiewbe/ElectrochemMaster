@@ -95,6 +95,96 @@ describe('Round 2 KineticsWorkbench & .ecproject integration', () => {
     const cyclerCsvHead = new TextEncoder().encode('Time(s),Voltage(V),Current(mA),Step_Type\n0,3.2,1.0,CC_Chg\n');
     expect(shouldInterceptDropForKinetics('cell_gitt.csv', cyclerCsvHead, 'pulse')).toBeNull();
     expect(shouldInterceptDropForKinetics('cell_cycle.csv', cyclerCsvHead, 'kinetics')).toBe('cycling');
+
+    // Regression (Round 2.1 B13a): GITT/Pulse CSV with `Potential/V,Current/A,Step_Type` must NEVER be hijacked as CV!
+    const gittPotentialCsvHead = new TextEncoder().encode(
+      'Time(s),Potential/V,Current/A,Step_Type\n0,3.20,0.001,CC_Chg\n10,3.25,0.0,Rest\n',
+    );
+    expect(shouldInterceptDropForKinetics('gitt_potential.csv', gittPotentialCsvHead, 'eis')).toBeNull();
+    expect(shouldInterceptDropForKinetics('gitt_potential.csv', gittPotentialCsvHead, 'pulse')).toBeNull();
+  });
+
+  it('replaces same-path CV curves & prunes stale overrides on content change while preserving identical-file settings', () => {
+    const cycDemo = createCyclingRateDemoDataset();
+    const cvDemo = createCvHybridDemoDataset();
+    const firstCurve = { ...cvDemo.curves[0], fileName: 'scan_1mVps.csv' };
+
+    let state = mergeImportedKineticsState(createEmptyKineticsState(), {
+      cyclingDatasets: [cycDemo],
+      cvCurves: [firstCurve],
+    });
+    state.cyclingSettingsById[cycDemo.datasetId] = createDefaultCyclingDatasetSettings(cycDemo, {
+      activeMassMg: 21.5,
+    });
+    state.cvScanRateOverrides[firstCurve.curveId] = {
+      contentSignature: firstCurve.contentSignature,
+      scanRateMvPerS: '2',
+    };
+
+    // Re-importing identical cycling + CV files preserves user settings and scan-rate override
+    const afterSameImport = mergeImportedKineticsState(state, {
+      cyclingDatasets: [cycDemo],
+      cvCurves: [firstCurve],
+    });
+    expect(afterSameImport.cyclingSettingsById[cycDemo.datasetId]?.config.activeMassMg).toBe(21.5);
+    expect(afterSameImport.cvCurves).toHaveLength(1);
+    expect(afterSameImport.cvScanRateOverrides[firstCurve.curveId]?.scanRateMvPerS).toBe('2');
+
+    // Re-importing modified `scan_1mVps.csv` replaces the old curve (still 1 curve, never 2!) and prunes stale override
+    const updatedCurve = {
+      ...firstCurve,
+      contentSignature: 'modified-content-sig-v2',
+      nominalScanRateMvPerS: 1,
+    };
+    const afterModifiedImport = mergeImportedKineticsState(afterSameImport, {
+      cyclingDatasets: [],
+      cvCurves: [updatedCurve],
+    });
+    expect(afterModifiedImport.cvCurves).toHaveLength(1);
+    expect(afterModifiedImport.cvCurves[0].contentSignature).toBe('modified-content-sig-v2');
+    expect(afterModifiedImport.cvScanRateOverrides[firstCurve.curveId]).toBeUndefined();
+  });
+
+  it('rejects oversized kinetics-state.json before packing and warns about kinetics on truncated ZIP rescue', async () => {
+    const oversizedJson = 'x'.repeat(192 * 1024 * 1024 + 64);
+    await expect(
+      packUnifiedWorkbenchProject(
+        {
+          kind: UNIFIED_PROJECT_SCHEMA,
+          version: '0.5.1',
+          savedAtIso: '2026-12-04T00:00:00Z',
+          eisSpectra: [],
+          eisFitsByKey: {},
+          eisExcludedByKey: {},
+          ccCurves: [],
+          voltageOverrides: {},
+          tempOverrides: {},
+        },
+        null,
+        oversizedJson,
+      ),
+    ).rejects.toThrow('unified_project_kinetics_state_too_large');
+
+    const validBlob = await packUnifiedWorkbenchProject(
+      {
+        kind: UNIFIED_PROJECT_SCHEMA,
+        version: '0.5.1',
+        savedAtIso: '2026-12-04T00:00:00Z',
+        eisSpectra: [],
+        eisFitsByKey: {},
+        eisExcludedByKey: {},
+        ccCurves: [],
+        voltageOverrides: {},
+        tempOverrides: {},
+      },
+      null,
+      '{"schemaVersion":"electrochemmaster_kinetics_v1"}',
+    );
+    const fullBytes = new Uint8Array(await validBlob.arrayBuffer());
+    // Truncate trailing central directory to trigger truncated-ZIP rescue
+    const truncated = new Blob([fullBytes.subarray(0, fullBytes.length - 20)]);
+    const rescued = await unpackUnifiedWorkbenchProject(truncated);
+    expect(rescued.recoveryWarning).toContain('循环/CV 动力学');
   });
 
   it('builds a combined Cycling + Multi-Scan CV multi-sheet XLSX workbook without errors', async () => {

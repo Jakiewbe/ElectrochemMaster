@@ -50,9 +50,10 @@ export interface CvParsedCurve {
 
 export interface CvScanRateOverride {
   contentSignature: string;
-  scanRateMvPerS: string;
+  scanRateMvPerS?: string;
   customCycleNumber?: number | null;
   excluded?: boolean;
+  signConventionOverride?: CvSignConventionMode;
 }
 
 export type CvScanRateOverrideMap = Record<string, CvScanRateOverride>;

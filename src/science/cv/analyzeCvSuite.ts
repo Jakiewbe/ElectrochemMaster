@@ -48,6 +48,8 @@ const STUDENT_T_975_TABLE = [
   .map(Number);
 
 const Z_975 = 1.959963984540054;
+const MIN_SCAN_RATE_TIER_REL_DIFF = 0.02;
+const MIN_REGRESSION_DECADE_SPAN = 0.3;
 
 export function studentT975(dof: number): number {
   if (!Number.isFinite(dof)) return Z_975;
@@ -75,11 +77,27 @@ const mergeQc = (a: CvQcStatus, b: CvQcStatus): CvQcStatus =>
 const combineBranchSuiteQc = (a: CvQcStatus, b: CvQcStatus): CvQcStatus =>
   a === 'rejected' && b === 'rejected' ? 'rejected' : a === 'review' || b === 'review' ? 'review' : 'pass';
 
+function maxOfArray(values: readonly number[]): number | null {
+  let best = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < values.length; i += 1) {
+    if (Number.isFinite(values[i]) && values[i] > best) best = values[i];
+  }
+  return Number.isFinite(best) ? best : null;
+}
+
+/**
+ * Group scan rates within 2% relative difference (`MIN_SCAN_RATE_TIER_REL_DIFF = 0.02`)
+ * as the same nominal scan-rate tier so near-coincident replicates cannot masquerade as independent tiers.
+ */
 function uniqueSortedScanRates(ratesMvPerS: readonly number[]): number[] {
   const valid = ratesMvPerS.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
   const out: number[] = [];
-  for (const v of valid) {
-    if (out.length === 0 || Math.abs(v - out[out.length - 1]) / Math.max(v, out[out.length - 1]) > 1e-4) {
+  for (let i = 0; i < valid.length; i += 1) {
+    const v = valid[i];
+    if (
+      out.length === 0 ||
+      Math.abs(v - out[out.length - 1]) / Math.max(v, out[out.length - 1]) > MIN_SCAN_RATE_TIER_REL_DIFF
+    ) {
       out.push(v);
     }
   }
@@ -89,12 +107,30 @@ function uniqueSortedScanRates(ratesMvPerS: readonly number[]): number[] {
 const countDistinctScanRates = (ratesMvPerS: readonly number[]): number =>
   uniqueSortedScanRates(ratesMvPerS).length;
 
+const computeDecadeSpan = (ratesMvPerS: readonly number[]): number => {
+  let lo = Number.POSITIVE_INFINITY;
+  let hi = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < ratesMvPerS.length; i += 1) {
+    const v = ratesMvPerS[i];
+    if (Number.isFinite(v) && v > 0) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+  }
+  return Number.isFinite(lo) && Number.isFinite(hi) && hi > lo ? Math.log10(hi / lo) : 0;
+};
+
 export function resolveCurveSignMultiplier(
   curve: Pick<CvParsedCurve, 'detectedSignConvention' | 'normalizedToIupac'>,
-  mode: CvSignConventionMode,
+  globalMode: CvSignConventionMode,
+  perCurveOverride?: CvSignConventionMode,
 ): { signMultiplier: 1 | -1; effectiveSignConvention: CvDetectedSignConvention } {
   const effectiveSignConvention: CvDetectedSignConvention =
-    mode === 'auto' ? curve.detectedSignConvention : mode;
+    perCurveOverride && perCurveOverride !== 'auto'
+      ? perCurveOverride
+      : globalMode !== 'auto'
+        ? globalMode
+        : curve.detectedSignConvention;
   const desired: 1 | -1 = effectiveSignConvention === 'polarographic_cathodic_pos' ? -1 : 1;
   const stored: 1 | -1 =
     curve.normalizedToIupac && curve.detectedSignConvention === 'polarographic_cathodic_pos' ? -1 : 1;
@@ -112,12 +148,13 @@ function selectTargetCycle(
     const exact = cycles.find((c) => c.cycleNumber === perCurveCycle);
     if (exact) return exact;
   }
-  if (mode === 'cycle_1') return cycles[0];
+  if (mode === 'cycle_1') {
+    return cycles.find((c) => c.cycleNumber === 1) ?? cycles[0];
+  }
   if (mode === 'custom') {
-    return (
-      cycles.find((c) => c.cycleNumber === customCycleNumber) ??
-      cycles[Math.max(0, Math.min(cycles.length - 1, Math.trunc(customCycleNumber) - 1))]
-    );
+    const exact = cycles.find((c) => c.cycleNumber === customCycleNumber);
+    if (exact) return exact;
+    return cycles[Math.max(0, Math.min(cycles.length - 1, Math.trunc(customCycleNumber) - 1))];
   }
   for (let i = cycles.length - 1; i >= 0; i -= 1) if (cycles[i].isComplete) return cycles[i];
   for (let i = cycles.length - 1; i >= 0; i -= 1) {
@@ -201,6 +238,12 @@ function makePeakDetail(
   };
 }
 
+/**
+ * Locate a genuine redox peak strictly interior to the eligible search window with
+ * non-degenerate positive prominence above both the window endpoint chord and flanking valleys.
+ * Flat capacitive boxes or monotonic ramps are flagged `isBoundaryFallback = true` and withheld
+ * from peak-based regressions (`b-value` and `Randles–Ševčík`).
+ */
 function extractBranchPeak(
   potentialsAsc: readonly number[],
   currentsAsc: readonly number[],
@@ -223,39 +266,86 @@ function extractBranchPeak(
   for (let k = 0; k < n; k += 1) {
     if (potentialsAsc[k] >= searchLo - 1e-9 && potentialsAsc[k] <= searchHi + 1e-9) eligible.push(k);
   }
-  if (eligible.length === 0) return null;
+  if (eligible.length < 3) return null;
 
   const sign = branch === 'anodic' ? 1 : -1;
-  let peakIdx = -1;
-  let bestVal = Number.NEGATIVE_INFINITY;
-  for (let pos = 1; pos < eligible.length - 1; pos += 1) {
-    const k = eligible[pos];
-    if (k <= 0 || k >= n - 1) continue;
-    const val = sign * currentsAsc[k];
-    const prevVal = sign * currentsAsc[k - 1];
-    const nextVal = sign * currentsAsc[k + 1];
-    if (val > 0 && val >= prevVal && val >= nextVal && (val > prevVal || val > nextVal) && val > bestVal) {
-      bestVal = val;
-      peakIdx = k;
+  const m = eligible.length;
+  const yElig = new Float64Array(m);
+  let scaleY = 0;
+  let maxAnyPos = -1;
+  let maxAnyVal = Number.NEGATIVE_INFINITY;
+  for (let p = 0; p < m; p += 1) {
+    const v = sign * currentsAsc[eligible[p]];
+    yElig[p] = v;
+    const av = Math.abs(v);
+    if (av > scaleY) scaleY = av;
+    if (v > 0 && v > maxAnyVal) {
+      maxAnyVal = v;
+      maxAnyPos = p;
     }
   }
+  if (maxAnyPos === -1 || !(scaleY > 0)) return null;
 
-  let isBoundaryFallback = false;
-  if (peakIdx === -1) {
-    for (const k of eligible) {
-      const val = sign * currentsAsc[k];
-      if (val > 0 && val > bestVal) {
+  const minLeftArr = new Float64Array(m);
+  minLeftArr[0] = yElig[0];
+  for (let p = 1; p < m; p += 1) minLeftArr[p] = Math.min(minLeftArr[p - 1], yElig[p]);
+
+  const minRightArr = new Float64Array(m);
+  minRightArr[m - 1] = yElig[m - 1];
+  for (let p = m - 2; p >= 0; p -= 1) minRightArr[p] = Math.min(minRightArr[p + 1], yElig[p]);
+
+  const eFirst = potentialsAsc[eligible[0]];
+  const eLast = potentialsAsc[eligible[m - 1]];
+  const eWinSpan = Math.max(1e-12, eLast - eFirst);
+  const yFirst = yElig[0];
+  const yLast = yElig[m - 1];
+  const minChordProm = Math.max(1e-12, 0.02 * scaleY);
+  const minTopoProm = Math.max(1e-12, 0.01 * scaleY);
+  const tieTol = Math.max(1e-15, 1e-9 * scaleY);
+
+  let peakIdx = -1;
+  let bestVal = Number.NEGATIVE_INFINITY;
+  let pos = 1;
+  while (pos < m - 1) {
+    let posEnd = pos;
+    while (posEnd + 1 < m - 1 && Math.abs(yElig[posEnd + 1] - yElig[pos]) <= tieTol) {
+      posEnd += 1;
+    }
+    const midPos = (pos + posEnd) >>> 1;
+    const k = eligible[midPos];
+    const val = yElig[midPos];
+    if (k > 0 && k < n - 1 && val > 0 && val > yElig[pos - 1] + tieTol && val > yElig[posEnd + 1] + tieTol) {
+      const yChord = yFirst + ((potentialsAsc[k] - eFirst) / eWinSpan) * (yLast - yFirst);
+      const chordProm = val - yChord;
+      const topoProm = val - Math.max(minLeftArr[pos - 1], minRightArr[posEnd + 1]);
+      if (chordProm >= minChordProm && topoProm >= minTopoProm && val > bestVal) {
         bestVal = val;
         peakIdx = k;
       }
     }
-    if (peakIdx === -1) return null;
-    isBoundaryFallback = peakIdx === eligible[0] || peakIdx === eligible[eligible.length - 1];
+    pos = posEnd + 1;
+  }
+
+  if (peakIdx === -1) {
+    const fbK = eligible[maxAnyPos];
+    return makePeakDetail(
+      potentialsAsc[fbK],
+      currentsAsc[fbK],
+      currentsAsc[fbK],
+      0,
+      true,
+      null,
+      null,
+      null,
+      null,
+      0,
+      `no_prominent_interior_${branch}_peak: ${branch === 'anodic' ? '阳极' : '阴极'}扫描窗口内未检出具有正突出度的严格局部极值峰（呈双电层框形或单调背景），已拒作伪峰定值。`,
+    );
   }
 
   const ep = potentialsAsc[peakIdx];
   const ipRaw = currentsAsc[peakIdx];
-  if (baselineMode === 'raw_zero') return makePeakDetail(ep, ipRaw, ipRaw, 0, isBoundaryFallback);
+  if (baselineMode === 'raw_zero') return makePeakDetail(ep, ipRaw, ipRaw, 0, false);
 
   const preIndices: number[] = [];
   if (branch === 'anodic') {
@@ -276,7 +366,7 @@ function extractBranchPeak(
     const wLo = preIndices.length > 0 ? potentialsAsc[preIndices[0]] : null;
     const wHi = preIndices.length > 0 ? potentialsAsc[preIndices[preIndices.length - 1]] : null;
     return makePeakDetail(
-      ep, ipRaw, ipRaw, 0, isBoundaryFallback, null, null, wLo, wHi, preIndices.length,
+      ep, ipRaw, ipRaw, 0, false, null, null, wLo, wHi, preIndices.length,
       `pre_onset_points_insufficient: 峰前基线区有效采样点仅 ${preIndices.length} 个 (< 4)，未伪造切线，已回退零基线并标记复核。`,
     );
   }
@@ -291,7 +381,7 @@ function extractBranchPeak(
   const reg = linearRegression(bx, seg.map((idx) => currentsAsc[idx]));
   if (!reg) {
     return makePeakDetail(
-      ep, ipRaw, ipRaw, 0, isBoundaryFallback, null, null, bx[0], bx[bx.length - 1], seg.length,
+      ep, ipRaw, ipRaw, 0, false, null, null, bx[0], bx[bx.length - 1], seg.length,
       'pre_onset_degenerate: 峰前基线区电位跨度退化，已回退零基线并标记复核。',
     );
   }
@@ -300,18 +390,27 @@ function extractBranchPeak(
   const corrected = ipRaw - baseAtPeak;
   if (sign * corrected <= 0) {
     return makePeakDetail(
-      ep, ipRaw, ipRaw, 0, isBoundaryFallback, reg.slope, reg.intercept, bx[0], bx[bx.length - 1], seg.length,
+      ep, ipRaw, ipRaw, 0, false, reg.slope, reg.intercept, bx[0], bx[bx.length - 1], seg.length,
       'prepeak_baseline_overshoot: 峰前线性外推切线越过峰电流极性，已回退零基线并标记复核。',
     );
   }
-  return makePeakDetail(ep, ipRaw, corrected, baseAtPeak, isBoundaryFallback, reg.slope, reg.intercept, bx[0], bx[bx.length - 1], seg.length);
+  return makePeakDetail(ep, ipRaw, corrected, baseAtPeak, false, reg.slope, reg.intercept, bx[0], bx[bx.length - 1], seg.length);
 }
 
 function selectBranchEntries(entries: readonly CvCurveAnalysisEntry[], branch: 'anodic' | 'cathodic') {
   return entries
     .filter((c) => {
+      const pk = branch === 'anodic' ? c.anodicPeak : c.cathodicPeak;
       const ip = branch === 'anodic' ? c.ipaA : c.ipcA;
-      return c.includedInFit && c.effectiveScanRateVs !== null && c.effectiveScanRateVs > 0 && ip !== null && (branch === 'anodic' ? ip > 0 : ip < 0);
+      return (
+        c.includedInFit &&
+        pk !== null &&
+        !pk.isBoundaryFallback &&
+        c.effectiveScanRateVs !== null &&
+        c.effectiveScanRateVs > 0 &&
+        ip !== null &&
+        (branch === 'anodic' ? ip > 0 : ip < 0)
+      );
     })
     .sort((a, b) => (a.effectiveScanRateVs ?? 0) - (b.effectiveScanRateVs ?? 0));
 }
@@ -325,7 +424,7 @@ function fitPowerLawBranch(
   const validEntries = selectBranchEntries(entries, branch);
   const ratesMv = validEntries.map((c) => c.effectiveScanRateMvPerS as number);
   const distinctScanRates = countDistinctScanRates(ratesMv);
-  const decadeSpan = ratesMv.length >= 2 && ratesMv[0] > 0 ? Math.log10(ratesMv[ratesMv.length - 1] / ratesMv[0]) : 0;
+  const decadeSpan = computeDecadeSpan(ratesMv);
 
   const rawPoints: CvPowerLawPoint[] = validEntries.map((c) => {
     const vVs = c.effectiveScanRateVs as number;
@@ -343,11 +442,18 @@ function fitPowerLawBranch(
     rSquared: null, looMaxAbsDeltaB: null, regimeLabel: '未判定', qcStatus: 'rejected', qcCodes: [code], qcMessages: [msg],
   });
 
-  if (distinctScanRates < 3) {
-    return reject('insufficient_scan_rates', `${branch === 'anodic' ? '阳极' : '阴极'}有效独立扫速数仅 ${distinctScanRates} 个 (< 3)，已拒算幂律 b 值。`);
+  const brLabel = branch === 'anodic' ? '阳极' : '阴极';
+  if (validEntries.length < 3 || distinctScanRates < 3) {
+    return reject(
+      'insufficient_scan_rates',
+      `${brLabel}检出有效内部氧化还原峰的独立扫速档位仅 ${distinctScanRates} 个 (< 3)，已拒算幂律 b 值。`,
+    );
   }
-  if (decadeSpan < 0.25) {
-    return reject('insufficient_scan_rate_span', `扫速对数跨度仅 ${decadeSpan.toFixed(3)} decades (< 0.25 decades)，跨度过窄无法稳健识别幂律指数 b。`);
+  if (decadeSpan < MIN_REGRESSION_DECADE_SPAN) {
+    return reject(
+      'insufficient_scan_rate_span',
+      `${brLabel}扫速对数跨度仅 ${decadeSpan.toFixed(3)} decades (< 0.30 decades，最大/最小扫速比不足 2 倍)，已拒算幂律 b 值。`,
+    );
   }
 
   const xs = rawPoints.map((p) => p.lnScanRateVs);
@@ -377,7 +483,7 @@ function fitPowerLawBranch(
   if (peakShiftDeltaEpV !== null && peakShiftDeltaEpV > 0.06) {
     flag('peak_shift_distortion', `峰电位差 ΔE_p 随扫速漂移 ${(peakShiftDeltaEpV * 1000).toFixed(1)} mV (> 60 mV)，欧姆压降 iR 或准可逆极化可能压低表观 b 值。`);
   } else if (branchPeakShiftV !== null && branchPeakShiftV > 0.06) {
-    flag('peak_shift_distortion', `${branch === 'anodic' ? '阳极' : '阴极'}峰位随扫速漂移 ${(branchPeakShiftV * 1000).toFixed(1)} mV (> 60 mV)。`);
+    flag('peak_shift_distortion', `${brLabel}峰位随扫速漂移 ${(branchPeakShiftV * 1000).toFixed(1)} mV (> 60 mV)。`);
   }
   if (reg.rSquared < 0.95) flag('low_power_law_linearity', `ln|i_p|–ln(v) 线性度偏低 (R² = ${reg.rSquared.toFixed(4)} < 0.95)。`);
   if (reg.slope < 0.42 || reg.slope > 1.12) flag('b_value_outside_canonical_bounds', `拟合 b = ${reg.slope.toFixed(3)} 超出常规 [0.5, 1.0] 理想区间。`);
@@ -407,6 +513,8 @@ function computeDunnDeconvolution(
 
   const ratesMv = valid.map((c) => c.effectiveScanRateMvPerS as number);
   const distinctScanRates = countDistinctScanRates(ratesMv);
+  const decadeSpan = computeDecadeSpan(ratesMv);
+
   const reject = (win: [number, number] | null, rawSpan: number, effSpan: number, code: string, msg: string): CvDunnDeconvolutionResult => ({
     label: DUNN_CONTRIBUTION_LABEL, distinctScanRates, potentialWindowV: win, rawOverlapSpanV: rawSpan, effectiveSpanV: effSpan,
     referenceScanRateMvPerS: null, referenceScanRateVs: null, referenceCurveId: null, gridPoints: [],
@@ -416,7 +524,13 @@ function computeDunnDeconvolution(
   });
 
   if (distinctScanRates < 3) {
-    return reject(null, 0, 0, 'insufficient_scan_rates', `双支路完整 CV 曲线的有效独立扫速仅 ${distinctScanRates} 个 (< 3)，已拒算 Trasatti–Dunn 解卷积。`);
+    return reject(null, 0, 0, 'insufficient_scan_rates', `双支路完整 CV 曲线的有效独立扫速档位仅 ${distinctScanRates} 个 (< 3，2% 内视为同档)，已拒算 Trasatti–Dunn 解卷积。`);
+  }
+  if (decadeSpan < MIN_REGRESSION_DECADE_SPAN) {
+    return reject(
+      null, 0, 0, 'insufficient_scan_rate_span',
+      `扫速对数跨度仅 ${decadeSpan.toFixed(3)} decades (< 0.30 decades，最大/最小扫速比不足 2 倍)，等电位回归病态放大微扰，已拒算 Trasatti–Dunn 解卷积。`,
+    );
   }
 
   const profiles = valid.map((c) => ({
@@ -428,7 +542,8 @@ function computeDunnDeconvolution(
 
   let rawLo = Number.NEGATIVE_INFINITY;
   let rawHi = Number.POSITIVE_INFINITY;
-  for (const p of profiles) {
+  for (let i = 0; i < profiles.length; i += 1) {
+    const p = profiles[i];
     rawLo = Math.max(rawLo, p.anodic.potentialV[0], p.cathodic.potentialV[0]);
     rawHi = Math.min(rawHi, p.anodic.potentialV[p.anodic.potentialV.length - 1], p.cathodic.potentialV[p.cathodic.potentialV.length - 1]);
   }
@@ -520,6 +635,11 @@ function computeDunnDeconvolution(
   let qcStatus: CvQcStatus = 'pass';
   const qcCodes: string[] = [];
   const qcMessages: string[] = [];
+  if (decadeSpan < 0.6) {
+    qcStatus = mergeQc(qcStatus, 'review');
+    qcCodes.push('narrow_scan_rate_span');
+    qcMessages.push(`扫速对数跨度为 ${decadeSpan.toFixed(2)} decades (< 0.60 decades)，跨度偏窄可能增大 k₁/k₂ 协方差不确定度。`);
+  }
   if (overshootGridFraction > 0.25) {
     qcStatus = mergeQc(qcStatus, 'review');
     qcCodes.push('excessive_k1v_overshoot');
@@ -557,7 +677,10 @@ function fitRandlesSevcikBranch(
   maxObservedDeltaEpV: number | null,
 ): CvRandlesSevcikBranchResult {
   const valid = selectBranchEntries(entries, branch);
-  const distinctScanRates = countDistinctScanRates(valid.map((c) => c.effectiveScanRateMvPerS as number));
+  const ratesMv = valid.map((c) => c.effectiveScanRateMvPerS as number);
+  const distinctScanRates = countDistinctScanRates(ratesMv);
+  const decadeSpan = computeDecadeSpan(ratesMv);
+
   const rawPoints: CvRandlesSevcikPoint[] = valid.map((c) => {
     const vVs = c.effectiveScanRateVs as number;
     return {
@@ -578,8 +701,12 @@ function fitRandlesSevcikBranch(
     reversibleDeltaEpV: revDeltaEpV, maxObservedDeltaEpV, qcStatus: 'rejected', qcCodes: [code], qcMessages: [msg],
   });
 
-  if (distinctScanRates < 3) {
-    return reject(rawPoints, 'insufficient_scan_rates', `${branch === 'anodic' ? '阳极' : '阴极'}有效独立扫速数仅 ${distinctScanRates} 个 (< 3)，已拒算 Randles–Ševčík 扩散系数。`);
+  const brLabel = branch === 'anodic' ? '阳极' : '阴极';
+  if (valid.length < 3 || distinctScanRates < 3) {
+    return reject(rawPoints, 'insufficient_scan_rates', `${brLabel}检出有效内部氧化还原峰的独立扫速档位仅 ${distinctScanRates} 个 (< 3)，已拒算 Randles–Ševčík 扩散系数。`);
+  }
+  if (decadeSpan < MIN_REGRESSION_DECADE_SPAN) {
+    return reject(rawPoints, 'insufficient_scan_rate_span', `${brLabel}扫速对数跨度仅 ${decadeSpan.toFixed(3)} decades (< 0.30 decades)，已拒算 Randles–Ševčík 扩散系数。`);
   }
 
   const reg = linearRegression(rawPoints.map((p) => p.sqrtScanRateVs), rawPoints.map((p) => p.absPeakCurrentA));
@@ -608,11 +735,17 @@ function fitRandlesSevcikBranch(
   checkPos(temperatureK, 'missing_temperature', '缺少绝对温度 T (> 0 K)，仅保留 Randles–Ševčík 斜率 S。');
   if (missingPhysical) qcStatus = mergeQc(qcStatus, 'review');
 
-  const revThresholdV = electronCount !== null && electronCount > 0 ? Math.max(0.1 / electronCount, 0.085) : 0.1;
+  const revThresholdV =
+    revDeltaEpV !== null
+      ? Math.max(1.75 * revDeltaEpV, 0.085 / Math.max(1, electronCount ?? 1))
+      : electronCount !== null && electronCount > 0
+        ? Math.max(0.1 / electronCount, 0.085 / electronCount)
+        : 0.1;
   if (maxObservedDeltaEpV !== null && maxObservedDeltaEpV > revThresholdV) {
     qcStatus = mergeQc(qcStatus, 'review');
     qcCodes.push('quasi_or_irreversible_peak_separation');
-    qcMessages.push(`实测最大 ΔE_p = ${(maxObservedDeltaEpV * 1000).toFixed(1)} mV 显著大于可逆 Nernst 判据，表观 D_CV 含传递系数 α 及 iR 极化影响。`);
+    const revText = revDeltaEpV !== null ? `${(revDeltaEpV * 1000).toFixed(1)} mV` : '2.218RT/(nF)';
+    qcMessages.push(`实测最大 ΔE_p = ${(maxObservedDeltaEpV * 1000).toFixed(1)} mV 显著大于当前温区可逆 Nernst 判据 (${revText})，表观 D_CV 含传递系数 α 及 iR 极化影响。`);
   }
   if (r2 < 0.96) {
     qcStatus = mergeQc(qcStatus, 'review');
@@ -641,8 +774,9 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
   const vertexExcludeV = Math.max(0, config.vertexExcludeMv * 1e-3);
 
   const curveEntries: CvCurveAnalysisEntry[] = input.curves.map((curve, idx) => {
-    const ov = overrides[curve.curveId]?.contentSignature === curve.contentSignature ? overrides[curve.curveId] : undefined;
-    const ovParsed = ov?.scanRateMvPerS?.trim() ? Number(ov.scanRateMvPerS.trim()) : Number.NaN;
+    const rawOv = overrides[curve.curveId];
+    const validOv = rawOv && rawOv.contentSignature === curve.contentSignature ? rawOv : undefined;
+    const ovParsed = validOv?.scanRateMvPerS?.trim() ? Number(validOv.scanRateMvPerS.trim()) : Number.NaN;
     const hasOverride = Number.isFinite(ovParsed) && ovParsed > 0;
 
     const effectiveScanRateMvPerS = hasOverride
@@ -653,8 +787,12 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
           ? curve.empiricalScanRateMvPerS
           : null;
     const effectiveScanRateVs = effectiveScanRateMvPerS !== null ? effectiveScanRateMvPerS * 1e-3 : null;
-    const { signMultiplier, effectiveSignConvention } = resolveCurveSignMultiplier(curve, config.signConvention);
-    const targetCycle = selectTargetCycle(curve.cycles, config.targetCycleMode, config.customCycleNumber, ov?.customCycleNumber);
+    const { signMultiplier, effectiveSignConvention } = resolveCurveSignMultiplier(
+      curve,
+      config.signConvention,
+      validOv?.signConventionOverride,
+    );
+    const targetCycle = selectTargetCycle(curve.cycles, config.targetCycleMode, config.customCycleNumber, validOv?.customCycleNumber);
 
     const scaleArr = (arr: readonly number[]) => (signMultiplier === 1 ? [...arr] : arr.map((v) => (v === 0 ? 0 : -v)));
     const trace = (src?: { potentialV: number[]; currentA: number[] }) =>
@@ -669,10 +807,12 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
     const anodicPeak = extractBranchPeak(anodicAsc.potentialV, anodicAsc.currentA, 'anodic', config.baselineMode, vertexExcludeV, config.peakWindowMinV, config.peakWindowMaxV);
     const cathodicPeak = extractBranchPeak(cathodicAsc.potentialV, cathodicAsc.currentA, 'cathodic', config.baselineMode, vertexExcludeV, config.peakWindowMinV, config.peakWindowMaxV);
 
-    const epaV = anodicPeak?.potentialV ?? null;
-    const epcV = cathodicPeak?.potentialV ?? null;
-    const ipaA = anodicPeak?.correctedCurrentA ?? null;
-    const ipcA = cathodicPeak?.correctedCurrentA ?? null;
+    const validAnodicPeak = anodicPeak && !anodicPeak.isBoundaryFallback ? anodicPeak : null;
+    const validCathodicPeak = cathodicPeak && !cathodicPeak.isBoundaryFallback ? cathodicPeak : null;
+    const epaV = validAnodicPeak?.potentialV ?? null;
+    const epcV = validCathodicPeak?.potentialV ?? null;
+    const ipaA = validAnodicPeak?.correctedCurrentA ?? null;
+    const ipcA = validCathodicPeak?.correctedCurrentA ?? null;
     const deltaEpV = epaV !== null && epcV !== null ? epaV - epcV : null;
 
     const warnings = [...curve.warnings];
@@ -683,7 +823,10 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
     }
     if (warnings.some((w) => w.includes('scan_rate_mismatch'))) qcStatus = mergeQc(qcStatus, 'review');
     for (const pk of [anodicPeak, cathodicPeak]) {
-      if (pk?.baselineFallbackReason) { qcStatus = mergeQc(qcStatus, 'review'); warnings.push(pk.baselineFallbackReason); }
+      if (pk?.baselineFallbackReason) {
+        qcStatus = mergeQc(qcStatus, 'review');
+        warnings.push(pk.baselineFallbackReason);
+      }
     }
 
     const label =
@@ -697,7 +840,7 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
       effectiveScanRateMvPerS, effectiveScanRateVs, scanRateSource: hasOverride ? 'override' : curve.scanRateSource,
       signMultiplier, effectiveSignConvention, selectedCycleNumber: targetCycle?.cycleNumber ?? null,
       availableCycleNumbers: curve.cycles.map((c) => c.cycleNumber),
-      includedInFit: !ov?.excluded && effectiveScanRateMvPerS !== null && effectiveScanRateMvPerS > 0,
+      includedInFit: !validOv?.excluded && effectiveScanRateMvPerS !== null && effectiveScanRateMvPerS > 0,
       activeMassMg: curve.activeMassMg, fullLoop, anodicLoop, cathodicLoop, anodicPeak, cathodicPeak,
       epaV, epcV, ipaA, ipcA, eHalfV: epaV !== null && epcV !== null ? 0.5 * (epaV + epcV) : null,
       deltaEpV, deltaEpMv: deltaEpV !== null ? deltaEpV * 1000 : null,
@@ -728,30 +871,47 @@ export function analyzeCvSuite(input: CvSuiteAnalysisInput): CvSuiteAnalysisResu
     qcMessages: [...new Set([...bAnodic.qcMessages, ...bCathodic.qcMessages])],
   };
 
-  const shiftMvList = [peakShiftDeltaEpV, anodicPeakShiftV, cathodicPeakShiftV].filter((v): v is number => v !== null && Number.isFinite(v)).map((v) => v * 1000);
-  const maxPeakShiftMv = shiftMvList.length > 0 ? Math.max(...shiftMvList) : null;
+  const shiftMvList = [peakShiftDeltaEpV, anodicPeakShiftV, cathodicPeakShiftV]
+    .filter((v): v is number => v !== null && Number.isFinite(v))
+    .map((v) => v * 1000);
+  const maxPeakShiftMv = maxOfArray(shiftMvList);
   const dunn = computeDunnDeconvolution(curveEntries, config, maxPeakShiftMv);
 
   const posVal = (v: number | null) => (v !== null && Number.isFinite(v) && v > 0 ? v : null);
   const resolvedAreaM2 = posVal(config.electrodeAreaValue) !== null ? areaToSquareMeters(config.electrodeAreaValue as number, config.electrodeAreaUnit) : null;
   const resolvedAreaCm2 = posVal(config.electrodeAreaValue) !== null ? areaToCm2(config.electrodeAreaValue as number, config.electrodeAreaUnit) : null;
   const resolvedConcentrationMolPerM3 = posVal(config.concentrationValue) !== null ? concentrationToMolPerM3(config.concentrationValue as number, config.concentrationUnit) : null;
-  const resolvedTemperatureK = config.temperatureC !== null && Number.isFinite(config.temperatureC) ? celsiusToKelvin(config.temperatureC) : null;
+  const resolvedTemperatureK =
+    config.temperatureC !== null && Number.isFinite(config.temperatureC)
+      ? (() => {
+          const tk = celsiusToKelvin(config.temperatureC as number);
+          return tk > 0 ? tk : null;
+        })()
+      : null;
   const resolvedElectronCount = posVal(config.electronCount);
 
-  const deltaEpList = activeByRate.map((c) => c.deltaEpV).filter((v): v is number => v !== null && Number.isFinite(v));
-  const maxObservedDeltaEpV = deltaEpList.length > 0 ? Math.max(...deltaEpList.map((v) => Math.abs(v))) : null;
+  const absDeltaEpList = activeByRate
+    .map((c) => (c.deltaEpV !== null && Number.isFinite(c.deltaEpV) ? Math.abs(c.deltaEpV) : null))
+    .filter((v): v is number => v !== null);
+  const maxObservedDeltaEpV = maxOfArray(absDeltaEpList);
 
   const rsAnodic = fitRandlesSevcikBranch('anodic', curveEntries, resolvedAreaM2, resolvedConcentrationMolPerM3, resolvedElectronCount, resolvedTemperatureK, maxObservedDeltaEpV);
   const rsCathodic = fitRandlesSevcikBranch('cathodic', curveEntries, resolvedAreaM2, resolvedConcentrationMolPerM3, resolvedElectronCount, resolvedTemperatureK, maxObservedDeltaEpV);
   const dValsM2 = [rsAnodic.dCvM2PerS, rsCathodic.dCvM2PerS].filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
   const meanDCvM2PerS = dValsM2.length > 0 ? dValsM2.reduce((s, v) => s + v, 0) / dValsM2.length : null;
 
+  const dynamicRevDeltaEpMv =
+    resolvedElectronCount !== null && resolvedTemperatureK !== null
+      ? ((REVERSIBLE_DELTA_EP_FACTOR * GAS_CONSTANT_J_PER_MOL_K * resolvedTemperatureK) /
+          (resolvedElectronCount * FARADAY_C_PER_MOL)) *
+        1000
+      : null;
+
   const randlesSevcik: CvRandlesSevcikSuiteResult = {
     anodic: rsAnodic, cathodic: rsCathodic, meanDCvM2PerS,
     meanDCvCm2PerS: meanDCvM2PerS !== null ? diffusivityM2sToCm2s(meanDCvM2PerS) : null,
     resolvedAreaM2, resolvedAreaCm2, resolvedConcentrationMolPerM3, resolvedTemperatureK, resolvedElectronCount,
-    reversibleDeltaEpMv: rsAnodic.reversibleDeltaEpV !== null ? rsAnodic.reversibleDeltaEpV * 1000 : null,
+    reversibleDeltaEpMv: dynamicRevDeltaEpMv,
     maxObservedDeltaEpMv: maxObservedDeltaEpV !== null ? maxObservedDeltaEpV * 1000 : null,
     qcStatus: combineBranchSuiteQc(rsAnodic.qcStatus, rsCathodic.qcStatus),
     qcCodes: [...new Set([...rsAnodic.qcCodes, ...rsCathodic.qcCodes])],

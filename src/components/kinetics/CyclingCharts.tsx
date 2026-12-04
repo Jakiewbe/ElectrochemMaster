@@ -162,11 +162,11 @@ export function CycleRetentionChart({
     resolvedCeConvention === 'chg_over_dchg' ? '库仑效率 CE = Q_chg/Q_dchg (%)' : '库仑效率 CE = Q_dchg/Q_chg (%)';
 
   return (
-    <div className="ecm-chart-card">
-      <div className="ecm-chart-card__head">
-        <div className="ecm-row-gap">
-          <strong>循环保持率与效率演变</strong>
-          <div className="ecm-chart-card__legend">
+    <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
+      <div className="ecm-chart-card__head" style={{ gap: 12 }}>
+        <div className="ecm-row-gap" style={{ gap: 12 }}>
+          <strong style={{ fontSize: 18, fontWeight: 600 }}>循环保持率与效率演变</strong>
+          <div className="ecm-chart-card__legend" style={{ gap: 12, fontSize: 14 }}>
             {leftAxisMode === 'capacity' ? (
               <>
                 <span className="ecm-legend-dot is-cyan">放电容量 ({capacityUnit})</span>
@@ -479,13 +479,13 @@ export function VoltageProfileOverlayChart({ profiles, capacityUnit }: VoltagePr
   const toY = (v: number) => pad.t + plotH - ((v - seriesModel.minV) / spanV) * plotH;
 
   return (
-    <div className="ecm-chart-card">
-      <div className="ecm-chart-card__head">
-        <div className="ecm-row-gap">
-          <strong>多圈充放电曲线叠加 V–Q</strong>
-          <span>实线：充电 / 虚线：放电</span>
+    <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
+      <div className="ecm-chart-card__head" style={{ gap: 12 }}>
+        <div className="ecm-row-gap" style={{ gap: 12 }}>
+          <strong style={{ fontSize: 18, fontWeight: 600 }}>多圈充放电曲线叠加 V–Q</strong>
+          <span style={{ fontSize: 14 }}>实线：充电 / 虚线：放电</span>
         </div>
-        <div className="ecm-chart-card__legend">
+        <div className="ecm-chart-card__legend" style={{ gap: 12 }}>
           {cycleOrder.map((cyc) => (
             <span key={cyc} className="ecm-legend-chip">
               <i style={{ background: colorByCycle.get(cyc) }} />
@@ -683,11 +683,13 @@ export function IcaDvaOverlayChart({ curves, peaks }: IcaDvaOverlayChartProps) {
   const toY = (y: number) => pad.t + plotH - ((y - model.minY) / spanY) * plotH;
 
   return (
-    <div className="ecm-chart-card">
-      <div className="ecm-chart-card__head">
-        <div className="ecm-row-gap">
-          <strong>{mode === 'ica' ? '多圈微分容量分析 ICA (dQ/dV)' : '多圈微分电压分析 DVA (dV/dQ)'}</strong>
-          <span>Savitzky–Golay 二阶多项式解析导数（自动剥离 CV 恒压拖尾）</span>
+    <div className="ecm-chart-card" style={{ padding: 16, gap: 12 }}>
+      <div className="ecm-chart-card__head" style={{ gap: 12 }}>
+        <div className="ecm-row-gap" style={{ gap: 12 }}>
+          <strong style={{ fontSize: 18, fontWeight: 600 }}>
+            {mode === 'ica' ? '多圈微分容量分析 ICA (dQ/dV)' : '多圈微分电压分析 DVA (dV/dQ)'}
+          </strong>
+          <span style={{ fontSize: 14 }}>Savitzky–Golay 二阶多项式解析导数（自动剥离 CV 恒压拖尾）</span>
         </div>
 
         <div ref={modeTabRef} className="ecm-segmented-tabs ecm-segmented-tabs--inline ecm-has-sliding-pill">
@@ -826,10 +828,10 @@ export function IcaDvaOverlayChart({ curves, peaks }: IcaDvaOverlayChartProps) {
           </text>
         </svg>
 
-        <div className={`ecm-hover-readout ${hoverPoint ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums' }}>
+        <div className={`ecm-hover-readout ${hoverPoint ? '' : 'is-idle'}`} style={{ fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>
           {hoverPoint ? (
             <>
-              <span>Cycle #{hoverPoint.cycleNumber} ({hoverPoint.polarity === 'charge' ? '充电氧化峰' : '放电还原峰'})</span>
+              <span>Cycle #{hoverPoint.cycleNumber} ({hoverPoint.polarity === 'charge' ? '充电支路' : '放电支路'})</span>
               <span>{mode === 'ica' ? `E = ${hoverPoint.x.toFixed(4)} V` : `Q = ${formatCompactNumber(hoverPoint.x, 4)}`}</span>
               <span>{mode === 'ica' ? 'dQ/dV' : 'dV/dQ'} = {formatCompactNumber(hoverPoint.y, 4)}</span>
               {hoverPoint.peakShiftMv !== undefined && hoverPoint.peakShiftMv !== null && (

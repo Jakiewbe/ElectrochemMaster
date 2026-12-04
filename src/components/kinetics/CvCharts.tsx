@@ -266,7 +266,7 @@ export function MultiScanCvChart({
             return (
               <g key={c.curveId}>
                 <path d={d} fill="none" stroke={color} strokeWidth={1.8} />
-                {c.anodicPeak && (
+                {c.anodicPeak && !c.anodicPeak.isBoundaryFallback && (
                   <circle
                     cx={toX(c.anodicPeak.potentialV)}
                     cy={toY(scaleY(c, c.anodicPeak.rawCurrentA))}
@@ -276,7 +276,7 @@ export function MultiScanCvChart({
                     strokeWidth={1.4}
                   />
                 )}
-                {c.cathodicPeak && (
+                {c.cathodicPeak && !c.cathodicPeak.isBoundaryFallback && (
                   <circle
                     cx={toX(c.cathodicPeak.potentialV)}
                     cy={toY(scaleY(c, c.cathodicPeak.rawCurrentA))}
@@ -399,7 +399,7 @@ export function BValueLogLogChart({ bValue }: { bValue: CvBValueSuiteResult }) {
             {hoverText ??
               (bValue.anodic.bValue !== null
                 ? `${bValue.anodic.regimeLabel} · R²(阳) = ${bValue.anodic.rSquared?.toFixed(4) ?? '—'} · LOO max|Δb| = ${bValue.anodic.looMaxAbsDeltaB?.toFixed(4) ?? '—'}`
-                : bValue.qcMessages[0] ?? '需至少 3 个独立正扫速 (跨度 ≥ 0.25 decades) 拟合 b 值')}
+                : bValue.qcMessages[0] ?? '需至少 3 个检出真峰的独立正扫速 (跨度 ≥ 0.30 decades) 拟合 b 值')}
           </span>
         </div>
       </div>
@@ -679,7 +679,7 @@ export function RandlesSevcikChart({ randlesSevcik }: { randlesSevcik: CvRandles
           <span>
             {hoverText ??
               (randlesSevcik.qcMessages[0] ??
-                `R²(阳/阴) = ${randlesSevcik.anodic.rSquared?.toFixed(4) ?? '—'} / ${randlesSevcik.cathodic.rSquared?.toFixed(4) ?? '—'} · Nernst 可逆阈值 ${randlesSevcik.reversibleDeltaEpMv?.toFixed(1) ?? '57.0'} mV`)}
+                `R²(阳/阴) = ${randlesSevcik.anodic.rSquared?.toFixed(4) ?? '—'} / ${randlesSevcik.cathodic.rSquared?.toFixed(4) ?? '—'} · Nernst 可逆判据 ${randlesSevcik.reversibleDeltaEpMv !== null ? `${randlesSevcik.reversibleDeltaEpMv.toFixed(1)} mV` : '—'}`)}
           </span>
         </div>
       </div>
